@@ -1,0 +1,1249 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// 1. MULTI-TENANT & ORGANIZATION CORE
+// ============================================================
+
+model Tenant {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(40)
+  name      String   @db.VarChar(200)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz()
+  updatedAt DateTime @updatedAt @db.Timestamptz()
+
+  companies   Company[]
+  users       User[]
+  roles       Role[]
+  auditLogs   AuditLog[]
+  onboardings EmployeeOnboarding[]
+  documents   DocumentRecord[]
+}
+
+model Company {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @db.Uuid
+  code              String   @db.VarChar(30)
+  legalName         String   @db.VarChar(200)
+  brandName         String   @db.VarChar(200)
+  baseCurrency      String   @default("BDT") @db.VarChar(10)
+  taxRegistrationNo String?  @db.VarChar(100)
+  invoicePrefix     String   @default("INV") @db.VarChar(20)
+  primaryColor      String   @default("#0f172a") @db.VarChar(20)
+  logoUrl           String?  @db.VarChar(500)
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now()) @db.Timestamptz()
+  updatedAt         DateTime @updatedAt @db.Timestamptz()
+  deletedAt         DateTime? @db.Timestamptz()
+
+  tenant             Tenant              @relation(fields: [tenantId], references: [id])
+  branches           Branch[]
+  departments        Department[]
+  designations       Designation[]
+  attendancePolicies AttendancePolicy[]
+  onboardings        EmployeeOnboarding[]
+  documents          DocumentRecord[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+model Branch {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
+  companyId String    @db.Uuid
+  code      String    @db.VarChar(30)
+  name      String    @db.VarChar(150)
+  country   String    @db.VarChar(100)
+  city      String    @db.VarChar(100)
+  address   String    @db.Text
+  timezone  String    @default("Asia/Dhaka") @db.VarChar(60)
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now()) @db.Timestamptz()
+  updatedAt DateTime  @updatedAt @db.Timestamptz()
+  deletedAt DateTime? @db.Timestamptz()
+
+  company            Company             @relation(fields: [companyId], references: [id])
+  attendancePolicies AttendancePolicy[]
+  onboardings        EmployeeOnboarding[]
+
+  @@unique([companyId, code])
+  @@index([tenantId, companyId])
+}
+
+model Department {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
+  companyId String    @db.Uuid
+  code      String    @db.VarChar(30)
+  name      String    @db.VarChar(150)
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now()) @db.Timestamptz()
+  updatedAt DateTime  @updatedAt @db.Timestamptz()
+  deletedAt DateTime? @db.Timestamptz()
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, code])
+  @@index([tenantId, companyId])
+}
+
+model Designation {
+  id        String    @id @default(uuid()) @db.Uuid
+  tenantId  String    @db.Uuid
+  companyId String    @db.Uuid
+  code      String    @db.VarChar(30)
+  title     String    @db.VarChar(150)
+  level     Int       @default(1)
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now()) @db.Timestamptz()
+  updatedAt DateTime  @updatedAt @db.Timestamptz()
+  deletedAt DateTime? @db.Timestamptz()
+
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@unique([companyId, code])
+  @@index([tenantId, companyId])
+}
+
+// ============================================================
+// 2. IDENTITY, RBAC, ABAC, SESSIONS & MFA
+// ============================================================
+
+model User {
+  id                  String    @id @default(uuid()) @db.Uuid
+  tenantId            String    @db.Uuid
+  username            String    @db.VarChar(80)
+  email               String    @db.VarChar(200)
+  passwordHash        String    @db.VarChar(255)
+  category            String    @db.VarChar(40)
+  preferredLocale     String    @default("en") @db.VarChar(10)
+  isActive            Boolean   @default(false)
+  isSuspended         Boolean   @default(false)
+  suspensionReason    String?   @db.Text
+  mfaEnabled          Boolean   @default(false)
+  mfaSecretEncrypted  String?   @db.VarChar(255)
+  failedLoginAttempts Int       @default(0)
+  lockedUntil         DateTime? @db.Timestamptz()
+  lastLoginAt         DateTime? @db.Timestamptz()
+  createdAt           DateTime  @default(now()) @db.Timestamptz()
+  updatedAt           DateTime  @updatedAt @db.Timestamptz()
+  deletedAt           DateTime? @db.Timestamptz()
+
+  tenant          Tenant               @relation(fields: [tenantId], references: [id])
+  roleAssignments UserRoleAssignment[]
+  sessions        UserSession[]
+  loginHistory    LoginHistory[]
+
+  @@unique([tenantId, email])
+  @@unique([tenantId, username])
+  @@index([tenantId, category])
+}
+
+model Role {
+  id                     String   @id @default(uuid()) @db.Uuid
+  tenantId               String   @db.Uuid
+  code                   String   @db.VarChar(50)
+  name                   String   @db.VarChar(120)
+  category               String   @default("CUSTOM") @db.VarChar(40)
+  description            String?  @db.Text
+  isSystem               Boolean  @default(false)
+  isActive               Boolean  @default(true)
+  isOwnership            Boolean  @default(false)
+  isEmergencyRecovery    Boolean  @default(false)
+  sensitiveFieldsVisible Boolean  @default(false)
+  createdAt              DateTime @default(now()) @db.Timestamptz()
+  updatedAt              DateTime @updatedAt @db.Timestamptz()
+
+  tenant          Tenant               @relation(fields: [tenantId], references: [id])
+  permissions     RolePermission[]
+  userAssignments UserRoleAssignment[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, category, isActive])
+}
+
+model RolePermission {
+  id        String   @id @default(uuid()) @db.Uuid
+  roleId    String   @db.Uuid
+  resource  String   @db.VarChar(80)
+  action    String   @db.VarChar(30) // VIEW, CREATE, EDIT, DELETE, APPROVE, REJECT, EXPORT, DOWNLOAD, PRINT, ASSIGN, MANAGE, CONFIGURE
+  scope     String   @default("COMPANY") @db.VarChar(30) // OWN, ASSIGNED, TEAM, DEPARTMENT, BRANCH, ALL_BRANCHES, COMPANY, GLOBAL
+  isEnabled Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz()
+
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, resource, action])
+}
+
+model UserRoleAssignment {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  roleId       String    @db.Uuid
+  companyId    String?   @db.Uuid
+  branchId     String?   @db.Uuid
+  departmentId String?   @db.Uuid
+  isActive     Boolean   @default(true)
+  expiresAt    DateTime? @db.Timestamptz()
+  assignedById String?   @db.Uuid
+  reason       String?   @db.Text
+  createdAt    DateTime  @default(now()) @db.Timestamptz()
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isActive])
+  @@index([companyId, branchId])
+}
+
+model CustomPermission {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  code        String   @db.VarChar(80)
+  resource    String   @db.VarChar(80)
+  action      String   @db.VarChar(30)
+  description String?  @db.Text
+  isSensitive Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  createdById String?  @db.Uuid
+  createdAt   DateTime @default(now()) @db.Timestamptz()
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+model RoleAssignmentHistory {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @db.Uuid
+  userId        String    @db.Uuid
+  roleId        String    @db.Uuid
+  action        String    @db.VarChar(30) // ASSIGNED, REVOKED, EXPIRED
+  companyId     String?   @db.Uuid
+  branchId      String?   @db.Uuid
+  departmentId  String?   @db.Uuid
+  expiresAt     DateTime? @db.Timestamptz()
+  performedById String?   @db.Uuid
+  reason        String?   @db.Text
+  createdAt     DateTime  @default(now()) @db.Timestamptz()
+
+  @@index([tenantId, userId])
+  @@index([tenantId, roleId])
+}
+
+model AccessRequest {
+  id                        String    @id @default(uuid()) @db.Uuid
+  tenantId                  String    @db.Uuid
+  requesterId               String    @db.Uuid
+  targetUserId              String    @db.Uuid
+  roleId                    String?   @db.Uuid
+  requestedPermissions      Json?     @db.JsonB
+  reason                    String    @db.Text
+  status                    String    @default("PENDING") @db.VarChar(30) // PENDING, APPROVED, REJECTED
+  requiresOwnershipApproval Boolean   @default(false)
+  reviewedById              String?   @db.Uuid
+  reviewedAt                DateTime? @db.Timestamptz()
+  reviewNotes               String?   @db.Text
+  createdAt                 DateTime  @default(now()) @db.Timestamptz()
+
+  @@index([tenantId, status])
+}
+
+model UserSession {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @db.Uuid
+  refreshTokenHash String    @db.VarChar(255)
+  deviceName       String?   @db.VarChar(200)
+  ipAddress        String?   @db.VarChar(64)
+  userAgent        String?   @db.Text
+  expiresAt        DateTime  @db.Timestamptz()
+  revokedAt        DateTime? @db.Timestamptz()
+  lastActiveAt     DateTime  @default(now()) @db.Timestamptz()
+  createdAt        DateTime  @default(now()) @db.Timestamptz()
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+}
+
+model LoginHistory {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @db.Uuid
+  tenantId   String?  @db.Uuid
+  identifier String   @db.VarChar(200)
+  success    Boolean
+  failReason String?  @db.VarChar(200)
+  ipAddress  String?  @db.VarChar(64)
+  userAgent  String?  @db.Text
+  createdAt  DateTime @default(now()) @db.Timestamptz()
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([tenantId, createdAt])
+}
+
+// ============================================================
+// 3. ONBOARDING, DOCUMENTS (WITH TRASH) & ATTENDANCE POLICY
+// ============================================================
+
+model EmployeeOnboarding {
+  id                   String    @id @default(uuid()) @db.Uuid
+  tenantId             String    @db.Uuid
+  companyId            String    @db.Uuid
+  branchId             String    @db.Uuid
+  generatedEmployeeId  String?   @db.VarChar(40)
+  status               String    @default("DRAFT") @db.VarChar(40)
+  // Section A: Personal
+  firstName              String    @db.VarChar(100)
+  lastName               String    @db.VarChar(100)
+  fullName               String    @db.VarChar(200)
+  dateOfBirth            DateTime  @db.Date
+  gender                 String    @db.VarChar(20)
+  email                  String    @db.VarChar(200)
+  mobileCountryCode      String    @default("BD") @db.VarChar(10)
+  mobileNumber           String    @db.VarChar(40)
+  whatsappSameAsMobile   Boolean   @default(true)
+  whatsappNumber         String?   @db.VarChar(40)
+  presentAddress         String    @db.Text
+  permanentSameAsPresent Boolean   @default(false)
+  permanentAddress       String    @db.Text
+  nationality            String    @db.VarChar(80)
+  nidOrPassport          String    @db.VarChar(80)
+  educationLevel         String    @db.VarChar(120)
+  // Section B & C: Employment & Contract
+  employeeCategory       String    @db.VarChar(40)
+  departmentId           String?   @db.Uuid
+  departmentName         String?   @db.VarChar(120)
+  designationId          String?   @db.Uuid
+  designationTitle       String?   @db.VarChar(120)
+  jobCategory            String?   @db.VarChar(120)
+  position               String?   @db.VarChar(120)
+  reportingManagerId     String?   @db.Uuid
+  reportingManager       String?   @db.VarChar(120)
+  employmentLevel        String    @default("LEVEL_1") @db.VarChar(30)
+  employmentType         String    @default("CONTRACT_3_MONTHS") @db.VarChar(40)
+  contractTypeId         String?   @db.Uuid
+  joiningDate            DateTime  @db.Date
+  probationMonths        Int       @default(3)
+  agentLocation          String?   @db.VarChar(200)
+  commissionCategory     String?   @db.VarChar(120)
+  // Reference Information
+  hasReference           Boolean   @default(false)
+  referenceName          String?   @db.VarChar(150)
+  referenceContact       String?   @db.VarChar(40)
+  referenceRelationship  String?   @db.VarChar(80)
+  referenceNotes         String?   @db.Text
+  // Section D, E, F: Nominee, Emergency Contacts, Bank
+  nomineeName            String    @db.VarChar(150)
+  nomineeRelation        String?   @db.VarChar(80)
+  nomineeNid             String    @db.VarChar(80)
+  nomineeContact         String    @db.VarChar(40)
+  nomineeAddress         String?   @db.Text
+  nomineeWhatsappCountryCode String? @default("BD") @db.VarChar(10)
+  nomineeWhatsappNumber  String?   @db.VarChar(40)
+  nomineeOtherInfo       String?   @db.Text
+  nomineeVerificationStatus String @default("PENDING") @db.VarChar(30)
+  nomineeVerifiedById    String?   @db.Uuid
+  nomineeVerifiedAt      DateTime? @db.Timestamptz()
+  nomineeVerificationNotes String? @db.Text
+  emergencyContacts    Json      @db.JsonB
+  bankDetails          Json      @db.JsonB
+  documentsMeta        Json?     @db.JsonB
+  userId               String?   @db.Uuid
+  // Section H: Compensation (Decimal precision)
+  basicSalary          Decimal   @db.Decimal(19, 4)
+  currency             String    @default("BDT") @db.VarChar(10)
+  // Legal/NDA Consent & Dual Signature Tracking
+  legalConsentAccepted Boolean   @default(false)
+  legalConsentAt       DateTime? @db.Timestamptz()
+  ceoSignedAt          DateTime? @db.Timestamptz()
+  employeeSignedAt     DateTime? @db.Timestamptz()
+  correctionNotes      String?   @db.Text
+  rejectionReason      String?   @db.Text
+  approvedById         String?   @db.Uuid
+  approvedAt           DateTime? @db.Timestamptz()
+  createdAt            DateTime  @default(now()) @db.Timestamptz()
+  updatedAt            DateTime  @updatedAt @db.Timestamptz()
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  company Company @relation(fields: [companyId], references: [id])
+  branch  Branch  @relation(fields: [branchId], references: [id])
+
+  @@unique([tenantId, generatedEmployeeId])
+  @@index([tenantId, companyId, status])
+}
+
+model DocumentRecord {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @db.Uuid
+  companyId      String    @db.Uuid
+  ownerType      String    @db.VarChar(40) // EMPLOYEE, AGENT, CUSTOMER, SERVICE_CASE, INVOICE
+  ownerId        String    @db.Uuid
+  documentType   String    @db.VarChar(60) // PERSONAL_PHOTO, FAMILY_PHOTO, NID_FRONT, NID_BACK, PASSPORT, etc.
+  fileName       String    @db.VarChar(255)
+  mimeType       String    @db.VarChar(120)
+  fileSizeBytes  Int
+  storageKey     String    @db.VarChar(500)
+  version        Int       @default(1)
+  expiresAt      DateTime? @db.Date
+  isVerified     Boolean   @default(false)
+  isTrashed      Boolean   @default(false)
+  trashedAt      DateTime? @db.Timestamptz()
+  trashedById    String?   @db.Uuid
+  uploadedById   String    @db.Uuid
+  createdAt      DateTime  @default(now()) @db.Timestamptz()
+
+  tenant  Tenant  @relation(fields: [tenantId], references: [id])
+  company Company @relation(fields: [companyId], references: [id])
+
+  @@index([tenantId, ownerType, ownerId, isTrashed])
+  @@index([expiresAt])
+}
+
+model AttendancePolicy {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @db.Uuid
+  companyId         String   @db.Uuid
+  branchId          String?  @db.Uuid
+  name              String   @db.VarChar(120)
+  officeStartTime   String   @default("10:00") @db.VarChar(10)
+  officeEndTime     String   @default("20:00") @db.VarChar(10)
+  breakMinutes      Int      @default(60)
+  weeklyHoliday     String   @default("FRIDAY") @db.VarChar(20)
+  graceMinutes      Int      @default(0)
+  latePenaltyRule   Json?    @db.JsonB
+  absentPenaltyRule Json?    @db.JsonB
+  overtimeRate      Decimal  @default(1.5) @db.Decimal(5, 2)
+  holidayRate       Decimal  @default(2.0) @db.Decimal(5, 2)
+  effectiveFrom     DateTime @db.Date
+  isActive          Boolean  @default(true)
+  createdAt         DateTime @default(now()) @db.Timestamptz()
+
+  company Company @relation(fields: [companyId], references: [id])
+  branch  Branch? @relation(fields: [branchId], references: [id])
+
+  @@index([tenantId, companyId, isActive])
+}
+
+// ============================================================
+// 5. WORKFLOW ENGINE & NOTIFICATIONS (PHASE 2)
+// ============================================================
+
+model WorkflowInstance {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  companyId    String   @db.Uuid
+  entityType   String   @db.VarChar(60) // ONBOARDING, INVOICE, PAYROLL, COMMISSION, LEAVE, DOCUMENT
+  entityId     String   @db.Uuid
+  mode         String   @default("SEQUENTIAL") @db.VarChar(20) // SEQUENTIAL, PARALLEL
+  status       String   @default("PENDING") @db.VarChar(30) // PENDING, APPROVED, REJECTED, ESCALATED
+  requestedBy  String   @db.Uuid
+  currentStep  Int      @default(1)
+  createdAt    DateTime @default(now()) @db.Timestamptz()
+  updatedAt    DateTime @updatedAt @db.Timestamptz()
+
+  steps WorkflowStep[]
+
+  @@index([tenantId, entityType, entityId])
+}
+
+model WorkflowStep {
+  id           String    @id @default(uuid()) @db.Uuid
+  instanceId   String    @db.Uuid
+  stepOrder    Int
+  approverRole String    @db.VarChar(50)
+  approverId   String?   @db.Uuid
+  delegatedTo  String?   @db.Uuid
+  status       String    @default("PENDING") @db.VarChar(30)
+  comments     String?   @db.Text
+  decidedAt    DateTime? @db.Timestamptz()
+
+  instance WorkflowInstance @relation(fields: [instanceId], references: [id], onDelete: Cascade)
+
+  @@index([instanceId, stepOrder])
+}
+
+model NotificationMessage {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @db.Uuid
+  recipientId String?   @db.Uuid
+  channel     String    @db.VarChar(20) // IN_APP, EMAIL, SMS, WHATSAPP
+  subject     String    @db.VarChar(200)
+  body        String    @db.Text
+  status      String    @default("QUEUED") @db.VarChar(20) // QUEUED, SENT, FAILED, READ
+  retryCount  Int       @default(0)
+  sentAt      DateTime? @db.Timestamptz()
+  createdAt   DateTime  @default(now()) @db.Timestamptz()
+
+  @@index([tenantId, recipientId, status])
+}
+
+// ============================================================
+// 6. HRM LIFECYCLE, ATTENDANCE & LEAVE (PHASE 3)
+// ============================================================
+
+model EmployeeProfile {
+  id                        String    @id @default(uuid()) @db.Uuid
+  tenantId                  String    @db.Uuid
+  companyId                 String    @db.Uuid
+  branchId                  String    @db.Uuid
+  userId                    String    @unique @db.Uuid
+  employeeCode              String    @db.VarChar(40)
+  fullName                  String    @db.VarChar(200)
+  email                     String?   @db.VarChar(200)
+  mobileNumber              String?   @db.VarChar(40)
+  nationality               String?   @db.VarChar(80)
+  educationLevel            String?   @db.VarChar(120)
+  presentAddress            String?   @db.Text
+  permanentAddress          String?   @db.Text
+  category                  String    @db.VarChar(40)
+  jobCategory               String?   @db.VarChar(120)
+  position                  String?   @db.VarChar(120)
+  reportingManagerId        String?   @db.Uuid
+  reportingManagerName      String?   @db.VarChar(150)
+  employmentLevel           String    @default("LEVEL_1") @db.VarChar(30)
+  employmentType            String    @default("CONTRACT_3_MONTHS") @db.VarChar(40)
+  contractTypeId            String?   @db.Uuid
+  contractMonths            Int       @default(3)
+  contractStartDate         DateTime? @db.Date
+  contractEndDate           DateTime? @db.Date
+  contractStatus            String    @default("ACTIVE") @db.VarChar(30)
+  level3Completed           Boolean   @default(false)
+  claimCycleDays            Int       @default(30)
+  basicSalary               Decimal   @db.Decimal(19, 4)
+  currency                  String    @default("BDT") @db.VarChar(10)
+  salesCommissionRate       Decimal   @default(0) @db.Decimal(7, 4)
+  salesCommissionCategory   String?   @db.VarChar(120)
+  allowancesTotal           Decimal   @default(0) @db.Decimal(19, 4)
+  otherBenefitsNotes        String?   @db.Text
+  hasReference              Boolean   @default(false)
+  referenceName             String?   @db.VarChar(150)
+  referenceContact          String?   @db.VarChar(40)
+  referenceRelationship     String?   @db.VarChar(80)
+  referenceNotes            String?   @db.Text
+  nomineeName               String?   @db.VarChar(150)
+  nomineeRelation           String?   @db.VarChar(80)
+  nomineeContact            String?   @db.VarChar(40)
+  nomineeAddress            String?   @db.Text
+  nomineeWhatsapp           String?   @db.VarChar(40)
+  nomineeNid                String?   @db.VarChar(80)
+  nomineeOtherInfo          String?   @db.Text
+  nomineeVerificationStatus String    @default("PENDING") @db.VarChar(30)
+  nomineeVerificationNotes  String?   @db.Text
+  joiningDate               DateTime  @db.Date
+  confirmationAt            DateTime? @db.Date
+  resignedAt                DateTime? @db.Date
+  isActive                  Boolean   @default(true)
+  createdAt                 DateTime  @default(now()) @db.Timestamptz()
+  updatedAt                 DateTime  @updatedAt @db.Timestamptz()
+
+  history             EmploymentHistory[]
+  attendance          AttendanceRecord[]
+  leaves              LeaveRequest[]
+  contractHistory     EmployeeContractHistory[]
+  compensationHistory EmployeeCompensationHistory[]
+  allowances          EmployeeAllowance[]
+  benefitClaims       BenefitClaim[]
+
+  @@unique([tenantId, employeeCode])
+  @@index([tenantId, companyId, branchId])
+}
+
+model ContractType {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @db.Uuid
+  code           String   @db.VarChar(40)
+  name           String   @db.VarChar(120)
+  description    String?  @db.Text
+  defaultMonths  Int      @default(3)
+  claimCycleDays Int      @default(30)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now()) @db.Timestamptz()
+  updatedAt      DateTime @updatedAt @db.Timestamptz()
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+model EmployeeContractHistory {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @db.Uuid
+  employeeId     String    @db.Uuid
+  level          String    @db.VarChar(30)
+  contractTypeId String?   @db.Uuid
+  contractMonths Int
+  claimCycleDays Int       @default(30)
+  startDate      DateTime  @db.Date
+  endDate        DateTime? @db.Date
+  status         String    @default("ACTIVE") @db.VarChar(30)
+  approvedById   String?   @db.Uuid
+  notes          String?   @db.Text
+  createdAt      DateTime  @default(now()) @db.Timestamptz()
+
+  employee EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, startDate])
+}
+
+model EmployeeCompensationHistory {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @db.Uuid
+  employeeId    String   @db.Uuid
+  changeKind    String   @db.VarChar(40)
+  title         String?  @db.VarChar(120)
+  amount        Decimal? @db.Decimal(19, 4)
+  ratePercent   Decimal? @db.Decimal(7, 4)
+  currency      String   @default("BDT") @db.VarChar(10)
+  effectiveFrom DateTime @db.Date
+  notes         String?  @db.Text
+  createdById   String?  @db.Uuid
+  createdAt     DateTime @default(now()) @db.Timestamptz()
+
+  employee EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, effectiveFrom])
+}
+
+model EmployeeAllowance {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  employeeId String  @db.Uuid
+  kind      String   @default("ALLOWANCE") @db.VarChar(30)
+  title     String   @db.VarChar(120)
+  amount    Decimal  @db.Decimal(19, 4)
+  currency  String   @default("BDT") @db.VarChar(10)
+  frequency String   @default("MONTHLY") @db.VarChar(30)
+  notes     String?  @db.Text
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz()
+  updatedAt DateTime @updatedAt @db.Timestamptz()
+
+  employee EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, isActive])
+}
+
+model BenefitClaim {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @db.Uuid
+  employeeId   String    @db.Uuid
+  periodStart  DateTime  @db.Date
+  periodEnd    DateTime  @db.Date
+  claimDate    DateTime  @default(now()) @db.Timestamptz()
+  amount       Decimal   @db.Decimal(19, 4)
+  currency     String    @default("BDT") @db.VarChar(10)
+  status       String    @default("PENDING") @db.VarChar(30)
+  paidAt       DateTime? @db.Timestamptz()
+  reviewedById String?   @db.Uuid
+  notes        String?   @db.Text
+  createdAt    DateTime  @default(now()) @db.Timestamptz()
+  updatedAt    DateTime  @updatedAt @db.Timestamptz()
+
+  employee EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, periodStart, periodEnd])
+}
+
+model EmploymentHistory {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @db.Uuid
+  employeeId    String    @db.Uuid
+  changeType    String    @db.VarChar(40) // HIRE, CONFIRMATION, PROMOTION, TRANSFER, SALARY_REVISION, RESIGNATION, TERMINATION
+  effectiveFrom DateTime  @db.Date
+  effectiveTo   DateTime? @db.Date
+  isCurrent     Boolean   @default(true)
+  details       Json      @db.JsonB
+  createdAt     DateTime  @default(now()) @db.Timestamptz()
+
+  employee EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([employeeId, effectiveFrom])
+}
+
+model AttendanceRecord {
+  id               String    @id @default(uuid()) @db.Uuid
+  tenantId         String    @db.Uuid
+  companyId        String    @db.Uuid
+  branchId         String    @db.Uuid
+  employeeId       String    @db.Uuid
+  workDate         DateTime  @db.Date
+  checkInAt        DateTime? @db.Timestamptz()
+  checkOutAt       DateTime? @db.Timestamptz()
+  breakMinutes     Int       @default(0)
+  lateMinutes      Int       @default(0)
+  earlyLeaveMins   Int       @default(0)
+  overtimeMinutes  Int       @default(0)
+  status           String    @db.VarChar(30) // PRESENT, LATE, HALF_DAY, ABSENT, HOLIDAY, LEAVE
+  ipAddress        String?   @db.VarChar(64)
+  geoLocation      String?   @db.VarChar(120)
+  createdAt        DateTime  @default(now()) @db.Timestamptz()
+
+  employee EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, workDate])
+  @@index([tenantId, companyId, workDate])
+}
+
+model LeaveRequest {
+  id         String    @id @default(uuid()) @db.Uuid
+  tenantId   String    @db.Uuid
+  companyId  String    @db.Uuid
+  employeeId String    @db.Uuid
+  leaveType  String    @db.VarChar(40) // CASUAL, SICK, ANNUAL, COMPENSATORY, ABSENCE_REQUEST
+  startDate  DateTime  @db.Date
+  endDate    DateTime  @db.Date
+  daysCount  Decimal   @db.Decimal(5, 2)
+  reason     String    @db.Text
+  status     String    @default("PENDING") @db.VarChar(30)
+  approvedBy String?   @db.Uuid
+  createdAt  DateTime  @default(now()) @db.Timestamptz()
+
+  employee EmployeeProfile @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, employeeId, status])
+}
+
+// ============================================================
+// 7. CRM, TRAVEL OPERATIONS, SUPPLIERS & SUPPORT (PHASE 4)
+// ============================================================
+
+model Customer {
+  id                       String    @id @default(uuid()) @db.Uuid
+  tenantId                 String    @db.Uuid
+  companyId                String    @db.Uuid
+  customerCode             String    @db.VarChar(40)
+  barcodeCode              String?   @db.VarChar(60)
+  customerType             String    @default("NEW") @db.VarChar(20) // NEW, EXISTING
+  status                   String    @default("ACTIVE") @db.VarChar(30) // ACTIVE, INACTIVE, ARCHIVED
+  title                    String?   @db.VarChar(20) // Mr., Ms., Miss.
+  firstName                String?   @db.VarChar(100)
+  lastName                 String?   @db.VarChar(100)
+  fullName                 String    @db.VarChar(200)
+  gender                   String?   @db.VarChar(20)
+  dateOfBirth              DateTime? @db.Date
+  nationality              String?   @db.VarChar(80)
+  country                  String?   @db.VarChar(100)
+  city                     String?   @db.VarChar(100)
+  countryCode              String?   @default("+880") @db.VarChar(10)
+  email                    String?   @db.VarChar(200)
+  phone                    String    @db.VarChar(40)
+  whatsappSameAsMobile     Boolean   @default(true)
+  whatsappCountryCode      String?   @default("+880") @db.VarChar(10)
+  whatsappNumber           String?   @db.VarChar(40)
+  passportNumber           String?   @db.VarChar(60)
+  emergencyContactName     String?   @db.VarChar(150)
+  emergencyContactPerson   String?   @db.VarChar(150)
+  emergencyCountryCode     String?   @default("+880") @db.VarChar(10)
+  emergencyContactPhone    String?   @db.VarChar(40)
+  emergencyContactRelation String?   @db.VarChar(80)
+  presentAddress           String?   @db.Text
+  permanentAddress         String?   @db.Text
+  photoUrl                 String?   @db.VarChar(500)
+  photoStorageKey          String?   @db.VarChar(300)
+  photoMimeType            String?   @db.VarChar(80)
+  photoUpdatedAt           DateTime? @db.Timestamptz()
+  internalNotes            String?   @db.Text
+  assignedBranchId         String?   @db.Uuid
+  assignedEmployeeId       String?   @db.Uuid
+  segment                  String    @default("STANDARD") @db.VarChar(40)
+  createdAt                DateTime  @default(now()) @db.Timestamptz()
+  updatedAt                DateTime  @updatedAt @db.Timestamptz()
+
+  leads        Lead[]
+  applicants   Applicant[]
+  serviceCases ServiceCase[]
+  tickets      SupportTicket[]
+
+  @@unique([tenantId, customerCode])
+  @@unique([tenantId, barcodeCode])
+  @@index([tenantId, phone])
+  @@index([tenantId, email])
+  @@index([tenantId, fullName])
+}
+
+model Applicant {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @db.Uuid
+  customerId     String    @db.Uuid
+  applicantCode  String    @db.VarChar(40)
+  title          String?   @db.VarChar(20)
+  firstName      String?   @db.VarChar(100)
+  lastName       String?   @db.VarChar(100)
+  fullName       String    @db.VarChar(200)
+  relationship   String    @default("Self") @db.VarChar(60)
+  dateOfBirth    DateTime? @db.Date
+  gender         String?   @db.VarChar(20)
+  nationality    String?   @db.VarChar(80)
+  passportNumber String?   @db.VarChar(60)
+  passportExpiry DateTime? @db.Date
+  countryCode    String?   @default("+880") @db.VarChar(10)
+  phone          String?   @db.VarChar(40)
+  email          String?   @db.VarChar(200)
+  createdAt      DateTime  @default(now()) @db.Timestamptz()
+  updatedAt      DateTime  @updatedAt @db.Timestamptz()
+
+  customer     Customer               @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  applications ApplicationApplicant[]
+
+  @@unique([tenantId, applicantCode])
+  @@index([customerId])
+}
+
+model ApplicantRelationshipOption {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  name      String   @db.VarChar(60)
+  isDefault Boolean  @default(false)
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now()) @db.Timestamptz()
+
+  @@unique([tenantId, name])
+  @@index([tenantId, isActive])
+}
+
+model Lead {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @db.Uuid
+  companyId      String    @db.Uuid
+  branchId       String    @db.Uuid
+  customerId     String?   @db.Uuid
+  source         String    @db.VarChar(60) // WEBSITE, WALK_IN, B2B_AGENT, REFERRAL, SOCIAL
+  fullName       String    @db.VarChar(200)
+  phone          String    @db.VarChar(40)
+  email          String?   @db.VarChar(200)
+  serviceInterest String   @db.VarChar(60)
+  stage          String    @default("NEW") @db.VarChar(40) // NEW, CONTACTED, QUALIFIED, PROPOSAL, WON, LOST
+  assignedToId   String?   @db.Uuid
+  followUpAt     DateTime? @db.Timestamptz()
+  lostReason     String?   @db.Text
+  createdAt      DateTime  @default(now()) @db.Timestamptz()
+  updatedAt      DateTime  @updatedAt @db.Timestamptz()
+
+  customer Customer? @relation(fields: [customerId], references: [id])
+
+  @@index([tenantId, companyId, stage])
+}
+
+model Supplier {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  companyId    String   @db.Uuid
+  supplierCode String   @db.VarChar(40)
+  name         String   @db.VarChar(200)
+  category     String   @db.VarChar(60) // AIRLINE, HOTEL, TRANSPORT, UNIVERSITY_PARTNER, VISA_VENDOR
+  contactPhone String?  @db.VarChar(40)
+  email        String?  @db.VarChar(200)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now()) @db.Timestamptz()
+
+  serviceCases ServiceCase[]
+
+  @@unique([tenantId, supplierCode])
+}
+
+model ServiceCase {
+  id                   String    @id @default(uuid()) @db.Uuid
+  tenantId             String    @db.Uuid
+  companyId            String    @db.Uuid
+  branchId             String    @db.Uuid
+  caseCode             String    @db.VarChar(50) // Application ID (FF-APP-...)
+  orderCode            String?   @db.VarChar(50) // Fly Foreign Order ID (FF-ORD-...)
+  customerId           String    @db.Uuid
+  category             String    @db.VarChar(60)
+  subCategory          String?   @db.VarChar(80)
+  applicationType      String    @default("SINGLE") @db.VarChar(20) // SINGLE, MULTIPLE, FAMILY, GROUP
+  destination          String?   @db.VarChar(120)
+  status               String    @default("New Application") @db.VarChar(80)
+  priority             String    @default("NORMAL") @db.VarChar(20) // LOW, NORMAL, HIGH, URGENT
+  assignedStaffId      String?   @db.Uuid
+  assignedAgentId      String?   @db.Uuid
+  supplierId           String?   @db.Uuid
+  supplierCost         Decimal   @default(0) @db.Decimal(19, 4)
+  regularPrice         Decimal   @default(0) @db.Decimal(19, 4)
+  discount             Decimal   @default(0) @db.Decimal(19, 4)
+  sellingPrice         Decimal   @default(0) @db.Decimal(19, 4)
+  advancePayment       Decimal   @default(0) @db.Decimal(19, 4)
+  profitAmount         Decimal   @default(0) @db.Decimal(19, 4)
+  currency             String    @default("BDT") @db.VarChar(10)
+  expectedCompletionAt DateTime? @db.Date
+  deadlineAt           DateTime? @db.Date
+  internalNotes        String?   @db.Text
+  details              Json?     @db.JsonB
+  createdAt            DateTime  @default(now()) @db.Timestamptz()
+  updatedAt            DateTime  @updatedAt @db.Timestamptz()
+
+  customer       Customer                   @relation(fields: [customerId], references: [id])
+  supplier       Supplier?                  @relation(fields: [supplierId], references: [id])
+  applicants     ApplicationApplicant[]
+  statusHistory  ApplicationStatusHistory[]
+  passportCustody PhysicalDocumentCustody[]
+  invoices       Invoice[]
+  commissions    CommissionSnapshot[]
+
+  @@unique([tenantId, caseCode])
+  @@index([tenantId, companyId, category, status])
+}
+
+model ApplicationApplicant {
+  id            String @id @default(uuid()) @db.Uuid
+  serviceCaseId String @db.Uuid
+  applicantId   String @db.Uuid
+
+  serviceCase ServiceCase @relation(fields: [serviceCaseId], references: [id], onDelete: Cascade)
+  applicant   Applicant   @relation(fields: [applicantId], references: [id], onDelete: Cascade)
+
+  @@unique([serviceCaseId, applicantId])
+}
+
+model ApplicationStatusHistory {
+  id                  String    @id @default(uuid()) @db.Uuid
+  tenantId            String    @db.Uuid
+  serviceCaseId       String    @db.Uuid
+  previousStatus      String?   @db.VarChar(80)
+  newStatus           String    @db.VarChar(80)
+  updatedById         String    @db.Uuid
+  assignedEmployeeId  String?   @db.Uuid
+  description         String?   @db.Text
+  internalNotes       String?   @db.Text
+  customerVisibleNote String?   @db.Text
+  nextFollowUpAt      DateTime? @db.Timestamptz()
+  createdAt           DateTime  @default(now()) @db.Timestamptz()
+
+  serviceCase ServiceCase @relation(fields: [serviceCaseId], references: [id], onDelete: Cascade)
+
+  @@index([serviceCaseId, createdAt])
+}
+
+model PhysicalDocumentCustody {
+  id                  String    @id @default(uuid()) @db.Uuid
+  tenantId            String    @db.Uuid
+  serviceCaseId       String    @db.Uuid
+  applicantName       String    @db.VarChar(200)
+  passportNumber      String?   @db.VarChar(60)
+  passportReceived    Boolean   @default(false)
+  docsReceivedInOffice Boolean  @default(false)
+  officeHoldsPassport Boolean   @default(false)
+  officeHoldsDocs     Boolean   @default(false)
+  deliveryRequired    Boolean   @default(false)
+  receivedDate        DateTime? @db.Timestamptz()
+  receivedById        String?   @db.Uuid
+  deliveredDate       DateTime? @db.Timestamptz()
+  deliveredById       String?   @db.Uuid
+  deliveryMethod      String?   @db.VarChar(60)
+  deliveryAddress     String?   @db.Text
+  deliveryPhotoUrl    String?   @db.VarChar(500)
+  receiverName        String?   @db.VarChar(150)
+  receiverPhone       String?   @db.VarChar(40)
+  barcodeCode         String    @db.VarChar(80)
+  internalRemarks     String?   @db.Text
+  createdAt           DateTime  @default(now()) @db.Timestamptz()
+  updatedAt           DateTime  @updatedAt @db.Timestamptz()
+
+  serviceCase ServiceCase @relation(fields: [serviceCaseId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, serviceCaseId])
+}
+
+// ============================================================
+// 7B. DYNAMIC BUSINESS CATEGORY, CUSTOM FIELDS & DOC TEMPLATES
+// ============================================================
+
+model BusinessCategory {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  code        String   @db.VarChar(60)
+  name        String   @db.VarChar(120)
+  description String?  @db.Text
+  sortOrder                  Int      @default(0)
+  isEnabled                  Boolean  @default(true)
+  allowCustomerPaymentUpload Boolean  @default(true)
+  createdAt                  DateTime @default(now()) @db.Timestamptz()
+  updatedAt   DateTime @updatedAt @db.Timestamptz()
+
+  customFields      CustomFieldDefinition[]
+  documentTemplates DocumentTemplate[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId, isEnabled, sortOrder])
+}
+
+model CustomFieldDefinition {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @db.Uuid
+  categoryId      String   @db.Uuid
+  fieldKey        String   @db.VarChar(80)
+  label           String   @db.VarChar(150)
+  fieldType       String   @db.VarChar(40) // TEXT, TEXTAREA, NUMBER, CURRENCY, DATE, DROPDOWN, YES_NO, FILE, etc.
+  placeholder     String?  @db.VarChar(200)
+  isRequired      Boolean  @default(false)
+  defaultValue    String?  @db.VarChar(255)
+  optionsJson     Json?    @db.JsonB
+  sortOrder       Int      @default(0)
+  employeeVisible Boolean  @default(true)
+  customerVisible Boolean  @default(false)
+  invoiceVisible  Boolean  @default(false)
+  isEnabled       Boolean  @default(true)
+  createdAt       DateTime @default(now()) @db.Timestamptz()
+
+  category BusinessCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([categoryId, fieldKey])
+}
+
+model DocumentTemplate {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @db.Uuid
+  categoryId     String   @db.Uuid
+  sectionName    String?  @db.VarChar(100) // e.g. Bangladesh Documents, EMGS, Immigration
+  country        String?  @db.VarChar(100) // null = all countries
+  name           String   @db.VarChar(150)
+  instructions   String?  @db.Text
+  isRequired     Boolean  @default(true)
+  allowedFormats String   @default("PDF,JPG,JPEG,PNG") @db.VarChar(120)
+  maxSizeMb      Int      @default(2)
+  hasExpiry      Boolean  @default(false)
+  printInReport  Boolean  @default(true)
+  sortOrder      Int      @default(0)
+  isEnabled      Boolean  @default(true)
+  createdAt      DateTime @default(now()) @db.Timestamptz()
+
+  category BusinessCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, categoryId, isEnabled])
+}
+
+model SupportTicket {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @db.Uuid
+  companyId   String    @db.Uuid
+  ticketCode  String    @db.VarChar(40)
+  customerId  String    @db.Uuid
+  category    String    @db.VarChar(60)
+  priority    String    @default("MEDIUM") @db.VarChar(20)
+  subject     String    @db.VarChar(200)
+  status      String    @default("OPEN") @db.VarChar(30)
+  slaDueAt    DateTime? @db.Timestamptz()
+  assignedTo  String?   @db.Uuid
+  createdAt   DateTime  @default(now()) @db.Timestamptz()
+
+  customer Customer @relation(fields: [customerId], references: [id])
+
+  @@unique([tenantId, ticketCode])
+  @@index([tenantId, status])
+}
+
+// ============================================================
+// 8. ACCOUNTING, INVOICING, PAYROLL & COMMISSIONS (PHASE 5)
+// ============================================================
+
+model CurrencyRate {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @db.Uuid
+  fromCurrency  String   @db.VarChar(10)
+  toCurrency    String   @db.VarChar(10)
+  rate          Decimal  @db.Decimal(19, 8)
+  effectiveDate DateTime @db.Date
+  createdAt     DateTime @default(now()) @db.Timestamptz()
+
+  @@unique([tenantId, fromCurrency, toCurrency, effectiveDate])
+}
+
+model Account {
+  id        String   @id @default(uuid()) @db.Uuid
+  tenantId  String   @db.Uuid
+  companyId String   @db.Uuid
+  code      String   @db.VarChar(30)
+  name      String   @db.VarChar(150)
+  type      String   @db.VarChar(30) // ASSET, LIABILITY, EQUITY, REVENUE, EXPENSE
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now()) @db.Timestamptz()
+
+  lines JournalLine[]
+
+  @@unique([companyId, code])
+}
+
+model JournalEntry {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @db.Uuid
+  companyId    String    @db.Uuid
+  entryNumber  String    @db.VarChar(50)
+  entryDate    DateTime  @db.Date
+  description  String    @db.Text
+  status       String    @default("POSTED") @db.VarChar(20) // POSTED, REVERSED
+  reversalOfId String?   @db.Uuid
+  createdById  String    @db.Uuid
+  createdAt    DateTime  @default(now()) @db.Timestamptz()
+
+  lines JournalLine[]
+
+  @@unique([companyId, entryNumber])
+  @@index([tenantId, companyId, entryDate])
+}
+
+model JournalLine {
+  id           String  @id @default(uuid()) @db.Uuid
+  entryId      String  @db.Uuid
+  accountId    String  @db.Uuid
+  debit        Decimal @default(0) @db.Decimal(19, 4)
+  credit       Decimal @default(0) @db.Decimal(19, 4)
+  currency     String  @default("BDT") @db.VarChar(10)
+  exchangeRate Decimal @default(1) @db.Decimal(19, 8)
+
+  entry   JournalEntry @relation(fields: [entryId], references: [id], onDelete: Cascade)
+  account Account      @relation(fields: [accountId], references: [id])
+
+  @@index([accountId])
+}
+
+model Invoice {
+  id             String    @id @default(uuid()) @db.Uuid
+  tenantId       String    @db.Uuid
+  companyId      String    @db.Uuid
+  branchId       String    @db.Uuid
+  invoiceNumber  String    @db.VarChar(60)
+  invoiceType    String    @default("MAIN") @db.VarChar(40) // MAIN, ADDITIONAL, PASSPORT_RECEIVE, SERVICE_SPECIFIC, GROUP, APPLICANT_SPECIFIC
+  serviceCaseId  String    @db.Uuid
+  applicantId    String?   @db.Uuid
+  subtotal       Decimal   @db.Decimal(19, 4)
+  discount       Decimal   @default(0) @db.Decimal(19, 4)
+  taxAmount      Decimal   @default(0) @db.Decimal(19, 4)
+  totalAmount    Decimal   @db.Decimal(19, 4)
+  paidAmount     Decimal   @default(0) @db.Decimal(19, 4)
+  currency       String    @default("BDT") @db.VarChar(10)
+  status         String    @default("DRAFT") @db.VarChar(30) // DRAFT, ISSUED, PARTIALLY_PAID, PAID, REFUNDED, CANCELLED
+  consultantName  String?   @db.VarChar(120)
+  ceoName         String?   @db.VarChar(120)
+  officeAdminName String?   @db.VarChar(120)
+  paymentSlipUrl  String?   @db.VarChar(500)
+  isCancelled     Boolean   @default(false)
+  qrVerifyToken  String    @unique @db.VarChar(120)
+  issuedAt       DateTime? @db.Timestamptz()
+  createdAt      DateTime  @default(now()) @db.Timestamptz()
+
+  serviceCase ServiceCase @relation(fields: [serviceCaseId], references: [id])
+  payments    Payment[]
+
+  @@unique([companyId, invoiceNumber])
+  @@index([tenantId, companyId, status])
+}
+
+model Payment {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @db.Uuid
+  companyId      String   @db.Uuid
+  invoiceId      String   @db.Uuid
+  idempotencyKey String   @db.VarChar(120)
+  method         String   @db.VarChar(30) // CASH, BANK, CARD, MOBILE_BANKING
+  amount         Decimal  @db.Decimal(19, 4)
+  currency       String   @default("BDT") @db.VarChar(10)
+  exchangeRate   Decimal  @default(1) @db.Decimal(19, 8)
+  referenceNo    String?  @db.VarChar(100)
+  receivedById   String   @db.Uuid
+  receivedAt     DateTime @default(now()) @db.Timestamptz()
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id])
+
+  @@unique([tenantId, idempotencyKey])
+  @@index([invoiceId])
+}
+
+model PayrollRun {
+  id          String    @id @default(uuid()) @db.Uuid
+  tenantId    String    @db.Uuid
+  companyId   String    @db.Uuid
+  periodMonth String    @db.VarChar(7) // YYYY-MM
+  status      String    @default("DRAFT") @db.VarChar(30) // DRAFT, APPROVED, LOCKED, REVERSED
+  totalNetPay Decimal   @default(0) @db.Decimal(19, 4)
+  approvedBy  String?   @db.Uuid
+  approvedAt  DateTime? @db.Timestamptz()
+  createdAt   DateTime  @default(now()) @db.Timestamptz()
+
+  items PayrollItem[]
+
+  @@unique([companyId, periodMonth])
+}
+
+model PayrollItem {
+  id                   String  @id @default(uuid()) @db.Uuid
+  payrollRunId         String  @db.Uuid
+  employeeId           String  @db.Uuid
+  basicSalary          Decimal @db.Decimal(19, 4)
+  performanceAllowance Decimal @default(0) @db.Decimal(19, 4)
+  overtimePay          Decimal @default(0) @db.Decimal(19, 4)
+  holidayPay           Decimal @default(0) @db.Decimal(19, 4)
+  lateFine             Decimal @default(0) @db.Decimal(19, 4)
+  absentDeduction      Decimal @default(0) @db.Decimal(19, 4)
+  advanceDeduction     Decimal @default(0) @db.Decimal(19, 4)
+  taxDeduction         Decimal @default(0) @db.Decimal(19, 4)
+  netPayable           Decimal @db.Decimal(19, 4)
+  policySnapshot       Json    @db.JsonB
+
+  payrollRun PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
+
+  @@unique([payrollRunId, employeeId])
+}
+
+model CommissionPolicy {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @db.Uuid
+  companyId       String   @db.Uuid
+  serviceCategory String   @db.VarChar(40)
+  commissionType  String   @db.VarChar(30) // FIXED, PERCENTAGE, PROFIT_BASED, TIER_BASED
+  rateValue       Decimal  @db.Decimal(19, 4)
+  version         Int      @default(1)
+  effectiveFrom   DateTime @db.Date
+  isActive        Boolean  @default(true)
+  rulesJson       Json?    @db.JsonB
+
+  @@index([tenantId, companyId, serviceCategory, isActive])
+}
+
+model CommissionSnapshot {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @db.Uuid
+  companyId     String   @db.Uuid
+  serviceCaseId String   @db.Uuid
+  beneficiaryId String   @db.Uuid
+  policyVersion Int
+  baseAmount    Decimal  @db.Decimal(19, 4)
+  commissionAmt Decimal  @db.Decimal(19, 4)
+  status        String   @default("PENDING") @db.VarChar(30) // PENDING, APPROVED, SETTLED, REVERSED
+  createdAt     DateTime @default(now()) @db.Timestamptz()
+
+  serviceCase ServiceCase @relation(fields: [serviceCaseId], references: [id])
+
+  @@index([tenantId, beneficiaryId, status])
+}
+
+// ============================================================
+// 4. CENTRALIZED IMMUTABLE AUDIT LOG
+// ============================================================
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @db.Uuid
+  actorId    String?  @db.Uuid
+  action     String   @db.VarChar(80)
+  entityType String   @db.VarChar(80)
+  entityId   String?  @db.Uuid
+  beforeJson Json?    @db.JsonB
+  afterJson  Json?    @db.JsonB
+  ipAddress  String?  @db.VarChar(64)
+  userAgent  String?  @db.Text
+  createdAt  DateTime @default(now()) @db.Timestamptz()
+
+  tenant Tenant @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, entityType, createdAt])
+  @@index([actorId, createdAt])
+}

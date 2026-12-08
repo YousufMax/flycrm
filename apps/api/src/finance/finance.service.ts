@@ -1,0 +1,507 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { AuditService } from '../audit/audit.service';
+import { PrismaService } from '../prisma/prisma.service';
+
+export interface JournalLineInput {
+  accountId: string;
+  debit: string;
+  credit: string;
+  currency?: string;
+  exchangeRate?: string;
+}
+
+export interface PayrollCalcInput {
+  basicSalary: string;
+  performanceAllowanceMax: string;
+  kpiScorePercent: number; // e.g., >= 60 unlocks performance allowance
+  overtimePay: string;
+  holidayPay: string;
+  lateFine: string;
+  absentDeduction: string;
+  advanceDeduction: string;
+  taxDeduction: string;
+}
+
+export function calculateNetPayrollItem(input: PayrollCalcInput) {
+  const basic = new Prisma.Decimal(input.basicSalary);
+  const perfAllowance =
+    input.kpiScorePercent >= 60
+      ? new Prisma.Decimal(input.performanceAllowanceMax)
+      : new Prisma.Decimal(0);
+  const overtime = new Prisma.Decimal(input.overtimePay);
+  const holiday = new Prisma.Decimal(input.holidayPay);
+
+  const gross = basic.add(perfAllowance).add(overtime).add(holiday);
+
+  const totalDeductions = new Prisma.Decimal(input.lateFine)
+    .add(input.absentDeduction)
+    .add(input.advanceDeduction)
+    .add(input.taxDeduction);
+
+  const netPayable = gross.sub(totalDeductions);
+
+  return {
+    basicSalary: basic,
+    performanceAllowance: perfAllowance,
+    overtimePay: overtime,
+    holidayPay: holiday,
+    totalDeductions,
+    netPayable: netPayable.isNegative() ? new Prisma.Decimal(0) : netPayable,
+  };
+}
+
+@Injectable()
+export class FinanceService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditService: AuditService,
+  ) {}
+
+  async postJournalEntry(
+    tenantId: string,
+    actorId: string,
+    input: {
+      companyId: string;
+      entryDate: string;
+      description: string;
+      lines: JournalLineInput[];
+    },
+  ) {
+    if (!input.lines || input.lines.length < 2) {
+      throw new BadRequestException(
+        'Double-entry journal requires at least 2 lines.',
+      );
+    }
+
+    let totalDebit = new Prisma.Decimal(0);
+    let totalCredit = new Prisma.Decimal(0);
+
+    for (const line of input.lines) {
+      const d = new Prisma.Decimal(line.debit);
+      const c = new Prisma.Decimal(line.credit);
+      if (d.isNegative() || c.isNegative()) {
+        throw new BadRequestException('Debit and credit amounts must be non-negative.');
+      }
+      totalDebit = totalDebit.add(d);
+      totalCredit = totalCredit.add(c);
+    }
+
+    if (!totalDebit.equals(totalCredit) || totalDebit.isZero()) {
+      throw new BadRequestException(
+        `Unbalanced journal entry: debit (${totalDebit.toFixed(4)}) != credit (${totalCredit.toFixed(4)})`,
+      );
+    }
+
+    const entryNumber = `JE-${Date.now()}`;
+    const entry = await this.prisma.journalEntry.create({
+      data: {
+        tenantId,
+        companyId: input.companyId,
+        entryNumber,
+        entryDate: new Date(input.entryDate),
+        description: input.description,
+        status: 'POSTED',
+        createdById: actorId,
+        lines: {
+          create: input.lines.map((l) => ({
+            accountId: l.accountId,
+            debit: new Prisma.Decimal(l.debit),
+            credit: new Prisma.Decimal(l.credit),
+            currency: l.currency ?? 'BDT',
+            exchangeRate: new Prisma.Decimal(l.exchangeRate ?? '1'),
+          })),
+        },
+      },
+      include: { lines: true },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'JOURNAL_POSTED',
+      entityType: 'JournalEntry',
+      entityId: entry.id,
+      afterJson: { entryNumber, totalDebit: totalDebit.toFixed(4) },
+    });
+
+    return entry;
+  }
+
+  async reverseJournalEntry(
+    tenantId: string,
+    actorId: string,
+    entryId: string,
+    reason: string,
+  ) {
+    const original = await this.prisma.journalEntry.findFirst({
+      where: { id: entryId, tenantId },
+      include: { lines: true },
+    });
+    if (!original) {
+      throw new NotFoundException('Journal entry not found');
+    }
+    if (original.status === 'REVERSED') {
+      throw new ConflictException('Journal entry is already reversed');
+    }
+
+    const reversal = await this.prisma.$transaction(async (tx) => {
+      await tx.journalEntry.update({
+        where: { id: original.id },
+        data: { status: 'REVERSED' },
+      });
+
+      return tx.journalEntry.create({
+        data: {
+          tenantId,
+          companyId: original.companyId,
+          entryNumber: `REV-${original.entryNumber}`,
+          entryDate: new Date(),
+          description: `Reversal of ${original.entryNumber}: ${reason}`,
+          status: 'POSTED',
+          reversalOfId: original.id,
+          createdById: actorId,
+          lines: {
+            create: original.lines.map((l) => ({
+              accountId: l.accountId,
+              debit: l.credit,
+              credit: l.debit,
+              currency: l.currency,
+              exchangeRate: l.exchangeRate,
+            })),
+          },
+        },
+        include: { lines: true },
+      });
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'JOURNAL_REVERSED',
+      entityType: 'JournalEntry',
+      entityId: reversal.id,
+      afterJson: { originalId: original.id, reason },
+    });
+
+    return reversal;
+  }
+
+  async recordIdempotentPayment(
+    tenantId: string,
+    actorId: string,
+    input: {
+      companyId: string;
+      invoiceId: string;
+      idempotencyKey: string;
+      method: string;
+      amount: string;
+      currency?: string;
+      exchangeRate?: string;
+      referenceNo?: string;
+    },
+  ) {
+    const existingPayment = await this.prisma.payment.findUnique({
+      where: {
+        tenantId_idempotencyKey: {
+          tenantId,
+          idempotencyKey: input.idempotencyKey,
+        },
+      },
+    });
+    if (existingPayment) {
+      return { payment: existingPayment, deduplicated: true };
+    }
+
+    const invoice = await this.prisma.invoice.findFirst({
+      where: { id: input.invoiceId, tenantId, companyId: input.companyId },
+    });
+    if (!invoice) {
+      throw new NotFoundException('Invoice not found');
+    }
+
+    const payAmount = new Prisma.Decimal(input.amount);
+    if (payAmount.lte(0)) {
+      throw new BadRequestException('Payment amount must be greater than zero');
+    }
+
+    const nextPaid = invoice.paidAmount.add(payAmount);
+    const nextStatus = nextPaid.gte(invoice.totalAmount) ? 'PAID' : 'PARTIALLY_PAID';
+
+    const payment = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.payment.create({
+        data: {
+          tenantId,
+          companyId: input.companyId,
+          invoiceId: invoice.id,
+          idempotencyKey: input.idempotencyKey,
+          method: input.method,
+          amount: payAmount,
+          currency: input.currency ?? invoice.currency,
+          exchangeRate: new Prisma.Decimal(input.exchangeRate ?? '1'),
+          referenceNo: input.referenceNo,
+          receivedById: actorId,
+        },
+      });
+
+      await tx.invoice.update({
+        where: { id: invoice.id },
+        data: {
+          paidAmount: nextPaid,
+          status: nextStatus,
+        },
+      });
+
+      return created;
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'PAYMENT_RECORDED',
+      entityType: 'Payment',
+      entityId: payment.id,
+      afterJson: { amount: payAmount.toFixed(4), method: input.method },
+    });
+
+    return { payment, deduplicated: false };
+  }
+
+  async verifyInvoiceQrToken(token: string) {
+    const invoice = await this.prisma.invoice.findUnique({
+      where: { qrVerifyToken: token },
+      include: {
+        serviceCase: {
+          include: {
+            customer: {
+              select: {
+                customerCode: true,
+                fullName: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!invoice) {
+      throw new NotFoundException('Verification token not found');
+    }
+
+    const branch = await this.prisma.branch.findUnique({
+      where: { id: invoice.branchId },
+      select: { name: true },
+    });
+
+    const total = invoice.totalAmount;
+    const paid = invoice.paidAmount;
+    const due = total.sub(paid);
+    const fullName = invoice.serviceCase?.customer?.fullName ?? 'Valued Customer';
+    const maskedCustomerName = fullName
+      .split(' ')
+      .filter(Boolean)
+      .map((part: string) =>
+        part.length <= 2
+          ? `${part[0] ?? '*'}*`
+          : `${part.slice(0, 2)}${'*'.repeat(Math.min(4, part.length - 2))}`,
+      )
+      .join(' ');
+
+    await this.auditService.log({
+      tenantId: invoice.tenantId,
+      actorId: undefined,
+      action: 'QR_VERIFIED',
+      entityType: 'Invoice',
+      entityId: invoice.id,
+      afterJson: {
+        source: 'PUBLIC_QR_SCANNER',
+        invoiceNumber: invoice.invoiceNumber,
+        authenticityStatus: invoice.isCancelled ? 'CANCELLED' : 'VALID',
+      },
+    });
+
+    return {
+      authenticityStatus: invoice.isCancelled ? 'CANCELLED' : 'VALID',
+      invoiceNumber: invoice.invoiceNumber,
+      invoiceType: invoice.invoiceType,
+      status: invoice.status,
+      isCancelled: invoice.isCancelled,
+      issuedAt: invoice.issuedAt,
+      branchName: branch?.name ?? 'Fly Foreign',
+      customerCode: invoice.serviceCase?.customer?.customerCode ?? null,
+      maskedCustomerName,
+      serviceCategory: invoice.serviceCase?.category ?? null,
+      applicationCode: invoice.serviceCase?.caseCode ?? null,
+      currency: invoice.currency,
+      totalAmount: total.toFixed(2),
+      paidAmount: paid.toFixed(2),
+      dueAmount: (due.lt(0) ? new Prisma.Decimal(0) : due).toFixed(2),
+      verifiedAt: new Date().toISOString(),
+    };
+  }
+
+  async recordCommissionSplit(
+    tenantId: string,
+    actorId: string,
+    input: {
+      companyId: string;
+      serviceCaseId: string;
+      baseAmount: string;
+      splits: Array<{
+        employeeId: string;
+        roleLabel?: string;
+        basisType: 'PERCENTAGE' | 'FIXED';
+        rateOrAmount: string;
+      }>;
+    },
+  ) {
+    if (!input.splits || input.splits.length === 0) {
+      throw new BadRequestException('At least one employee commission split is required');
+    }
+
+    const serviceCase = await this.prisma.serviceCase.findFirst({
+      where: { id: input.serviceCaseId, tenantId, companyId: input.companyId },
+    });
+    if (!serviceCase) {
+      throw new NotFoundException('Service application not found');
+    }
+
+    const base = new Prisma.Decimal(input.baseAmount);
+    if (base.lte(0)) {
+      throw new BadRequestException('Base amount must be greater than zero');
+    }
+
+    const createdSnapshots = await this.prisma.$transaction(async (tx) => {
+      const records = [];
+      for (const split of input.splits) {
+        const rate = new Prisma.Decimal(split.rateOrAmount);
+        if (rate.lt(0)) {
+          throw new BadRequestException('Commission rate/amount cannot be negative');
+        }
+        const computed =
+          split.basisType === 'PERCENTAGE'
+            ? base.mul(rate).div(100)
+            : rate;
+
+        const policy = await tx.commissionPolicy.create({
+          data: {
+            tenantId,
+            companyId: input.companyId,
+            serviceCategory: serviceCase.category,
+            commissionType: split.basisType,
+            rateValue: rate,
+            version: 1,
+            effectiveFrom: new Date(),
+            isActive: true,
+            rulesJson: { roleLabel: split.roleLabel ?? 'CONSULTANT' },
+          },
+        });
+
+        const snapshot = await tx.commissionSnapshot.create({
+          data: {
+            tenantId,
+            companyId: input.companyId,
+            serviceCaseId: serviceCase.id,
+            beneficiaryId: split.employeeId,
+            policyVersion: policy.version,
+            baseAmount: base,
+            commissionAmt: computed,
+            status: 'APPROVED',
+          },
+        });
+        records.push(snapshot);
+      }
+      return records;
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'COMMISSION_SPLIT_RECORDED',
+      entityType: 'ServiceCase',
+      entityId: serviceCase.id,
+      afterJson: {
+        splitCount: createdSnapshots.length,
+        totalCommission: createdSnapshots
+          .reduce((acc, s) => acc.add(s.commissionAmt), new Prisma.Decimal(0))
+          .toFixed(2),
+      },
+    });
+
+    return {
+      serviceCaseId: serviceCase.id,
+      snapshots: createdSnapshots,
+    };
+  }
+
+  async uploadInvoicePaymentSlip(
+    tenantId: string,
+    actorId: string,
+    invoiceId: string,
+    dataUrl: string,
+  ) {
+    const invoice = await this.prisma.invoice.findFirst({
+      where: { id: invoiceId, tenantId },
+      include: { serviceCase: true },
+    });
+    if (!invoice) throw new NotFoundException('Invoice not found');
+
+    const cat = await this.prisma.businessCategory.findUnique({
+      where: {
+        tenantId_code: { tenantId, code: invoice.serviceCase.category },
+      },
+    });
+    if (cat && !cat.allowCustomerPaymentUpload) {
+      throw new BadRequestException(
+        `Customer payment upload is currently disabled for sector ${cat.name}.`,
+      );
+    }
+
+    const match = /^data:(image\/(?:jpeg|jpg|png|webp)|application\/pdf);base64,(.+)$/i.exec(
+      dataUrl.trim(),
+    );
+    if (!match) {
+      throw new BadRequestException(
+        'Payment slip must be PDF, JPEG, PNG, or WEBP.',
+      );
+    }
+    const buf = Buffer.from(match[2], 'base64');
+    if (buf.length > 2 * 1024 * 1024) {
+      throw new BadRequestException('Payment slip must be 2 MB or smaller.');
+    }
+
+    const fs = await import('fs');
+    const path = await import('path');
+    const dir = path.resolve(process.cwd(), 'uploads', 'payment-slips', tenantId);
+    fs.mkdirSync(dir, { recursive: true });
+    const ext = match[1].includes('pdf')
+      ? 'pdf'
+      : match[1].includes('png')
+        ? 'png'
+        : 'jpg';
+    const fname = `${invoice.invoiceNumber}-${Date.now()}.${ext}`;
+    fs.writeFileSync(path.join(dir, fname), buf);
+
+    const slipUrl = `/api/v1/finance/invoices/${invoice.id}/payment-slip/${fname}`;
+    const updated = await this.prisma.invoice.update({
+      where: { id: invoice.id },
+      data: { paymentSlipUrl: slipUrl },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'INVOICE_PAYMENT_SLIP_UPLOADED',
+      entityType: 'Invoice',
+      entityId: invoice.id,
+      afterJson: { slipUrl },
+    });
+
+    return updated;
+  }
+}

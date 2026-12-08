@@ -3,11 +3,14 @@ dist/
 .next/
 out/
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 *.log
+*.tsbuildinfo
 coverage/
 .DS_Store
 Thumbs.db
 prisma/migrations/*_tmp/
 .pgdata/
+uploads/
+apps/api/uploads/

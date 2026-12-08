@@ -1,0 +1,100 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --background: 228 60% 5%;
+    --foreground: 0 0% 100%;
+    --card: 225 50% 8%;
+    --card-foreground: 0 0% 100%;
+    --primary: 199 89% 48%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 223 45% 13%;
+    --secondary-foreground: 0 0% 100%;
+    --muted: 223 45% 13%;
+    --muted-foreground: 215 20% 65%;
+    --accent: 222 40% 18%;
+    --accent-foreground: 0 0% 100%;
+    --destructive: 0 72% 51%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 220 30% 18%;
+    --input: 220 30% 20%;
+    --ring: 199 89% 48%;
+
+    /* Apple White + bKash Magenta Brand Tokens for AppDashboardShell */
+    --bjork-bg: #f8fafc;
+    --bjork-surface: #ffffff;
+    --bjork-surface-muted: rgba(248, 250, 252, 0.94);
+    --bjork-surface-hover: #f1f5f9;
+    --bjork-surface-active: #e2e8f0;
+    --bjork-panel: #ffffff;
+    --bjork-menu: rgba(255, 255, 255, 0.98);
+    --bjork-field: #ffffff;
+    --bjork-field-muted: #f8fafc;
+    --bjork-field-inset: #f1f5f9;
+    --bjork-error-bg: #fff1f2;
+    --bjork-text: #0f172a;
+    --bjork-text-strong: rgba(15, 23, 42, 0.92);
+    --bjork-text-medium: rgba(15, 23, 42, 0.74);
+    --bjork-text-muted: rgba(15, 23, 42, 0.56);
+    --bjork-text-soft: rgba(15, 23, 42, 0.45);
+    --bjork-text-faint: rgba(15, 23, 42, 0.22);
+    --bjork-inverted-text: #ffffff;
+    --bjork-border: #e2e8f0;
+    --bjork-border-muted: #f1f5f9;
+    --bjork-border-strong: #cbd5e1;
+    --bjork-thumb: #94a3b8;
+    --bjork-track: #e2e8f0;
+    --bjork-accent: #e2136e;
+    --bjork-accent-hover: #c81061;
+    --bjork-accent-soft: rgba(226, 19, 110, 0.1);
+    --bjork-accent-muted: rgba(226, 19, 110, 0.22);
+    --bjork-accent-foreground: #ffffff;
+    --blk-accent-ink: #e2136e;
+    --blk-accent-fill: #e2136e;
+    --blk-accent-fill-ink: #ffffff;
+    --blk-chart-ghost: #94a3b8;
+    --blk-success: #059669;
+    --blk-success-soft: rgba(5, 150, 105, 0.12);
+    --blk-warning: #d97706;
+    --blk-warning-soft: rgba(217, 119, 6, 0.12);
+    --blk-error: #e11d48;
+    --blk-error-soft: rgba(225, 29, 72, 0.12);
+    --bjork-shadow-surface: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 20px -12px rgba(15, 23, 42, 0.08);
+    --bjork-shadow-soft: 0 1px 2px rgba(15, 23, 42, 0.04);
+    --bjork-shadow-panel: 0 10px 28px -18px rgba(15, 23, 42, 0.12);
+    --bjork-shadow-menu: 0 20px 40px -15px rgba(15, 23, 42, 0.15);
+    --bjork-shadow-inset: inset 0 1px 2px rgba(15, 23, 42, 0.06);
+    --bjork-ring-offset: #ffffff;
+  }
+
+  html,
+  body {
+    background-color: #f8fafc;
+    color: #0f172a;
+    font-family: var(--font-sans), var(--font-bengali), -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+}
+
+@layer components {
+  .btn-zoom {
+    @apply transition-transform duration-150 ease-out hover:scale-[1.03] active:scale-[0.97];
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-letter {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+}

@@ -1,0 +1,220 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import {
+  COUNTRIES,
+  CountryMeta,
+  findCountryByCode,
+  formatNationalPhone,
+  validatePhoneForCountry,
+} from '@fly-foreign/shared';
+import { ChevronDown, Search } from 'lucide-react';
+
+interface CountryPhoneInputProps {
+  id?: string;
+  label?: string;
+  countryCode: string;
+  onCountryChange: (country: CountryMeta) => void;
+  value: string;
+  onChange: (formattedValue: string) => void;
+  required?: boolean;
+  disabled?: boolean;
+}
+
+export function CountryPhoneInput({
+  id,
+  countryCode,
+  onCountryChange,
+  value,
+  onChange,
+  required,
+  disabled,
+}: CountryPhoneInputProps) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+  const [touched, setTouched] = useState(false);
+
+  const selected = useMemo(() => findCountryByCode(countryCode), [countryCode]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return COUNTRIES;
+    return COUNTRIES.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.dialCode.includes(q) ||
+        c.code.toLowerCase().includes(q),
+    );
+  }, [search]);
+
+  const validation = useMemo(
+    () => validatePhoneForCountry(value, countryCode),
+    [value, countryCode],
+  );
+
+  return (
+    <div className="relative">
+      <div className="flex items-stretch">
+        <button
+          type="button"
+          disabled={disabled}
+          onClick={() => setOpen((v) => !v)}
+          className="flex items-center gap-1.5 rounded-l-md border border-r-0 border-slate-300 bg-slate-50 px-2.5 text-xs font-semibold text-slate-800 hover:bg-slate-100 focus:outline-none focus:ring-2 focus:ring-[#E2136E] disabled:opacity-60"
+        >
+          <span className="text-base leading-none">{selected.flag}</span>
+          <span>{selected.dialCode}</span>
+          <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+        </button>
+        <input
+          id={id}
+          type="tel"
+          required={required}
+          disabled={disabled}
+          value={value}
+          onBlur={() => setTouched(true)}
+          onChange={(e) => {
+            const formatted = formatNationalPhone(e.target.value, countryCode);
+            onChange(formatted);
+          }}
+          placeholder={selected.placeholder}
+          className="h-10 w-full rounded-r-md border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#E2136E] disabled:bg-slate-100"
+        />
+      </div>
+
+      {open && (
+        <div className="absolute left-0 top-11 z-50 w-72 rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
+          <div className="mb-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+            <Search className="h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search country or dial code..."
+              className="w-full bg-transparent text-xs text-slate-800 outline-none"
+              autoFocus
+            />
+          </div>
+          <div className="max-h-52 overflow-y-auto">
+            {filtered.map((c) => (
+              <button
+                key={c.code}
+                type="button"
+                onClick={() => {
+                  onCountryChange(c);
+                  onChange(formatNationalPhone(value, c.code));
+                  setOpen(false);
+                  setSearch('');
+                }}
+                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-[#E2136E]/10 ${
+                  c.code === selected.code ? 'bg-[#E2136E]/10 font-semibold text-[#E2136E]' : 'text-slate-700'
+                }`}
+              >
+                <span className="flex items-center gap-2">
+                  <span className="text-base">{c.flag}</span>
+                  <span>{c.name}</span>
+                </span>
+                <span className="font-mono text-[11px] text-slate-500">{c.dialCode}</span>
+              </button>
+            ))}
+            {filtered.length === 0 && (
+              <p className="py-3 text-center text-xs text-slate-400">No country found</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {touched && value.trim().length > 0 && !validation.valid && (
+        <p className="mt-1 text-[11px] text-rose-600">{validation.error}</p>
+      )}
+    </div>
+  );
+}
+
+interface SearchableNationalitySelectProps {
+  id?: string;
+  value: string;
+  onChange: (nationality: string, country: CountryMeta) => void;
+}
+
+export function SearchableNationalitySelect({
+  id,
+  value,
+  onChange,
+}: SearchableNationalitySelectProps) {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
+
+  const matched = useMemo(
+    () =>
+      COUNTRIES.find(
+        (c) =>
+          c.nationality.toLowerCase() === value.toLowerCase() ||
+          c.name.toLowerCase() === value.toLowerCase(),
+      ),
+    [value],
+  );
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return COUNTRIES;
+    return COUNTRIES.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        c.nationality.toLowerCase().includes(q) ||
+        c.code.toLowerCase().includes(q),
+    );
+  }, [search]);
+
+  return (
+    <div className="relative">
+      <button
+        id={id}
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex h-10 w-full items-center justify-between rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
+      >
+        <span className="flex items-center gap-2">
+          <span>{matched?.flag ?? '🌍'}</span>
+          <span>{value || 'Select Nationality / Country'}</span>
+        </span>
+        <ChevronDown className="h-4 w-4 text-slate-500" />
+      </button>
+
+      {open && (
+        <div className="absolute left-0 top-11 z-50 w-full min-w-[260px] rounded-xl border border-slate-200 bg-white p-2 shadow-xl">
+          <div className="mb-2 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+            <Search className="h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search country or nationality..."
+              className="w-full bg-transparent text-xs text-slate-800 outline-none"
+              autoFocus
+            />
+          </div>
+          <div className="max-h-52 overflow-y-auto">
+            {filtered.map((c) => (
+              <button
+                key={c.code}
+                type="button"
+                onClick={() => {
+                  onChange(c.nationality, c);
+                  setOpen(false);
+                  setSearch('');
+                }}
+                className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs text-slate-700 hover:bg-[#E2136E]/10"
+              >
+                <span className="flex items-center gap-2">
+                  <span className="text-base">{c.flag}</span>
+                  <span className="font-medium">{c.nationality}</span>
+                </span>
+                <span className="text-[11px] text-slate-400">{c.name}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

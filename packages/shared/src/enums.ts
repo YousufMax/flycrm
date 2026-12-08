@@ -1,0 +1,143 @@
+export enum UserCategory {
+  SUPER_ADMIN = 'SUPER_ADMIN',
+  CEO = 'CEO',
+  MANAGEMENT = 'MANAGEMENT',
+  HR_ADMIN = 'HR_ADMIN',
+  FINANCE_ADMIN = 'FINANCE_ADMIN',
+  BRANCH_MANAGER = 'BRANCH_MANAGER',
+  OFFICE_ADMIN = 'OFFICE_ADMIN',
+  MARKETING_STAFF = 'MARKETING_STAFF',
+  SALES_REPRESENTATIVE = 'SALES_REPRESENTATIVE',
+  B2B_AGENT = 'B2B_AGENT',
+  FIELD_AGENT = 'FIELD_AGENT',
+  REFERENCE_AGENT = 'REFERENCE_AGENT',
+  EMPLOYEE = 'EMPLOYEE',
+  CUSTOMER = 'CUSTOMER',
+  SUPPORT_STAFF = 'SUPPORT_STAFF',
+}
+
+export enum PermissionAction {
+  VIEW = 'VIEW',
+  CREATE = 'CREATE',
+  EDIT = 'EDIT',
+  DELETE = 'DELETE',
+  APPROVE = 'APPROVE',
+  REJECT = 'REJECT',
+  EXPORT = 'EXPORT',
+  DOWNLOAD = 'DOWNLOAD',
+  PRINT = 'PRINT',
+  ASSIGN = 'ASSIGN',
+  MANAGE = 'MANAGE',
+  CONFIGURE = 'CONFIGURE',
+}
+
+export enum DataScope {
+  OWN = 'OWN',
+  ASSIGNED = 'ASSIGNED',
+  TEAM = 'TEAM',
+  DEPARTMENT = 'DEPARTMENT',
+  BRANCH = 'BRANCH',
+  ALL_BRANCHES = 'ALL_BRANCHES',
+  COMPANY = 'COMPANY',
+  GLOBAL = 'GLOBAL',
+}
+
+export enum RoleCategory {
+  OWNERSHIP = 'OWNERSHIP',
+  EXECUTIVE_MANAGEMENT = 'EXECUTIVE_MANAGEMENT',
+  SYSTEM_ADMINISTRATION = 'SYSTEM_ADMINISTRATION',
+  DEPARTMENT_MANAGEMENT = 'DEPARTMENT_MANAGEMENT',
+  TEAM_LEADERSHIP = 'TEAM_LEADERSHIP',
+  EMPLOYEES = 'EMPLOYEES',
+  CUSTOM = 'CUSTOM',
+}
+
+export enum AccessRequestStatus {
+  PENDING = 'PENDING',
+  APPROVED = 'APPROVED',
+  REJECTED = 'REJECTED',
+}
+
+export enum OnboardingStatus {
+  DRAFT = 'DRAFT',
+  SUBMITTED = 'SUBMITTED',
+  UNDER_REVIEW = 'UNDER_REVIEW',
+  CORRECTION_REQUIRED = 'CORRECTION_REQUIRED',
+  APPROVED = 'APPROVED',
+  REJECTED = 'REJECTED',
+  ACTIVE = 'ACTIVE',
+}
+
+export enum EmploymentType {
+  CONTRACT_3_MONTHS = 'CONTRACT_3_MONTHS',
+  PROBATION = 'PROBATION',
+  PERMANENT = 'PERMANENT',
+  COMMISSION_BASED = 'COMMISSION_BASED',
+  PART_TIME = 'PART_TIME',
+}
+
+export enum EmploymentLevel {
+  LEVEL_1 = 'LEVEL_1',
+  LEVEL_2 = 'LEVEL_2',
+  LEVEL_3 = 'LEVEL_3',
+  CUSTOM = 'CUSTOM',
+  SENIOR = 'SENIOR',
+  LEAD = 'LEAD',
+  MANAGERIAL = 'MANAGERIAL',
+}
+
+export enum EducationLevel {
+  SSC = 'SSC',
+  HSC = 'HSC',
+  DIPLOMA = 'DIPLOMA',
+  BACHELORS_DEGREE = "Bachelor's Degree",
+  MASTERS_DEGREE = "Master's Degree",
+}
+
+export enum NomineeVerificationStatus {
+  PENDING = 'PENDING',
+  VERIFIED = 'VERIFIED',
+  REJECTED = 'REJECTED',
+}
+
+export enum BenefitClaimStatus {
+  PENDING = 'PENDING',
+  APPROVED = 'APPROVED',
+  PAID = 'PAID',
+  REJECTED = 'REJECTED',
+}
+
+export enum ContractProgressionStatus {
+  ACTIVE = 'ACTIVE',
+  COMPLETED = 'COMPLETED',
+  EXPIRED = 'EXPIRED',
+}
+
+export enum CurrencyCode {
+  BDT = 'BDT',
+  USD = 'USD',
+  EUR = 'EUR',
+  GBP = 'GBP',
+  SAR = 'SAR',
+  AED = 'AED',
+}
+
+export enum PaymentMethod {
+  CASH = 'CASH',
+  BANK = 'BANK',
+  CARD = 'CARD',
+  MOBILE_BANKING = 'MOBILE_BANKING',
+}
+
+export enum ServiceCategory {
+  VISA = 'VISA',
+  STUDENT_CONSULTANCY = 'STUDENT_CONSULTANCY',
+  AIR_TICKET = 'AIR_TICKET',
+  TOUR_PACKAGE = 'TOUR_PACKAGE',
+  OTHER = 'OTHER',
+}
+
+export enum LocaleCode {
+  EN = 'en',
+  BN = 'bn',
+}

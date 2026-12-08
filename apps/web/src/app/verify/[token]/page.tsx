@@ -1,0 +1,174 @@
+'use client';
+
+import React, { useEffect, useState } from 'react';
+import { useParams } from 'next/navigation';
+import { CheckCircle2, ShieldAlert, ShieldCheck } from 'lucide-react';
+
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+
+interface VerifyPayload {
+  authenticityStatus: 'VALID' | 'CANCELLED';
+  invoiceNumber: string;
+  invoiceType: string;
+  status: string;
+  isCancelled: boolean;
+  issuedAt: string | null;
+  branchName: string;
+  customerCode: string | null;
+  maskedCustomerName: string;
+  serviceCategory: string | null;
+  applicationCode: string | null;
+  currency: string;
+  totalAmount: string;
+  paidAmount: string;
+  dueAmount: string;
+  verifiedAt: string;
+}
+
+export default function PublicVerifyPage() {
+  const params = useParams<{ token: string }>();
+  const token = params?.token ?? '';
+  const [data, setData] = useState<VerifyPayload | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (!token) return;
+    setLoading(true);
+    fetch(`${API_BASE}/finance/verify/${encodeURIComponent(token)}`)
+      .then(async (res) => {
+        if (!res.ok) {
+          throw new Error('Invalid or unrecognized verification token.');
+        }
+        return res.json();
+      })
+      .then((payload: VerifyPayload) => {
+        setData(payload);
+        setError(null);
+      })
+      .catch((err: Error) => {
+        setError(err.message);
+        setData(null);
+      })
+      .finally(() => setLoading(false));
+  }, [token]);
+
+  return (
+    <div className="min-h-screen bg-[#f8fafc] px-4 py-10 text-slate-900">
+      <div className="mx-auto max-w-xl rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
+        <div className="mb-6 flex items-center justify-between border-b border-slate-100 pb-5">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wider text-[#E2136E]">
+              Fly Foreign Official Verification
+            </p>
+            <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
+              Document &amp; Invoice Authenticity
+            </h1>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400 · 09696-709431
+            </p>
+          </div>
+          <ShieldCheck className="h-9 w-9 text-[#E2136E]" />
+        </div>
+
+        {loading && (
+          <div className="py-12 text-center text-sm text-slate-500">
+            Verifying Fly Foreign QR record...
+          </div>
+        )}
+
+        {!loading && error && (
+          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-5 text-center">
+            <ShieldAlert className="mx-auto mb-2 h-8 w-8 text-rose-600" />
+            <p className="text-sm font-bold text-rose-800">Verification Failed</p>
+            <p className="mt-1 text-xs text-rose-600">{error}</p>
+          </div>
+        )}
+
+        {!loading && data && (
+          <div className="space-y-5">
+            <div
+              className={`flex items-center gap-3 rounded-2xl border p-4 ${
+                data.authenticityStatus === 'VALID'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-rose-200 bg-rose-50 text-rose-900'
+              }`}
+            >
+              <CheckCircle2 className="h-6 w-6 shrink-0" />
+              <div>
+                <p className="text-sm font-extrabold">
+                  Status: {data.authenticityStatus}
+                </p>
+                <p className="text-xs opacity-80">
+                  Invoice {data.invoiceNumber} verified on{' '}
+                  {new Date(data.verifiedAt).toLocaleString()}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
+              <div>
+                <p className="text-slate-400">Customer (Masked)</p>
+                <p className="font-bold text-slate-900">
+                  {data.maskedCustomerName}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-400">Customer ID</p>
+                <p className="font-mono font-bold text-slate-900">
+                  {data.customerCode ?? 'N/A'}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-400">Branch</p>
+                <p className="font-semibold text-slate-800">{data.branchName}</p>
+              </div>
+              <div>
+                <p className="text-slate-400">Service Category</p>
+                <p className="font-semibold text-slate-800">
+                  {data.serviceCategory ?? 'Travel & Visa Service'}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-400">Application Code</p>
+                <p className="font-mono font-semibold text-slate-800">
+                  {data.applicationCode ?? 'N/A'}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-400">Invoice Status</p>
+                <p className="font-semibold text-slate-800">{data.status}</p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 text-center">
+              <div className="rounded-2xl border border-slate-200 bg-white p-3">
+                <p className="text-[11px] text-slate-400">Total Amount</p>
+                <p className="mt-1 text-sm font-extrabold text-slate-900">
+                  {data.currency} {data.totalAmount}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-3">
+                <p className="text-[11px] text-slate-400">Paid Amount</p>
+                <p className="mt-1 text-sm font-extrabold text-emerald-600">
+                  {data.currency} {data.paidAmount}
+                </p>
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-3">
+                <p className="text-[11px] text-slate-400">Due Amount</p>
+                <p className="mt-1 text-sm font-extrabold text-[#E2136E]">
+                  {data.currency} {data.dueAmount}
+                </p>
+              </div>
+            </div>
+
+            <p className="text-center text-[11px] text-slate-400">
+              Confidential personal identifiers and passport numbers are masked for customer privacy.
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

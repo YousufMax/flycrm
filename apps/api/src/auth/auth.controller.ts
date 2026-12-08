@@ -1,0 +1,142 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  HttpCode,
+  HttpStatus,
+  Param,
+  Post,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { IsOptional, IsString, Length, MinLength } from 'class-validator';
+import { Request, Response } from 'express';
+import { JwtAuthGuard } from './auth.guard';
+import { AuthService } from './auth.service';
+import { AuthenticatedUser } from './auth.types';
+
+class LoginRequestDto {
+  @IsString()
+  @MinLength(3)
+  identifier: string;
+
+  @IsString()
+  @MinLength(8)
+  password: string;
+
+  @IsOptional()
+  @IsString()
+  @Length(6, 6)
+  mfaCode?: string;
+}
+
+class VerifyMfaDto {
+  @IsString()
+  @Length(6, 6)
+  code: string;
+}
+
+@ApiTags('Auth')
+@Controller('auth')
+export class AuthController {
+  constructor(private readonly authService: AuthService) {}
+
+  @Post('login')
+  @HttpCode(HttpStatus.OK)
+  async login(
+    @Body() body: LoginRequestDto,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const result = await this.authService.login(body, {
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      deviceName: (req.headers['x-device-name'] as string | undefined) ?? 'Web Browser',
+    });
+
+    const isProd = process.env.NODE_ENV === 'production';
+    res.cookie('access_token', result.accessToken, {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: 'lax',
+      maxAge: 12 * 60 * 60 * 1000,
+    });
+    res.cookie('refresh_token', result.refreshToken, {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: 'lax',
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
+
+    return {
+      user: result.user,
+      accessToken: result.accessToken,
+    };
+  }
+
+  @Post('logout')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  @HttpCode(HttpStatus.OK)
+  async logout(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    await this.authService.revokeSession(
+      req.user.userId,
+      req.user.tenantId,
+      req.user.sessionId,
+    );
+    res.clearCookie('access_token');
+    res.clearCookie('refresh_token');
+    return { loggedOut: true };
+  }
+
+  @Get('me')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  me(@Req() req: Request & { user: AuthenticatedUser }) {
+    return req.user;
+  }
+
+  @Post('mfa/setup')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  setupMfa(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.authService.setupMfa(req.user.userId, req.user.tenantId);
+  }
+
+  @Post('mfa/enable')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  enableMfa(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body() body: VerifyMfaDto,
+  ) {
+    return this.authService.enableMfa(req.user.userId, req.user.tenantId, body.code);
+  }
+
+  @Get('sessions')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  listSessions(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.authService.listSessions(req.user.userId);
+  }
+
+  @Delete('sessions/:sessionId')
+  @UseGuards(JwtAuthGuard)
+  @ApiBearerAuth()
+  revokeSession(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('sessionId') sessionId: string,
+  ) {
+    return this.authService.revokeSession(
+      req.user.userId,
+      req.user.tenantId,
+      sessionId,
+    );
+  }
+}

@@ -1,0 +1,747 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
+import { AppShell } from '@/components/AppShell';
+import { amountToWords } from '@/lib/number-to-words';
+import {
+  BadgePercent,
+  CheckCircle2,
+  CreditCard,
+  Download,
+  FileSpreadsheet,
+  Lock,
+  Plus,
+  Printer,
+  QrCode,
+  Upload,
+  X,
+} from 'lucide-react';
+
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+
+interface InvoiceRow {
+  id: string;
+  companyId: string;
+  invoiceNumber: string;
+  invoiceType: string;
+  subtotal: string;
+  discount: string;
+  taxAmount: string;
+  totalAmount: string;
+  paidAmount: string;
+  currency: string;
+  status: string;
+  consultantName?: string | null;
+  ceoName?: string | null;
+  officeAdminName?: string | null;
+  paymentSlipUrl?: string | null;
+  qrVerifyToken: string;
+  issuedAt?: string | null;
+  createdAt: string;
+  serviceCase: {
+    id: string;
+    caseCode: string;
+    orderCode?: string | null;
+    category: string;
+    destination?: string | null;
+    customer: {
+      id: string;
+      customerCode: string;
+      barcodeCode?: string | null;
+      customerType: string;
+      title?: string | null;
+      fullName: string;
+      countryCode?: string | null;
+      phone: string;
+      whatsappNumber?: string | null;
+      email?: string | null;
+      presentAddress?: string | null;
+      city?: string | null;
+      country?: string | null;
+    };
+  };
+}
+
+interface CaseOption {
+  id: string;
+  companyId: string;
+  branchId: string;
+  caseCode: string;
+  orderCode?: string | null;
+  category: string;
+  destination?: string | null;
+  regularPrice?: string;
+  discount?: string;
+  sellingPrice: string;
+  advancePayment?: string;
+  customer: { fullName: string; customerCode: string };
+}
+
+interface CategorySetting {
+  code: string;
+  name: string;
+  allowCustomerPaymentUpload: boolean;
+}
+
+export default function FinancePage() {
+  const [tab, setTab] = useState<'invoices' | 'accounting' | 'payroll' | 'commissions'>('invoices');
+  const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
+  const [cases, setCases] = useState<CaseOption[]>([]);
+  const [catSettings, setCatSettings] = useState<CategorySetting[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Create Invoice Modal
+  const [showCreate, setShowCreate] = useState(false);
+  const [selectedCaseId, setSelectedCaseId] = useState('');
+  const [invoiceType, setInvoiceType] = useState('MAIN');
+  const [regularPrice, setRegularPrice] = useState('0');
+  const [discount, setDiscount] = useState('0');
+  const [advancePaid, setAdvancePaid] = useState('0');
+  const [consultantName, setConsultantName] = useState('Fly Foreign Consultant');
+  const [ceoName, setCeoName] = useState('CEO — Fly Foreign');
+  const [officeAdminName, setOfficeAdminName] = useState('Office Admin / Authority');
+
+  // Record Payment Modal
+  const [payInv, setPayInv] = useState<InvoiceRow | null>(null);
+  const [payAmount, setPayAmount] = useState('0');
+  const [payMethod, setPayMethod] = useState('CASH');
+  const [payRef, setPayRef] = useState('');
+
+  // Print / Download 2-Copy Invoice Modal
+  const [printInv, setPrintInv] = useState<InvoiceRow | null>(null);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [invRes, caseRes, catRes] = await Promise.all([
+        fetch(`${API_BASE}/finance/invoices`, { credentials: 'include' }),
+        fetch(`${API_BASE}/operations/cases`, { credentials: 'include' }),
+        fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' }),
+      ]);
+      if (invRes.ok) setInvoices(await invRes.json());
+      if (caseRes.ok) {
+        const cs: CaseOption[] = await caseRes.json();
+        setCases(cs);
+        if (cs.length > 0 && !selectedCaseId) {
+          setSelectedCaseId(cs[0].id);
+          setRegularPrice(String(Number(cs[0].regularPrice ?? cs[0].sellingPrice) || 0));
+          setDiscount(String(Number(cs[0].discount ?? 0) || 0));
+          setAdvancePaid(String(Number(cs[0].advancePayment ?? 0) || 0));
+        }
+      }
+      if (catRes.ok) setCatSettings(await catRes.json());
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedCaseId]);
+
+  useEffect(() => {
+    loadAll();
+  }, [loadAll]);
+
+  const handleSelectCase = (id: string) => {
+    setSelectedCaseId(id);
+    const sc = cases.find((c) => c.id === id);
+    if (sc) {
+      setRegularPrice(String(Number(sc.regularPrice ?? sc.sellingPrice) || 0));
+      setDiscount(String(Number(sc.discount ?? 0) || 0));
+      setAdvancePaid(String(Number(sc.advancePayment ?? 0) || 0));
+    }
+  };
+
+  const createInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (!selectedCaseId) return;
+    const res = await fetch(`${API_BASE}/finance/invoices`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        serviceCaseId: selectedCaseId,
+        invoiceType,
+        subtotal: regularPrice || '0',
+        discount: discount || '0',
+        paidAmount: advancePaid || '0',
+        currency: 'BDT',
+        consultantName,
+        ceoName,
+        officeAdminName,
+      }),
+    });
+    if (res.ok) {
+      const created = await res.json();
+      setShowCreate(false);
+      setNotice(`Invoice ${created.invoiceNumber} issued.`);
+      await loadAll();
+    } else {
+      const data = await res.json();
+      setError(data?.message ?? 'Failed to issue invoice.');
+    }
+  };
+
+  const submitPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!payInv) return;
+    setError(null);
+    const res = await fetch(`${API_BASE}/finance/payments`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        companyId: payInv.companyId,
+        invoiceId: payInv.id,
+        idempotencyKey: `PAY-${payInv.id}-${Date.now()}`,
+        method: payMethod,
+        amount: payAmount,
+        referenceNo: payRef.trim() || undefined,
+      }),
+    });
+    if (res.ok) {
+      setNotice(`Payment of ৳${payAmount} recorded for ${payInv.invoiceNumber}.`);
+      setPayInv(null);
+      setPayRef('');
+      await loadAll();
+    } else {
+      const data = await res.json();
+      setError(data?.message ?? 'Payment failed.');
+    }
+  };
+
+  const uploadPaymentSlip = async (inv: InvoiceRow, file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setError('Payment slip must be 2 MB or smaller.');
+      return;
+    }
+    setError(null);
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const res = await fetch(`${API_BASE}/finance/invoices/${inv.id}/payment-slip`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ dataUrl: String(reader.result) }),
+      });
+      if (res.ok) {
+        setNotice(`Payment slip uploaded for ${inv.invoiceNumber}.`);
+        await loadAll();
+      } else {
+        const data = await res.json();
+        setError(data?.message ?? 'Upload blocked by sector settings.');
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const getTermsText = (category: string) => {
+    if (category === 'AIR_TICKET') {
+      return 'ফ্লাইট ডিলে, ক্যান্সেল বা শিডিউল সংক্রান্ত কোনো সমস্যার জন্য সংশ্লিষ্ট এয়ারলাইন্স কোম্পানির সাথে যোগাযোগ করতে হবে; ফ্লাই ফরেন এর দায়ভার নেবে না। (For any flight delay, cancellation, or schedule issue, contact the respective airline; Fly Foreign assumes no liability.)';
+    }
+    return 'কোনো ধরনের ভিসা রিফিউজ বা রিজেক্ট অ্যাম্বাসির সিদ্ধান্তের ওপর নির্ভরশীল; ফ্লাই ফরেন এর জন্য দায়ী নয়। (Any visa refusal or rejection depends on the Embassy; Fly Foreign is not responsible.)';
+  };
+
+  return (
+    <AppShell title="Finance & Invoicing">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 print:hidden">
+        <div>
+          <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
+            <FileSpreadsheet className="h-6 w-6 text-[#E2136E]" />
+            Invoices, Payments, Accounting &amp; Commissions
+          </h1>
+          <p className="text-xs text-slate-500">
+            Standard photo-free invoices with full customer details, 3 signatures, Terms &amp; Conditions, QR verify, and 2-copy PDF print.
+          </p>
+        </div>
+
+        {tab === 'invoices' && (
+          <button
+            type="button"
+            onClick={() => setShowCreate((v) => !v)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
+          >
+            <Plus className="h-3.5 w-3.5" /> Issue New Invoice
+          </button>
+        )}
+      </div>
+
+      <div className="mb-6 flex flex-wrap gap-2 print:hidden">
+        {[
+          { id: 'invoices', label: `Invoices & Payments (${invoices.length})` },
+          { id: 'accounting', label: 'Double-Entry GL (আয়-ব্যয়)' },
+          { id: 'payroll', label: 'Payroll & Bi-Weekly Benefits' },
+          { id: 'commissions', label: 'Commission Engine' },
+        ].map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            onClick={() => setTab(item.id as typeof tab)}
+            className={`rounded-xl px-4 py-2 text-xs font-semibold ${
+              tab === item.id
+                ? 'bg-[#E2136E] text-white shadow-sm'
+                : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {notice && (
+        <div className="mb-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 print:hidden">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4" />
+            {notice}
+          </span>
+          <button type="button" onClick={() => setNotice(null)}>
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+      {error && (
+        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800 print:hidden">
+          {error}
+        </div>
+      )}
+
+      {tab === 'invoices' && (
+        <div className="space-y-6 print:hidden">
+          {showCreate && (
+            <form
+              onSubmit={createInvoice}
+              className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+            >
+              <h2 className="text-sm font-bold text-slate-900">
+                Issue Invoice (Single / Multiple / Separate Billing)
+              </h2>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <select
+                  value={selectedCaseId}
+                  onChange={(e) => handleSelectCase(e.target.value)}
+                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
+                >
+                  {cases.map((sc) => (
+                    <option key={sc.id} value={sc.id}>
+                      {sc.orderCode ?? sc.caseCode} — {sc.customer.fullName} ({sc.category})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={invoiceType}
+                  onChange={(e) => setInvoiceType(e.target.value)}
+                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
+                >
+                  <option value="MAIN">Main Invoice</option>
+                  <option value="APPLICANT_SPECIFIC">Separate Applicant Billing</option>
+                  <option value="PASSPORT_RECEIVE">Passport &amp; Docs Receive Billing</option>
+                  <option value="SERVICE_SPECIFIC">Service Specific</option>
+                  <option value="GROUP">Group Billing</option>
+                </select>
+                <input
+                  value={consultantName}
+                  onChange={(e) => setConsultantName(e.target.value)}
+                  placeholder="Consultant Name"
+                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
+                />
+                <input
+                  type="number"
+                  value={regularPrice}
+                  onChange={(e) => setRegularPrice(e.target.value)}
+                  placeholder="Regular Price"
+                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
+                />
+                <input
+                  type="number"
+                  value={discount}
+                  onChange={(e) => setDiscount(e.target.value)}
+                  placeholder="Customised Discount"
+                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
+                />
+                <input
+                  type="number"
+                  value={advancePaid}
+                  onChange={(e) => setAdvancePaid(e.target.value)}
+                  placeholder="Advance Payment"
+                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span>
+                  Net Payable:{' '}
+                  <strong>
+                    ৳{Math.max(0, (Number(regularPrice) || 0) - (Number(discount) || 0)).toLocaleString()}
+                  </strong>{' '}
+                  ({amountToWords((Number(regularPrice) || 0) - (Number(discount) || 0), 'BDT')})
+                </span>
+                <button
+                  type="submit"
+                  className="h-9 rounded-xl bg-[#E2136E] px-5 font-semibold text-white"
+                >
+                  Issue Invoice
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                <tr>
+                  <th className="px-4 py-3 font-semibold">Invoice &amp; Type</th>
+                  <th className="px-4 py-3 font-semibold">Customer &amp; Order</th>
+                  <th className="px-4 py-3 font-semibold">Sector &amp; Country</th>
+                  <th className="px-4 py-3 font-semibold">Total / Paid / Due</th>
+                  <th className="px-4 py-3 font-semibold">Status</th>
+                  <th className="px-4 py-3 font-semibold">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {loading ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                      Loading invoices...
+                    </td>
+                  </tr>
+                ) : invoices.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                      No invoices issued yet.
+                    </td>
+                  </tr>
+                ) : (
+                  invoices.map((inv) => {
+                    const total = Number(inv.totalAmount);
+                    const paid = Number(inv.paidAmount);
+                    const due = Math.max(0, total - paid);
+                    const catCfg = catSettings.find(
+                      (c) => c.code === inv.serviceCase?.category,
+                    );
+                    const uploadAllowed = catCfg
+                      ? catCfg.allowCustomerPaymentUpload
+                      : true;
+
+                    return (
+                      <tr key={inv.id} className="hover:bg-slate-50/70">
+                        <td className="px-4 py-3">
+                          <div className="font-mono font-bold text-[#E2136E]">
+                            {inv.invoiceNumber}
+                          </div>
+                          <div className="text-[10px] font-semibold text-slate-500">
+                            {inv.invoiceType}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-slate-900">
+                            {inv.serviceCase?.customer?.fullName}
+                          </div>
+                          <div className="font-mono text-[10px] text-slate-500">
+                            {inv.serviceCase?.customer?.customerCode} •{' '}
+                            {inv.serviceCase?.orderCode ?? inv.serviceCase?.caseCode}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-semibold">{inv.serviceCase?.category}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {inv.serviceCase?.destination ?? 'Global'}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="font-bold text-slate-900">
+                            ৳{total.toLocaleString()}
+                          </div>
+                          <div className="text-[11px] text-emerald-700">
+                            Paid: ৳{paid.toLocaleString()} •{' '}
+                            <span className="text-rose-600">
+                              Due: ৳{due.toLocaleString()}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3">
+                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                            {inv.status}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPayInv(inv);
+                                setPayAmount(String(due));
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E]"
+                            >
+                              <CreditCard className="h-3 w-3" /> Pay
+                            </button>
+                            {uploadAllowed && (
+                              <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E]">
+                                <Upload className="h-3 w-3" />
+                                {inv.paymentSlipUrl ? 'Slip OK' : 'Upload Slip'}
+                                <input
+                                  type="file"
+                                  accept=".pdf,.jpg,.jpeg,.png"
+                                  className="hidden"
+                                  onChange={(e) =>
+                                    uploadPaymentSlip(inv, e.target.files?.[0])
+                                  }
+                                />
+                              </label>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setPrintInv(inv)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white"
+                            >
+                              <Download className="h-3 w-3" /> PDF / 2-Copy
+                            </button>
+                            <Link
+                              href={`/verify/${inv.qrVerifyToken}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700"
+                            >
+                              <QrCode className="h-3 w-3" /> Verify
+                            </Link>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {tab === 'accounting' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <div className="flex items-center gap-2 text-base font-bold text-slate-900">
+            <Lock className="h-4 w-4 text-[#E2136E]" />
+            Immutable Double-Entry General Ledger
+          </div>
+          <p className="mt-2 text-xs text-slate-600">
+            Every posted journal enforces Debit = Credit (`DECIMAL(19,4)`). Corrections use controlled Reversal entries (`/api/v1/finance/journals/:id/reverse`).
+          </p>
+        </div>
+      )}
+
+      {tab === 'payroll' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <h2 className="text-base font-bold text-slate-900">
+            Payroll, Performance Allowance &amp; 2-Week Benefit Claims
+          </h2>
+          <ul className="mt-3 list-disc space-y-1.5 pl-5 text-xs text-slate-600">
+            <li>Performance Allowance unlocked when monthly KPI score &ge; 60%.</li>
+            <li>Overtime (`1.5x`), Public Holiday (`2.0x`), configurable Late Fine &amp; Absence Deduction policies.</li>
+            <li>Approved &amp; Locked payroll runs are immutable.</li>
+          </ul>
+        </div>
+      )}
+
+      {tab === 'commissions' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
+          <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+            <BadgePercent className="h-4 w-4 text-[#E2136E]" />
+            Versioned Commission Engine
+          </h2>
+          <p className="mt-2 text-xs text-slate-600">
+            Supports Fixed, Percentage, Profit-Based, Revenue-Based, Tier-Based, Split, and Multi-Level commissions with immutable transaction snapshots.
+          </p>
+        </div>
+      )}
+
+      {/* Record Payment Modal */}
+      {payInv && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
+          <form
+            onSubmit={submitPayment}
+            className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold">
+                Record Payment — {payInv.invoiceNumber}
+              </h3>
+              <button type="button" onClick={() => setPayInv(null)}>
+                <X className="h-4 w-4 text-slate-500" />
+              </button>
+            </div>
+            <input
+              type="number"
+              value={payAmount}
+              onChange={(e) => setPayAmount(e.target.value)}
+              placeholder="Amount"
+              className="h-9 w-full rounded-xl border border-slate-200 px-3"
+            />
+            <select
+              value={payMethod}
+              onChange={(e) => setPayMethod(e.target.value)}
+              className="h-9 w-full rounded-xl border border-slate-200 px-3"
+            >
+              <option value="CASH">Cash</option>
+              <option value="BANK">Bank Transfer</option>
+              <option value="CARD">Card</option>
+              <option value="MOBILE_BANKING">Mobile Banking</option>
+            </select>
+            <input
+              value={payRef}
+              onChange={(e) => setPayRef(e.target.value)}
+              placeholder="Transaction / Receipt Ref"
+              className="h-9 w-full rounded-xl border border-slate-200 px-3"
+            />
+            <button
+              type="submit"
+              className="h-9 w-full rounded-xl bg-[#E2136E] font-semibold text-white"
+            >
+              Confirm Payment
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Photo-Free Standard Invoice: 2-Copy Print & Download PDF */}
+      {printInv && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 p-4 print:static print:bg-white print:p-0">
+          <div className="mx-auto max-w-3xl space-y-6 rounded-2xl bg-white p-6 shadow-2xl print:space-y-0 print:p-0 print:shadow-none">
+            <div className="flex justify-end gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => setPrintInv(null)}
+                className="h-9 rounded-xl border border-slate-200 px-4 text-xs font-semibold"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white"
+              >
+                <Printer className="h-3.5 w-3.5" /> Download PDF / Print 2 Copies
+              </button>
+            </div>
+
+            {['OFFICE COPY (1 of 2)', 'CLIENT COPY (2 of 2)'].map((copyLabel, idx) => {
+              const total = Number(printInv.totalAmount);
+              const paid = Number(printInv.paidAmount);
+              const due = Math.max(0, total - paid);
+              const cust = printInv.serviceCase.customer;
+              return (
+                <div
+                  key={copyLabel}
+                  className={`rounded-xl border border-slate-300 p-6 text-xs ${idx === 1 ? 'print:break-before-page' : ''}`}
+                >
+                  <div className="mb-4 flex items-start justify-between border-b border-slate-200 pb-3">
+                    <div>
+                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
+                        Fly Foreign International • {copyLabel}
+                      </div>
+                      <h2 className="text-lg font-extrabold text-slate-900">
+                        OFFICIAL INVOICE — {printInv.invoiceNumber}
+                      </h2>
+                      <div className="font-mono text-[11px] text-slate-600">
+                        Order: {printInv.serviceCase.orderCode ?? printInv.serviceCase.caseCode} •{' '}
+                        Issued: {new Date(printInv.issuedAt ?? printInv.createdAt).toLocaleDateString()}
+                      </div>
+                    </div>
+                    <div className="text-right font-mono text-[11px]">
+                      <div className="font-bold text-slate-900">{cust.customerCode}</div>
+                      <div>{cust.barcodeCode ?? cust.customerCode}</div>
+                      <div className="text-[10px] text-slate-500">
+                        Verify: /verify/{printInv.qrVerifyToken.slice(0, 8)}...
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Full Customer Details (NO customer photo on standard invoice) */}
+                  <div className="mb-4 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3">
+                    <div>
+                      <div>
+                        <strong>Customer:</strong> {cust.title} {cust.fullName} ({cust.customerType})
+                      </div>
+                      <div>
+                        <strong>Phone:</strong> {cust.countryCode} {cust.phone}
+                      </div>
+                      <div>
+                        <strong>WhatsApp:</strong> {cust.whatsappNumber ?? cust.phone}
+                      </div>
+                    </div>
+                    <div>
+                      <div>
+                        <strong>Application Category:</strong> {printInv.serviceCase.category}
+                      </div>
+                      <div>
+                        <strong>Application Country:</strong> {printInv.serviceCase.destination ?? 'Global'}
+                      </div>
+                      <div>
+                        <strong>Address:</strong> {[cust.presentAddress, cust.city, cust.country].filter(Boolean).join(', ') || '—'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Pricing Breakdown */}
+                  <div className="mb-4 grid grid-cols-5 gap-2 rounded-xl border border-slate-200 p-3 text-center">
+                    <div>
+                      <div className="text-[10px] text-slate-500">Regular Price</div>
+                      <div className="font-bold">৳{Number(printInv.subtotal).toLocaleString()}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">Discount</div>
+                      <div className="font-bold text-amber-700">-৳{Number(printInv.discount).toLocaleString()}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">Total Payable</div>
+                      <div className="font-extrabold text-slate-900">৳{total.toLocaleString()}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">Advance / Paid</div>
+                      <div className="font-bold text-emerald-700">৳{paid.toLocaleString()}</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">Due Balance</div>
+                      <div className="font-extrabold text-[#E2136E]">৳{due.toLocaleString()}</div>
+                    </div>
+                  </div>
+
+                  <div className="mb-4 text-[11px]">
+                    <strong>Total Amount (In Words):</strong>{' '}
+                    {amountToWords(total, printInv.currency)}
+                  </div>
+
+                  {/* Terms & Conditions */}
+                  <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50/60 p-3 text-[11px] text-slate-700">
+                    <strong>Terms &amp; Conditions:</strong>{' '}
+                    {getTermsText(printInv.serviceCase.category)}
+                  </div>
+
+                  {/* 3 Signatures */}
+                  <div className="mt-8 grid grid-cols-3 gap-6 pt-4 text-center text-[11px]">
+                    <div className="border-t border-slate-400 pt-1.5">
+                      <div className="font-bold text-slate-900">
+                        {printInv.consultantName ?? 'Consultant Name'}
+                      </div>
+                      <div className="text-slate-500">Consultant Signature</div>
+                    </div>
+                    <div className="border-t border-slate-400 pt-1.5">
+                      <div className="font-bold text-slate-900">
+                        {printInv.ceoName ?? 'CEO — Fly Foreign'}
+                      </div>
+                      <div className="text-slate-500">CEO Signature</div>
+                    </div>
+                    <div className="border-t border-slate-400 pt-1.5">
+                      <div className="font-bold text-slate-900">
+                        {printInv.officeAdminName ?? 'Office Admin / Authority'}
+                      </div>
+                      <div className="text-slate-500">Office Admin / Authorities</div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </AppShell>
+  );
+}

@@ -1,0 +1,719 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  AccessRequestStatus,
+  ALL_DATA_SCOPES,
+  ALL_PERMISSION_ACTIONS,
+  DataScope,
+  PermissionAction,
+  RBAC_MODULES,
+  RoleCategory,
+} from '@fly-foreign/shared';
+import { Prisma } from '@prisma/client';
+import { AuditService } from '../audit/audit.service';
+import { AuthenticatedUser } from '../auth/auth.types';
+import { PrismaService } from '../prisma/prisma.service';
+
+const OWNERSHIP_PROTECTED_RESOURCES = new Set(['ownership', 'system_config']);
+
+@Injectable()
+export class RbacManagementService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditService: AuditService,
+  ) {}
+
+  getCatalog() {
+    return {
+      modules: RBAC_MODULES,
+      actions: ALL_PERMISSION_ACTIONS,
+      scopes: ALL_DATA_SCOPES,
+      categories: Object.values(RoleCategory),
+    };
+  }
+
+  getMyPermissions(user: AuthenticatedUser) {
+    return {
+      userId: user.userId,
+      username: user.username,
+      email: user.email,
+      category: user.category,
+      isOwnership: Boolean(user.isOwnership),
+      sensitiveFieldsVisible: Boolean(user.sensitiveFieldsVisible || user.isOwnership),
+      roleCodes: user.roleCodes ?? [],
+      permissions: user.permissions ?? [],
+    };
+  }
+
+  async listRoles(tenantId: string, search?: string, category?: string) {
+    return this.prisma.role.findMany({
+      where: {
+        tenantId,
+        ...(category ? { category } : {}),
+        ...(search
+          ? {
+              OR: [
+                { name: { contains: search, mode: 'insensitive' } },
+                { code: { contains: search, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      include: {
+        permissions: { orderBy: [{ resource: 'asc' }, { action: 'asc' }] },
+        _count: {
+          select: {
+            userAssignments: { where: { isActive: true } },
+          },
+        },
+      },
+      orderBy: [{ isOwnership: 'desc' }, { isSystem: 'desc' }, { name: 'asc' }],
+    });
+  }
+
+  async createRole(
+    tenantId: string,
+    actor: AuthenticatedUser,
+    data: {
+      code: string;
+      name: string;
+      category: RoleCategory;
+      description?: string;
+      isOwnership?: boolean;
+      sensitiveFieldsVisible?: boolean;
+      permissions: Array<{
+        resource: string;
+        action: PermissionAction;
+        scope: DataScope;
+        isEnabled?: boolean;
+      }>;
+    },
+  ) {
+    const requestsOwnership =
+      Boolean(data.isOwnership) ||
+      data.category === RoleCategory.OWNERSHIP ||
+      data.permissions.some((p) => OWNERSHIP_PROTECTED_RESOURCES.has(p.resource));
+
+    if (requestsOwnership && !actor.isOwnership) {
+      throw new ForbiddenException(
+        'Only authorized Ownership-level users can create ownership roles or grant protected administrative privileges.',
+      );
+    }
+
+    const code = data.code.trim().toUpperCase().replace(/\s+/g, '_');
+    const existing = await this.prisma.role.findFirst({
+      where: { tenantId, code },
+    });
+    if (existing) {
+      throw new ConflictException(`Role with code "${code}" already exists.`);
+    }
+
+    const role = await this.prisma.role.create({
+      data: {
+        tenantId,
+        code,
+        name: data.name.trim(),
+        category: data.category,
+        description: data.description,
+        isSystem: false,
+        isActive: true,
+        isOwnership: Boolean(data.isOwnership),
+        sensitiveFieldsVisible: Boolean(data.sensitiveFieldsVisible),
+        permissions: {
+          create: data.permissions.map((p) => ({
+            resource: p.resource,
+            action: p.action,
+            scope: p.scope,
+            isEnabled: p.isEnabled ?? true,
+          })),
+        },
+      },
+      include: { permissions: true, _count: { select: { userAssignments: true } } },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId: actor.userId,
+      action: 'ROLE_CREATED',
+      entityType: 'Role',
+      entityId: role.id,
+      afterJson: { code: role.code, name: role.name, permissionsCount: role.permissions.length },
+    });
+    return role;
+  }
+
+  async updateRole(
+    tenantId: string,
+    actor: AuthenticatedUser,
+    roleId: string,
+    data: {
+      name?: string;
+      category?: RoleCategory;
+      description?: string;
+      isActive?: boolean;
+      sensitiveFieldsVisible?: boolean;
+      permissions?: Array<{
+        resource: string;
+        action: PermissionAction;
+        scope: DataScope;
+        isEnabled?: boolean;
+      }>;
+    },
+  ) {
+    const role = await this.prisma.role.findFirst({
+      where: { id: roleId, tenantId },
+      include: { permissions: true },
+    });
+    if (!role) throw new NotFoundException('Role not found');
+
+    const touchesOwnership =
+      role.isOwnership ||
+      role.isEmergencyRecovery ||
+      Boolean(
+        data.permissions?.some((p) => OWNERSHIP_PROTECTED_RESOURCES.has(p.resource)),
+      );
+
+    if (touchesOwnership && !actor.isOwnership) {
+      throw new ForbiddenException(
+        'Only Ownership-level users can modify ownership or emergency recovery roles.',
+      );
+    }
+
+    if (data.isActive === false && (role.isOwnership || role.isEmergencyRecovery)) {
+      throw new BadRequestException(
+        'System-critical Ownership and Emergency Recovery roles cannot be deactivated.',
+      );
+    }
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      if (data.permissions) {
+        await tx.rolePermission.deleteMany({ where: { roleId: role.id } });
+        if (data.permissions.length > 0) {
+          await tx.rolePermission.createMany({
+            data: data.permissions.map((p) => ({
+              roleId: role.id,
+              resource: p.resource,
+              action: p.action,
+              scope: p.scope,
+              isEnabled: p.isEnabled ?? true,
+            })),
+          });
+        }
+      }
+      return tx.role.update({
+        where: { id: role.id },
+        data: {
+          ...(data.name !== undefined ? { name: data.name } : {}),
+          ...(data.category !== undefined ? { category: data.category } : {}),
+          ...(data.description !== undefined ? { description: data.description } : {}),
+          ...(data.isActive !== undefined ? { isActive: data.isActive } : {}),
+          ...(data.sensitiveFieldsVisible !== undefined
+            ? { sensitiveFieldsVisible: data.sensitiveFieldsVisible }
+            : {}),
+        },
+        include: { permissions: true, _count: { select: { userAssignments: true } } },
+      });
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId: actor.userId,
+      action: 'ROLE_UPDATED',
+      entityType: 'Role',
+      entityId: role.id,
+      beforeJson: { name: role.name, isActive: role.isActive, perms: role.permissions.length },
+      afterJson: { name: updated.name, isActive: updated.isActive, perms: updated.permissions.length },
+    });
+    return updated;
+  }
+
+  async cloneRole(
+    tenantId: string,
+    actor: AuthenticatedUser,
+    sourceRoleId: string,
+    newName: string,
+    newCode: string,
+  ) {
+    const source = await this.prisma.role.findFirst({
+      where: { id: sourceRoleId, tenantId },
+      include: { permissions: true },
+    });
+    if (!source) throw new NotFoundException('Source role not found');
+    if (source.isOwnership && !actor.isOwnership) {
+      throw new ForbiddenException('Only Ownership-level users can clone ownership roles.');
+    }
+
+    return this.createRole(tenantId, actor, {
+      code: newCode,
+      name: newName,
+      category: RoleCategory.CUSTOM,
+      description: `Cloned from ${source.name}`,
+      isOwnership: false,
+      sensitiveFieldsVisible: source.sensitiveFieldsVisible,
+      permissions: source.permissions
+        .filter((p) => !OWNERSHIP_PROTECTED_RESOURCES.has(p.resource) || actor.isOwnership)
+        .map((p) => ({
+          resource: p.resource,
+          action: p.action as PermissionAction,
+          scope: p.scope as DataScope,
+          isEnabled: p.isEnabled,
+        })),
+    });
+  }
+
+  async deleteRole(tenantId: string, actor: AuthenticatedUser, roleId: string) {
+    const role = await this.prisma.role.findFirst({
+      where: { id: roleId, tenantId },
+      include: { _count: { select: { userAssignments: { where: { isActive: true } } } } },
+    });
+    if (!role) throw new NotFoundException('Role not found');
+    if (role.isSystem || role.isOwnership || role.isEmergencyRecovery) {
+      throw new BadRequestException('System-critical roles cannot be deleted.');
+    }
+    if (role._count.userAssignments > 0) {
+      throw new BadRequestException(
+        `Cannot delete role "${role.name}" while it is assigned to ${role._count.userAssignments} active user(s).`,
+      );
+    }
+
+    await this.prisma.role.delete({ where: { id: role.id } });
+    await this.auditService.log({
+      tenantId,
+      actorId: actor.userId,
+      action: 'ROLE_DELETED',
+      entityType: 'Role',
+      entityId: role.id,
+      beforeJson: { code: role.code, name: role.name },
+    });
+    return { deleted: true };
+  }
+
+  async listCustomPermissions(tenantId: string) {
+    return this.prisma.customPermission.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async createCustomPermission(
+    tenantId: string,
+    actor: AuthenticatedUser,
+    data: {
+      code: string;
+      resource: string;
+      action: PermissionAction;
+      description?: string;
+      isSensitive?: boolean;
+    },
+  ) {
+    if (OWNERSHIP_PROTECTED_RESOURCES.has(data.resource) && !actor.isOwnership) {
+      throw new ForbiddenException(
+        'Only Ownership-level users can create protected administrative permissions.',
+      );
+    }
+
+    const code = data.code.trim().toUpperCase().replace(/\s+/g, '_');
+    const created = await this.prisma.customPermission.create({
+      data: {
+        tenantId,
+        code,
+        resource: data.resource.trim().toLowerCase(),
+        action: data.action,
+        description: data.description,
+        isSensitive: Boolean(data.isSensitive),
+        createdById: actor.userId,
+      },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId: actor.userId,
+      action: 'CUSTOM_PERMISSION_CREATED',
+      entityType: 'CustomPermission',
+      entityId: created.id,
+      afterJson: created,
+    });
+    return created;
+  }
+
+  async listUsersWithRoles(tenantId: string) {
+    const now = new Date();
+    return this.prisma.user.findMany({
+      where: { tenantId, deletedAt: null },
+      select: {
+        id: true,
+        username: true,
+        email: true,
+        category: true,
+        isActive: true,
+        lastLoginAt: true,
+        roleAssignments: {
+          where: {
+            isActive: true,
+            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+          },
+          include: { role: { select: { id: true, code: true, name: true, isOwnership: true } } },
+        },
+        sessions: {
+          where: { revokedAt: null, expiresAt: { gt: now } },
+          select: { id: true, deviceName: true, ipAddress: true, lastActiveAt: true },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async assignRoleToUser(
+    tenantId: string,
+    actor: AuthenticatedUser,
+    data: {
+      userId: string;
+      roleId: string;
+      companyId?: string | null;
+      branchId?: string | null;
+      departmentId?: string | null;
+      expiresAt?: string | null;
+      reason?: string;
+    },
+  ) {
+    const [targetUser, role] = await Promise.all([
+      this.prisma.user.findFirst({ where: { id: data.userId, tenantId, deletedAt: null } }),
+      this.prisma.role.findFirst({ where: { id: data.roleId, tenantId, isActive: true } }),
+    ]);
+    if (!targetUser) throw new NotFoundException('Target user not found');
+    if (!role) throw new NotFoundException('Active role not found');
+
+    if ((role.isOwnership || role.isEmergencyRecovery) && !actor.isOwnership) {
+      throw new ForbiddenException(
+        'Privilege escalation blocked: only Ownership-level users can assign Ownership or Emergency Recovery roles.',
+      );
+    }
+
+    const expiresAt = data.expiresAt ? new Date(data.expiresAt) : null;
+    if (expiresAt && expiresAt <= new Date()) {
+      throw new BadRequestException('Temporary access expiration must be in the future.');
+    }
+
+    const assignment = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.userRoleAssignment.create({
+        data: {
+          userId: targetUser.id,
+          roleId: role.id,
+          companyId: data.companyId ?? null,
+          branchId: data.branchId ?? null,
+          departmentId: data.departmentId ?? null,
+          isActive: true,
+          expiresAt,
+          assignedById: actor.userId,
+          reason: data.reason,
+        },
+        include: { role: true },
+      });
+      await tx.roleAssignmentHistory.create({
+        data: {
+          tenantId,
+          userId: targetUser.id,
+          roleId: role.id,
+          action: 'ASSIGNED',
+          companyId: data.companyId ?? null,
+          branchId: data.branchId ?? null,
+          departmentId: data.departmentId ?? null,
+          expiresAt,
+          performedById: actor.userId,
+          reason: data.reason,
+        },
+      });
+      return created;
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId: actor.userId,
+      action: 'ROLE_ASSIGNED',
+      entityType: 'UserRoleAssignment',
+      entityId: assignment.id,
+      afterJson: {
+        targetUserId: targetUser.id,
+        roleCode: role.code,
+        expiresAt,
+        reason: data.reason,
+      },
+    });
+    return assignment;
+  }
+
+  async revokeRoleAssignment(
+    tenantId: string,
+    actor: AuthenticatedUser,
+    assignmentId: string,
+    reason?: string,
+  ) {
+    const existing = await this.prisma.userRoleAssignment.findFirst({
+      where: { id: assignmentId, isActive: true },
+      include: { role: true, user: true },
+    });
+    if (!existing || existing.user.tenantId !== tenantId) {
+      throw new NotFoundException('Active role assignment not found');
+    }
+
+    if ((existing.role.isOwnership || existing.role.isEmergencyRecovery) && !actor.isOwnership) {
+      throw new ForbiddenException(
+        'Only Ownership-level users can revoke Ownership or Emergency Recovery roles.',
+      );
+    }
+
+    if (existing.role.isOwnership) {
+      const remainingOwners = await this.prisma.userRoleAssignment.count({
+        where: {
+          isActive: true,
+          id: { not: existing.id },
+          role: { tenantId, isOwnership: true, isActive: true },
+          user: { isActive: true, deletedAt: null },
+        },
+      });
+      if (remainingOwners === 0) {
+        throw new BadRequestException(
+          'Cannot revoke the last active Owner assignment in the organization.',
+        );
+      }
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.userRoleAssignment.update({
+        where: { id: existing.id },
+        data: { isActive: false },
+      }),
+      this.prisma.roleAssignmentHistory.create({
+        data: {
+          tenantId,
+          userId: existing.userId,
+          roleId: existing.roleId,
+          action: 'REVOKED',
+          companyId: existing.companyId,
+          branchId: existing.branchId,
+          departmentId: existing.departmentId,
+          performedById: actor.userId,
+          reason,
+        },
+      }),
+    ]);
+
+    await this.auditService.log({
+      tenantId,
+      actorId: actor.userId,
+      action: 'ROLE_REVOKED',
+      entityType: 'UserRoleAssignment',
+      entityId: existing.id,
+      beforeJson: { userId: existing.userId, roleCode: existing.role.code },
+      afterJson: { reason },
+    });
+    return { revoked: true };
+  }
+
+  async listAssignmentHistory(tenantId: string) {
+    return this.prisma.roleAssignmentHistory.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+  }
+
+  async setUserActiveStatus(
+    tenantId: string,
+    actor: AuthenticatedUser,
+    targetUserId: string,
+    isActive: boolean,
+  ) {
+    const target = await this.prisma.user.findFirst({
+      where: { id: targetUserId, tenantId, deletedAt: null },
+      include: {
+        roleAssignments: {
+          where: { isActive: true },
+          include: { role: true },
+        },
+      },
+    });
+    if (!target) throw new NotFoundException('User not found');
+
+    const targetIsOwner = target.roleAssignments.some((a) => a.role.isOwnership);
+    if (!isActive && targetIsOwner) {
+      if (!actor.isOwnership) {
+        throw new ForbiddenException('Only Ownership-level users can suspend an Owner account.');
+      }
+      const otherActiveOwners = await this.prisma.userRoleAssignment.count({
+        where: {
+          isActive: true,
+          userId: { not: target.id },
+          role: { tenantId, isOwnership: true, isActive: true },
+          user: { isActive: true, deletedAt: null },
+        },
+      });
+      if (otherActiveOwners === 0) {
+        throw new BadRequestException('Cannot suspend the last active Owner account.');
+      }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({ where: { id: target.id }, data: { isActive } });
+      if (!isActive) {
+        await tx.userSession.updateMany({
+          where: { userId: target.id, revokedAt: null },
+          data: { revokedAt: new Date() },
+        });
+      }
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId: actor.userId,
+      action: isActive ? 'USER_ACTIVATED' : 'USER_SUSPENDED',
+      entityType: 'User',
+      entityId: target.id,
+      beforeJson: { isActive: target.isActive },
+      afterJson: { isActive },
+    });
+    return { userId: target.id, isActive };
+  }
+
+  async revokeUserSessions(
+    tenantId: string,
+    actor: AuthenticatedUser,
+    targetUserId: string,
+  ) {
+    const target = await this.prisma.user.findFirst({
+      where: { id: targetUserId, tenantId, deletedAt: null },
+    });
+    if (!target) throw new NotFoundException('User not found');
+
+    const res = await this.prisma.userSession.updateMany({
+      where: { userId: target.id, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId: actor.userId,
+      action: 'USER_SESSIONS_REVOKED',
+      entityType: 'User',
+      entityId: target.id,
+      afterJson: { revokedCount: res.count },
+    });
+    return { revokedCount: res.count };
+  }
+
+  async listAccessRequests(tenantId: string) {
+    return this.prisma.accessRequest.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async createAccessRequest(
+    tenantId: string,
+    actor: AuthenticatedUser,
+    data: {
+      targetUserId: string;
+      roleId?: string;
+      requestedPermissions?: Array<{
+        resource: string;
+        action: PermissionAction;
+        scope: DataScope;
+      }>;
+      reason: string;
+    },
+  ) {
+    let requiresOwnershipApproval = Boolean(
+      data.requestedPermissions?.some((p) => OWNERSHIP_PROTECTED_RESOURCES.has(p.resource)),
+    );
+    if (data.roleId) {
+      const role = await this.prisma.role.findFirst({ where: { id: data.roleId, tenantId } });
+      if (role?.isOwnership || role?.isEmergencyRecovery) {
+        requiresOwnershipApproval = true;
+      }
+    }
+
+    const req = await this.prisma.accessRequest.create({
+      data: {
+        tenantId,
+        requesterId: actor.userId,
+        targetUserId: data.targetUserId,
+        roleId: data.roleId,
+        requestedPermissions: (data.requestedPermissions ?? []) as unknown as Prisma.InputJsonValue,
+        reason: data.reason,
+        status: AccessRequestStatus.PENDING,
+        requiresOwnershipApproval,
+      },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId: actor.userId,
+      action: 'ACCESS_REQUEST_CREATED',
+      entityType: 'AccessRequest',
+      entityId: req.id,
+      afterJson: { requiresOwnershipApproval, reason: data.reason },
+    });
+    return req;
+  }
+
+  async reviewAccessRequest(
+    tenantId: string,
+    actor: AuthenticatedUser,
+    requestId: string,
+    status: AccessRequestStatus.APPROVED | AccessRequestStatus.REJECTED,
+    notes?: string,
+  ) {
+    const req = await this.prisma.accessRequest.findFirst({
+      where: { id: requestId, tenantId },
+    });
+    if (!req) throw new NotFoundException('Access request not found');
+    if (req.status !== AccessRequestStatus.PENDING) {
+      throw new BadRequestException('Access request has already been reviewed');
+    }
+    if (req.requiresOwnershipApproval && !actor.isOwnership) {
+      throw new ForbiddenException(
+        'High-risk / ownership access requests require approval from an Ownership-level user.',
+      );
+    }
+
+    const updated = await this.prisma.accessRequest.update({
+      where: { id: req.id },
+      data: {
+        status,
+        reviewedById: actor.userId,
+        reviewedAt: new Date(),
+        reviewNotes: notes,
+      },
+    });
+
+    if (status === AccessRequestStatus.APPROVED && req.roleId) {
+      await this.assignRoleToUser(tenantId, actor, {
+        userId: req.targetUserId,
+        roleId: req.roleId,
+        reason: `Approved access request ${req.id}: ${notes ?? req.reason}`,
+      });
+    }
+
+    await this.auditService.log({
+      tenantId,
+      actorId: actor.userId,
+      action: `ACCESS_REQUEST_${status}`,
+      entityType: 'AccessRequest',
+      entityId: req.id,
+      afterJson: { status, notes },
+    });
+    return updated;
+  }
+
+  async listAuditLogs(tenantId: string) {
+    return this.prisma.auditLog.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
+      take: 100,
+    });
+  }
+}

@@ -1,0 +1,102 @@
+import {
+  Body,
+  Controller,
+  Delete,
+  Get,
+  Param,
+  Post,
+  Query,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { PermissionAction } from '@fly-foreign/shared';
+import { Request, Response } from 'express';
+import { JwtAuthGuard } from '../auth/auth.guard';
+import { AuthenticatedUser } from '../auth/auth.types';
+import { RequirePermission } from '../rbac/rbac.decorator';
+import { RbacGuard } from '../rbac/rbac.guard';
+import { DocumentsService } from './documents.service';
+
+@ApiTags('Documents')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, RbacGuard)
+@Controller('documents')
+export class DocumentsController {
+  constructor(private readonly documentsService: DocumentsService) {}
+
+  @Get()
+  list(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Query('ownerId') ownerId?: string,
+    @Query('ownerType') ownerType?: string,
+    @Query('documentType') documentType?: string,
+  ) {
+    return this.documentsService.listDocuments(req.user.tenantId, req.user, {
+      ownerId,
+      ownerType,
+      documentType,
+    });
+  }
+
+  @Get(':id/file')
+  async downloadFile(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const { doc, absPath } = await this.documentsService.getDocumentFile(
+      req.user.tenantId,
+      req.user,
+      id,
+    );
+    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.fileName)}"`);
+    return res.sendFile(absPath);
+  }
+
+  @Post()
+  @RequirePermission('documents', PermissionAction.CREATE)
+  upload(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body()
+    body: {
+      companyId: string;
+      ownerType: string;
+      ownerId: string;
+      documentType: string;
+      fileName: string;
+      mimeType: string;
+      fileSizeBytes: number;
+      storageKey: string;
+      expiresAt?: string;
+    },
+  ) {
+    return this.documentsService.registerDocument(req.user.tenantId, req.user.userId, body);
+  }
+
+  @Get('trash')
+  @RequirePermission('documents', PermissionAction.VIEW)
+  listTrash(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.documentsService.listTrash(req.user.tenantId);
+  }
+
+  @Delete(':id')
+  @RequirePermission('documents', PermissionAction.DELETE)
+  moveToTrash(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.documentsService.moveToTrash(req.user.tenantId, req.user.userId, id);
+  }
+
+  @Post(':id/restore')
+  @RequirePermission('documents', PermissionAction.MANAGE)
+  restore(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.documentsService.restoreFromTrash(req.user.tenantId, req.user.userId, id);
+  }
+}

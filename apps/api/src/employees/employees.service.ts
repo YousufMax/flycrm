@@ -1,0 +1,925 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import {
+  BenefitClaimStatus,
+  EmploymentLevel,
+  NomineeVerificationStatus,
+  UserCategory,
+} from '@fly-foreign/shared';
+import { Prisma } from '@prisma/client';
+import { AuditService } from '../audit/audit.service';
+import { AuthenticatedUser } from '../auth/auth.types';
+import { PrismaService } from '../prisma/prisma.service';
+
+const ADMIN_CATEGORIES = new Set<string>([
+  UserCategory.SUPER_ADMIN,
+  UserCategory.CEO,
+  UserCategory.MANAGEMENT,
+  UserCategory.HR_ADMIN,
+  UserCategory.FINANCE_ADMIN,
+  UserCategory.BRANCH_MANAGER,
+  UserCategory.OFFICE_ADMIN,
+]);
+
+const LEVEL_DEFAULT_MONTHS: Record<string, number> = {
+  [EmploymentLevel.LEVEL_1]: 3,
+  [EmploymentLevel.LEVEL_2]: 6,
+  [EmploymentLevel.LEVEL_3]: 12,
+};
+
+@Injectable()
+export class EmployeesService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly auditService: AuditService,
+  ) {}
+
+  private isAdmin(user: AuthenticatedUser): boolean {
+    return ADMIN_CATEGORIES.has(user.category);
+  }
+
+  async listEmployees(tenantId: string) {
+    const [employees, branches, contractTypes, photos] = await Promise.all([
+      this.prisma.employeeProfile.findMany({
+        where: { tenantId },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.branch.findMany({
+        where: { tenantId, deletedAt: null },
+      }),
+      this.prisma.contractType.findMany({
+        where: { tenantId },
+      }),
+      this.prisma.documentRecord.findMany({
+        where: { tenantId, ownerType: 'EMPLOYEE', documentType: 'PERSONAL_PHOTO', isTrashed: false },
+        select: { id: true, ownerId: true },
+      }),
+    ]);
+
+    const branchMap = new Map(branches.map((b) => [b.id, b]));
+    const contractTypeMap = new Map(contractTypes.map((c) => [c.id, c]));
+    const photoMap = new Map(photos.map((p) => [p.ownerId, p.id]));
+    const now = Date.now();
+
+    return employees.map((emp) => {
+      const daysUntilExpiry = emp.contractEndDate
+        ? Math.ceil((emp.contractEndDate.getTime() - now) / (1000 * 60 * 60 * 24))
+        : null;
+      return {
+        ...emp,
+        personalPhotoId: photoMap.get(emp.id) ?? null,
+        branch: branchMap.get(emp.branchId) ?? null,
+        contractType: emp.contractTypeId ? contractTypeMap.get(emp.contractTypeId) ?? null : null,
+        daysUntilExpiry,
+        expiringSoon: daysUntilExpiry !== null && daysUntilExpiry <= 30,
+      };
+    });
+  }
+
+  async listManagers(tenantId: string) {
+    return this.prisma.employeeProfile.findMany({
+      where: { tenantId, isActive: true },
+      select: {
+        id: true,
+        employeeCode: true,
+        fullName: true,
+        jobCategory: true,
+        position: true,
+        branchId: true,
+        email: true,
+      },
+      orderBy: { fullName: 'asc' },
+    });
+  }
+
+  async getEmployeeById(tenantId: string, user: AuthenticatedUser, employeeId: string) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+      include: {
+        contractHistory: { orderBy: { startDate: 'desc' } },
+        compensationHistory: { orderBy: { effectiveFrom: 'desc' } },
+        allowances: { where: { isActive: true }, orderBy: { createdAt: 'desc' } },
+        benefitClaims: { orderBy: { periodStart: 'desc' } },
+      },
+    });
+    if (!emp) {
+      throw new NotFoundException('Employee profile not found');
+    }
+    if (!this.isAdmin(user) && emp.userId !== user.userId) {
+      throw new ForbiddenException('You can only view your own employee profile');
+    }
+
+    const [branch, contractType, onboarding, roleAssignments, documents] = await Promise.all([
+      this.prisma.branch.findFirst({ where: { id: emp.branchId, tenantId } }),
+      emp.contractTypeId
+        ? this.prisma.contractType.findFirst({ where: { id: emp.contractTypeId, tenantId } })
+        : null,
+      this.prisma.employeeOnboarding.findFirst({
+        where: { userId: emp.userId, tenantId },
+        select: {
+          dateOfBirth: true,
+          gender: true,
+          whatsappNumber: true,
+          nidOrPassport: true,
+          emergencyContacts: true,
+          bankDetails: true,
+          legalConsentAccepted: true,
+          legalConsentAt: true,
+          approvedAt: true,
+        },
+      }),
+      this.prisma.userRoleAssignment.findMany({
+        where: { userId: emp.userId, isActive: true },
+        include: { role: { select: { id: true, code: true, name: true, category: true } } },
+      }),
+      this.prisma.documentRecord.findMany({
+        where: { tenantId, ownerId: emp.id, isTrashed: false },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    return {
+      ...emp,
+      branch,
+      contractType,
+      onboarding,
+      roles: roleAssignments.map((ra) => ra.role),
+      documents,
+    };
+  }
+
+  async getMyProfile(tenantId: string, user: AuthenticatedUser) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { tenantId, userId: user.userId },
+    });
+    if (!emp) {
+      throw new NotFoundException('No employee profile linked to this account');
+    }
+    return this.getEmployeeById(tenantId, user, emp.id);
+  }
+
+  async updateEmployeeProfile(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    data: {
+      fullName?: string;
+      email?: string;
+      mobileNumber?: string;
+      nationality?: string;
+      educationLevel?: string;
+      jobCategory?: string;
+      position?: string;
+      presentAddress?: string;
+      permanentAddress?: string;
+      hasReference?: boolean;
+      referenceName?: string | null;
+      referenceContact?: string | null;
+      referenceRelationship?: string | null;
+      referenceNotes?: string | null;
+    },
+  ) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    const updated = await this.prisma.employeeProfile.update({
+      where: { id: emp.id },
+      data,
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'EMPLOYEE_PROFILE_UPDATED',
+      entityType: 'EmployeeProfile',
+      entityId: emp.id,
+      beforeJson: { fullName: emp.fullName, position: emp.position, jobCategory: emp.jobCategory },
+      afterJson: data,
+    });
+    return updated;
+  }
+
+  async updateEmployeeStatus(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    data: { action: 'ACTIVATE' | 'DEACTIVATE' | 'RESIGN' | 'TERMINATE'; notes?: string },
+  ) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    const isActive = data.action === 'ACTIVATE';
+    const contractStatus =
+      data.action === 'RESIGN' || data.action === 'TERMINATE'
+        ? 'COMPLETED'
+        : isActive
+          ? 'ACTIVE'
+          : emp.contractStatus;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const next = await tx.employeeProfile.update({
+        where: { id: emp.id },
+        data: {
+          isActive,
+          contractStatus,
+          ...(data.action === 'RESIGN' || data.action === 'TERMINATE'
+            ? { resignedAt: new Date() }
+            : isActive
+              ? { resignedAt: null }
+              : {}),
+        },
+      });
+      await tx.user.update({
+        where: { id: emp.userId },
+        data: { isActive },
+      });
+      await tx.employmentHistory.create({
+        data: {
+          tenantId,
+          employeeId: emp.id,
+          changeType: data.action === 'ACTIVATE' ? 'CONFIRMATION' : data.action,
+          effectiveFrom: new Date(),
+          isCurrent: true,
+          details: { notes: data.notes ?? `Status changed to ${data.action}` },
+        },
+      });
+      return next;
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: `EMPLOYEE_${data.action}`,
+      entityType: 'EmployeeProfile',
+      entityId: emp.id,
+      beforeJson: { isActive: emp.isActive },
+      afterJson: { isActive, action: data.action, notes: data.notes },
+    });
+    return updated;
+  }
+
+  async deleteEmployee(tenantId: string, actorId: string, employeeId: string) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: emp.userId },
+        data: { isActive: false, deletedAt: new Date() },
+      });
+      await tx.employeeProfile.delete({ where: { id: emp.id } });
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'EMPLOYEE_DELETED',
+      entityType: 'EmployeeProfile',
+      entityId: emp.id,
+      beforeJson: { employeeCode: emp.employeeCode, fullName: emp.fullName },
+    });
+    return { deleted: true };
+  }
+
+  async assignBranch(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    branchId: string,
+  ) {
+    const [emp, branch] = await Promise.all([
+      this.prisma.employeeProfile.findFirst({ where: { id: employeeId, tenantId } }),
+      this.prisma.branch.findFirst({ where: { id: branchId, tenantId, deletedAt: null } }),
+    ]);
+    if (!emp) throw new NotFoundException('Employee not found');
+    if (!branch) throw new NotFoundException('Branch not found');
+
+    const updated = await this.prisma.employeeProfile.update({
+      where: { id: emp.id },
+      data: { branchId: branch.id },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'EMPLOYEE_BRANCH_ASSIGNED',
+      entityType: 'EmployeeProfile',
+      entityId: emp.id,
+      beforeJson: { branchId: emp.branchId },
+      afterJson: { branchId: branch.id, branchName: branch.name },
+    });
+    return updated;
+  }
+
+  async assignManager(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    managerId: string | null,
+  ) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    let managerName: string | null = null;
+    if (managerId) {
+      if (managerId === employeeId) {
+        throw new BadRequestException('An employee cannot be their own reporting manager');
+      }
+      const mgr = await this.prisma.employeeProfile.findFirst({
+        where: { id: managerId, tenantId },
+      });
+      if (!mgr) throw new NotFoundException('Reporting manager not found');
+      managerName = `${mgr.fullName} (${mgr.employeeCode})`;
+    }
+
+    const updated = await this.prisma.employeeProfile.update({
+      where: { id: emp.id },
+      data: {
+        reportingManagerId: managerId,
+        reportingManagerName: managerName,
+      },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'EMPLOYEE_MANAGER_ASSIGNED',
+      entityType: 'EmployeeProfile',
+      entityId: emp.id,
+      beforeJson: { reportingManagerId: emp.reportingManagerId },
+      afterJson: { reportingManagerId: managerId, reportingManagerName: managerName },
+    });
+    return updated;
+  }
+
+  async assignSalary(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    data: { basicSalary: string; currency: string; effectiveFrom: string; notes?: string },
+  ) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    const salaryDecimal = new Prisma.Decimal(data.basicSalary);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const next = await tx.employeeProfile.update({
+        where: { id: emp.id },
+        data: {
+          basicSalary: salaryDecimal,
+          currency: data.currency,
+        },
+      });
+      await tx.employeeCompensationHistory.create({
+        data: {
+          tenantId,
+          employeeId: emp.id,
+          changeKind: 'BASIC_SALARY',
+          title: 'Basic Salary Revision',
+          amount: salaryDecimal,
+          currency: data.currency,
+          effectiveFrom: new Date(data.effectiveFrom),
+          notes: data.notes,
+          createdById: actorId,
+        },
+      });
+      return next;
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'EMPLOYEE_SALARY_UPDATED',
+      entityType: 'EmployeeProfile',
+      entityId: emp.id,
+      beforeJson: { basicSalary: emp.basicSalary.toString(), currency: emp.currency },
+      afterJson: { basicSalary: data.basicSalary, currency: data.currency },
+    });
+    return updated;
+  }
+
+  async assignCommission(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    data: { ratePercent: string; category: string; effectiveFrom: string; notes?: string },
+  ) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    const rateDecimal = new Prisma.Decimal(data.ratePercent);
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const next = await tx.employeeProfile.update({
+        where: { id: emp.id },
+        data: {
+          salesCommissionRate: rateDecimal,
+          salesCommissionCategory: data.category,
+        },
+      });
+      await tx.employeeCompensationHistory.create({
+        data: {
+          tenantId,
+          employeeId: emp.id,
+          changeKind: 'COMMISSION',
+          title: data.category,
+          ratePercent: rateDecimal,
+          currency: emp.currency,
+          effectiveFrom: new Date(data.effectiveFrom),
+          notes: data.notes,
+          createdById: actorId,
+        },
+      });
+      return next;
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'EMPLOYEE_COMMISSION_UPDATED',
+      entityType: 'EmployeeProfile',
+      entityId: emp.id,
+      beforeJson: {
+        rate: emp.salesCommissionRate.toString(),
+        category: emp.salesCommissionCategory,
+      },
+      afterJson: { rate: data.ratePercent, category: data.category },
+    });
+    return updated;
+  }
+
+  async addAllowance(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    data: {
+      kind: 'ALLOWANCE' | 'OTHER_BENEFIT';
+      title: string;
+      amount: string;
+      currency: string;
+      frequency: string;
+      notes?: string;
+    },
+  ) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    const amtDecimal = new Prisma.Decimal(data.amount);
+    const result = await this.prisma.$transaction(async (tx) => {
+      const allowance = await tx.employeeAllowance.create({
+        data: {
+          tenantId,
+          employeeId: emp.id,
+          kind: data.kind,
+          title: data.title,
+          amount: amtDecimal,
+          currency: data.currency,
+          frequency: data.frequency,
+          notes: data.notes,
+        },
+      });
+      const activeList = await tx.employeeAllowance.findMany({
+        where: { employeeId: emp.id, isActive: true },
+      });
+      const total = activeList.reduce(
+        (acc, item) => acc.plus(item.amount),
+        new Prisma.Decimal(0),
+      );
+      await tx.employeeProfile.update({
+        where: { id: emp.id },
+        data: { allowancesTotal: total },
+      });
+      await tx.employeeCompensationHistory.create({
+        data: {
+          tenantId,
+          employeeId: emp.id,
+          changeKind: data.kind,
+          title: data.title,
+          amount: amtDecimal,
+          currency: data.currency,
+          effectiveFrom: new Date(),
+          notes: data.notes,
+          createdById: actorId,
+        },
+      });
+      return allowance;
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'EMPLOYEE_ALLOWANCE_ADDED',
+      entityType: 'EmployeeAllowance',
+      entityId: result.id,
+      afterJson: result,
+    });
+    return result;
+  }
+
+  async removeAllowance(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    allowanceId: string,
+  ) {
+    const existing = await this.prisma.employeeAllowance.findFirst({
+      where: { id: allowanceId, employeeId, tenantId, isActive: true },
+    });
+    if (!existing) throw new NotFoundException('Allowance record not found');
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.employeeAllowance.update({
+        where: { id: existing.id },
+        data: { isActive: false },
+      });
+      const activeList = await tx.employeeAllowance.findMany({
+        where: { employeeId, isActive: true },
+      });
+      const total = activeList.reduce(
+        (acc, item) => acc.plus(item.amount),
+        new Prisma.Decimal(0),
+      );
+      await tx.employeeProfile.update({
+        where: { id: employeeId },
+        data: { allowancesTotal: total },
+      });
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'EMPLOYEE_ALLOWANCE_REMOVED',
+      entityType: 'EmployeeAllowance',
+      entityId: existing.id,
+    });
+    return { removed: true };
+  }
+
+  async assignContract(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    data: {
+      employmentLevel: EmploymentLevel;
+      contractTypeId?: string;
+      contractMonths?: number;
+      startDate: string;
+      claimCycleDays?: number;
+      notes?: string;
+    },
+  ) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    const isLevel3AlreadyCompleted =
+      emp.level3Completed || emp.employmentLevel === EmploymentLevel.LEVEL_3;
+
+    if (data.employmentLevel === EmploymentLevel.CUSTOM && !isLevel3AlreadyCompleted) {
+      throw new BadRequestException(
+        'Custom contract periods can only be assigned after completing Level 3 (12 Months).',
+      );
+    }
+
+    let contractType = null;
+    if (data.contractTypeId) {
+      contractType = await this.prisma.contractType.findFirst({
+        where: { id: data.contractTypeId, tenantId },
+      });
+      if (!contractType) throw new NotFoundException('Contract type not found');
+    }
+
+    const months =
+      data.employmentLevel === EmploymentLevel.CUSTOM
+        ? (data.contractMonths ?? contractType?.defaultMonths ?? 12)
+        : (LEVEL_DEFAULT_MONTHS[data.employmentLevel] ?? data.contractMonths ?? 3);
+
+    const claimCycleDays =
+      data.claimCycleDays ??
+      contractType?.claimCycleDays ??
+      (data.employmentLevel === EmploymentLevel.LEVEL_2 ? 15 : 30);
+
+    const startDate = new Date(data.startDate);
+    const endDate = new Date(startDate);
+    endDate.setMonth(endDate.getMonth() + months);
+
+    const level3Completed =
+      emp.level3Completed ||
+      emp.employmentLevel === EmploymentLevel.LEVEL_3 ||
+      data.employmentLevel === EmploymentLevel.CUSTOM;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      await tx.employeeContractHistory.updateMany({
+        where: { employeeId: emp.id, status: 'ACTIVE' },
+        data: { status: 'COMPLETED' },
+      });
+
+      await tx.employeeContractHistory.create({
+        data: {
+          tenantId,
+          employeeId: emp.id,
+          level: data.employmentLevel,
+          contractTypeId: contractType?.id ?? emp.contractTypeId,
+          contractMonths: months,
+          claimCycleDays,
+          startDate,
+          endDate,
+          status: 'ACTIVE',
+          approvedById: actorId,
+          notes: data.notes,
+        },
+      });
+
+      return tx.employeeProfile.update({
+        where: { id: emp.id },
+        data: {
+          employmentLevel: data.employmentLevel,
+          contractTypeId: contractType?.id ?? emp.contractTypeId,
+          contractMonths: months,
+          contractStartDate: startDate,
+          contractEndDate: endDate,
+          contractStatus: 'ACTIVE',
+          claimCycleDays,
+          level3Completed,
+        },
+      });
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'EMPLOYEE_CONTRACT_ASSIGNED',
+      entityType: 'EmployeeProfile',
+      entityId: emp.id,
+      beforeJson: {
+        employmentLevel: emp.employmentLevel,
+        contractMonths: emp.contractMonths,
+      },
+      afterJson: {
+        employmentLevel: data.employmentLevel,
+        contractMonths: months,
+        claimCycleDays,
+        startDate,
+        endDate,
+      },
+    });
+
+    return updated;
+  }
+
+  async listExpiringContracts(tenantId: string, withinDays = 30) {
+    const cutoff = new Date();
+    cutoff.setDate(cutoff.getDate() + withinDays);
+    return this.prisma.employeeProfile.findMany({
+      where: {
+        tenantId,
+        isActive: true,
+        contractEndDate: { lte: cutoff },
+      },
+      orderBy: { contractEndDate: 'asc' },
+    });
+  }
+
+  async listContractTypes(tenantId: string) {
+    return this.prisma.contractType.findMany({
+      where: { tenantId },
+      orderBy: { defaultMonths: 'asc' },
+    });
+  }
+
+  async createContractType(
+    tenantId: string,
+    actorId: string,
+    data: {
+      code: string;
+      name: string;
+      description?: string;
+      defaultMonths: number;
+      claimCycleDays: number;
+      isActive?: boolean;
+    },
+  ) {
+    const created = await this.prisma.contractType.create({
+      data: {
+        tenantId,
+        code: data.code.toUpperCase(),
+        name: data.name,
+        description: data.description,
+        defaultMonths: data.defaultMonths,
+        claimCycleDays: data.claimCycleDays,
+        isActive: data.isActive ?? true,
+      },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'CONTRACT_TYPE_CREATED',
+      entityType: 'ContractType',
+      entityId: created.id,
+      afterJson: created,
+    });
+    return created;
+  }
+
+  async updateContractType(
+    tenantId: string,
+    actorId: string,
+    id: string,
+    data: {
+      code?: string;
+      name?: string;
+      description?: string;
+      defaultMonths?: number;
+      claimCycleDays?: number;
+      isActive?: boolean;
+    },
+  ) {
+    const existing = await this.prisma.contractType.findFirst({
+      where: { id, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Contract type not found');
+
+    const updated = await this.prisma.contractType.update({
+      where: { id },
+      data: {
+        ...data,
+        ...(data.code ? { code: data.code.toUpperCase() } : {}),
+      },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'CONTRACT_TYPE_UPDATED',
+      entityType: 'ContractType',
+      entityId: id,
+      beforeJson: existing,
+      afterJson: updated,
+    });
+    return updated;
+  }
+
+  async verifyNominee(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    status: NomineeVerificationStatus,
+    notes?: string,
+  ) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const next = await tx.employeeProfile.update({
+        where: { id: emp.id },
+        data: {
+          nomineeVerificationStatus: status,
+          nomineeVerificationNotes: notes,
+        },
+      });
+      await tx.employeeOnboarding.updateMany({
+        where: { userId: emp.userId, tenantId },
+        data: {
+          nomineeVerificationStatus: status,
+          nomineeVerifiedById: actorId,
+          nomineeVerifiedAt: new Date(),
+          nomineeVerificationNotes: notes,
+        },
+      });
+      return next;
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'NOMINEE_VERIFICATION_UPDATED',
+      entityType: 'EmployeeProfile',
+      entityId: emp.id,
+      beforeJson: { nomineeVerificationStatus: emp.nomineeVerificationStatus },
+      afterJson: { nomineeVerificationStatus: status, notes },
+    });
+    return updated;
+  }
+
+  async submitBenefitClaim(
+    tenantId: string,
+    user: AuthenticatedUser,
+    employeeId: string,
+    data: { periodStart: string; periodEnd: string; amount: string; currency: string; notes?: string },
+  ) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+    if (!this.isAdmin(user) && emp.userId !== user.userId) {
+      throw new ForbiddenException('You can only submit benefit claims for your own profile');
+    }
+
+    const periodStart = new Date(data.periodStart);
+    const periodEnd = new Date(data.periodEnd);
+    if (periodEnd < periodStart) {
+      throw new BadRequestException('Claim period end date cannot be earlier than start date.');
+    }
+
+    const spanDays =
+      Math.ceil((periodEnd.getTime() - periodStart.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+    if (emp.employmentLevel === EmploymentLevel.LEVEL_2 && spanDays > emp.claimCycleDays) {
+      throw new BadRequestException(
+        `Level 2 employees claim in ${emp.claimCycleDays}-day cycles (selected span is ${spanDays} days).`,
+      );
+    }
+
+    // Prevent duplicate or overlapping claims for the same eligible period
+    const overlapping = await this.prisma.benefitClaim.findFirst({
+      where: {
+        employeeId: emp.id,
+        tenantId,
+        status: { not: BenefitClaimStatus.REJECTED },
+        periodStart: { lte: periodEnd },
+        periodEnd: { gte: periodStart },
+      },
+    });
+    if (overlapping) {
+      throw new ConflictException(
+        `A claim already exists for an overlapping period (${overlapping.periodStart.toISOString().slice(0, 10)} to ${overlapping.periodEnd.toISOString().slice(0, 10)}). Duplicate claims are not permitted.`,
+      );
+    }
+
+    const claim = await this.prisma.benefitClaim.create({
+      data: {
+        tenantId,
+        employeeId: emp.id,
+        periodStart,
+        periodEnd,
+        amount: new Prisma.Decimal(data.amount),
+        currency: data.currency,
+        status: BenefitClaimStatus.PENDING,
+        notes: data.notes,
+      },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId: user.userId,
+      action: 'BENEFIT_CLAIM_SUBMITTED',
+      entityType: 'BenefitClaim',
+      entityId: claim.id,
+      afterJson: claim,
+    });
+    return claim;
+  }
+
+  async updateBenefitClaimStatus(
+    tenantId: string,
+    actorId: string,
+    claimId: string,
+    status: BenefitClaimStatus,
+    notes?: string,
+  ) {
+    const existing = await this.prisma.benefitClaim.findFirst({
+      where: { id: claimId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Benefit claim not found');
+
+    const updated = await this.prisma.benefitClaim.update({
+      where: { id: claimId },
+      data: {
+        status,
+        reviewedById: actorId,
+        paidAt: status === BenefitClaimStatus.PAID ? new Date() : existing.paidAt,
+        notes: notes ?? existing.notes,
+      },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: `BENEFIT_CLAIM_${status}`,
+      entityType: 'BenefitClaim',
+      entityId: claimId,
+      beforeJson: { status: existing.status },
+      afterJson: { status, notes },
+    });
+    return updated;
+  }
+}
