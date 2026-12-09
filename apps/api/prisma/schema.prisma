@@ -387,14 +387,19 @@ model DocumentRecord {
   companyId      String    @db.Uuid
   ownerType      String    @db.VarChar(40) // EMPLOYEE, AGENT, CUSTOMER, SERVICE_CASE, INVOICE
   ownerId        String    @db.Uuid
-  documentType   String    @db.VarChar(60) // PERSONAL_PHOTO, FAMILY_PHOTO, NID_FRONT, NID_BACK, PASSPORT, etc.
+  documentType   String    @db.VarChar(200) // PERSONAL_PHOTO, FAMILY_PHOTO, NID_FRONT, NID_BACK, PASSPORT, etc.
   fileName       String    @db.VarChar(255)
   mimeType       String    @db.VarChar(120)
   fileSizeBytes  Int
   storageKey     String    @db.VarChar(500)
-  version        Int       @default(1)
-  expiresAt      DateTime? @db.Date
-  isVerified     Boolean   @default(false)
+  version           Int       @default(1)
+  previousVersionId String?   @db.Uuid
+  changeReason      String?   @db.Text
+  reviewStatus      String    @default("UPLOADED") @db.VarChar(40) // MISSING, UPLOADED, UNDER_REVIEW, VERIFIED, REJECTED, EXPIRED, REUPLOAD_REQUIRED, NOT_APPLICABLE
+  applicantId       String?   @db.Uuid
+  isCurrentVersion  Boolean   @default(true)
+  expiresAt         DateTime? @db.Date
+  isVerified        Boolean   @default(false)
   isTrashed      Boolean   @default(false)
   trashedAt      DateTime? @db.Timestamptz()
   trashedById    String?   @db.Uuid
@@ -962,7 +967,8 @@ model BusinessCategory {
   tenantId    String   @db.Uuid
   code        String   @db.VarChar(60)
   name        String   @db.VarChar(120)
-  description String?  @db.Text
+  description                String?  @db.Text
+  subcategoriesJson          Json?    @db.JsonB
   sortOrder                  Int      @default(0)
   isEnabled                  Boolean  @default(true)
   allowCustomerPaymentUpload Boolean  @default(true)
@@ -987,6 +993,7 @@ model CustomFieldDefinition {
   isRequired      Boolean  @default(false)
   defaultValue    String?  @db.VarChar(255)
   optionsJson     Json?    @db.JsonB
+  conditionJson   Json?    @db.JsonB
   sortOrder       Int      @default(0)
   employeeVisible Boolean  @default(true)
   customerVisible Boolean  @default(false)
@@ -1246,4 +1253,87 @@ model AuditLog {
 
   @@index([tenantId, entityType, createdAt])
   @@index([actorId, createdAt])
+}
+
+// ============================================================
+// 9. ENTERPRISE COMPLETENESS MODELS (SETTINGS, PARTNERS, REFUNDS, COMMS, TASKS)
+// ============================================================
+
+model SystemSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  settingKey  String   @db.VarChar(80) // COUNTRIES, APPLICATION_STATUSES, PAYMENT_METHODS, CURRENCIES, INVOICE_TERMS, SIGNATURES, NOTIF_PROVIDERS
+  valueJson   Json     @db.JsonB
+  updatedById String?  @db.Uuid
+  updatedAt   DateTime @updatedAt @db.Timestamptz()
+  createdAt   DateTime @default(now()) @db.Timestamptz()
+
+  @@unique([tenantId, settingKey])
+  @@index([tenantId])
+}
+
+model Partner {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @db.Uuid
+  companyId           String   @db.Uuid
+  name                String   @db.VarChar(180)
+  companyName         String?  @db.VarChar(200)
+  contactPerson       String?  @db.VarChar(150)
+  country             String?  @db.VarChar(100)
+  phone               String?  @db.VarChar(40)
+  email               String?  @db.VarChar(200)
+  partnerCategory     String   @default("B2B_AGENCY") @db.VarChar(60)
+  commissionAgreement String?  @db.Text
+  serviceAgreement    String?  @db.Text
+  isActive            Boolean  @default(true)
+  notes               String?  @db.Text
+  createdAt           DateTime @default(now()) @db.Timestamptz()
+  updatedAt           DateTime @updatedAt @db.Timestamptz()
+
+  @@index([tenantId, companyId, isActive])
+}
+
+model CreditNote {
+  id               String   @id @default(uuid()) @db.Uuid
+  tenantId         String   @db.Uuid
+  companyId        String   @db.Uuid
+  branchId         String   @db.Uuid
+  creditNoteNumber String   @db.VarChar(60)
+  invoiceId        String   @db.Uuid
+  kind             String   @default("REFUND") @db.VarChar(30) // REFUND, CREDIT_NOTE, ADJUSTMENT
+  method           String   @default("CASH") @db.VarChar(40)
+  amount           Decimal  @db.Decimal(19, 4)
+  reason           String   @db.Text
+  createdById      String   @db.Uuid
+  createdAt        DateTime @default(now()) @db.Timestamptz()
+
+  @@unique([companyId, creditNoteNumber])
+  @@index([tenantId, invoiceId])
+}
+
+model CommunicationLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @db.Uuid
+  customerId String   @db.Uuid
+  channel    String   @default("NOTE") @db.VarChar(40) // CALL, WHATSAPP, EMAIL, OFFICE_VISIT, NOTE
+  summary    String   @db.Text
+  loggedById String   @db.Uuid
+  createdAt  DateTime @default(now()) @db.Timestamptz()
+
+  @@index([tenantId, customerId, createdAt])
+}
+
+model ApplicationTask {
+  id                 String    @id @default(uuid()) @db.Uuid
+  tenantId           String    @db.Uuid
+  serviceCaseId      String    @db.Uuid
+  title              String    @db.VarChar(220)
+  assignedEmployeeId String?   @db.Uuid
+  dueDate            DateTime? @db.Date
+  status             String    @default("PENDING") @db.VarChar(30) // PENDING, COMPLETED
+  createdById        String    @db.Uuid
+  createdAt          DateTime  @default(now()) @db.Timestamptz()
+  updatedAt          DateTime  @updatedAt @db.Timestamptz()
+
+  @@index([tenantId, serviceCaseId, status])
 }

@@ -1,0 +1,1784 @@
+'use client';
+
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { AnimatePresence, motion } from 'framer-motion';
+import { COUNTRIES, PermissionAction, findCountryByCode } from '@fly-foreign/shared';
+import { AppShell } from '@/components/AppShell';
+import { AddressPairFields } from '@/components/crm/AddressPairFields';
+import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
+import {
+  CORE_VISA_DOCS,
+  DocumentChecklistGrid,
+  type ChecklistDocDef,
+  type CustomDocItem,
+  type UploadedDocItem,
+} from '@/components/crm/DocumentChecklistGrid';
+import {
+  type CustomerSearchHit,
+  type RelationshipOptionItem,
+} from '@/components/crm/CustomerRegistrationModal';
+import {
+  PricingAndCommissionSection,
+  type EmployeeSelectOption,
+  type PricingCommissionValue,
+} from '@/components/crm/PricingAndCommissionSection';
+import { Button } from '@/components/ui/button';
+import {
+  CountryPhoneInput,
+  SearchableCountrySelect,
+  SearchableNationalitySelect,
+} from '@/components/ui/country-phone-input';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { PremiumDatePicker } from '@/components/ui/premium-date-picker';
+import {
+  Stepper,
+  StepperIndicator,
+  StepperItem,
+  StepperSeparator,
+  StepperTitle,
+  StepperTrigger,
+} from '@/components/ui/stepper';
+import { usePermissions } from '@/lib/permissions';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  FileUp,
+  Plus,
+  Search,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  Users,
+  X,
+} from 'lucide-react';
+
+const API_BASE =
+  process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+
+const APPLICATION_COUNTRIES = [
+  'UAE / Dubai',
+  'Malaysia',
+  'Schengen / UK',
+  'Saudi Arabia',
+  'Thailand',
+  'Singapore',
+  'USA / Canada',
+  'Australia',
+  'Turkey',
+  'India',
+];
+
+const inputCls =
+  'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus-visible:ring-[#E2136E]';
+const selectCls =
+  'h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-0 text-sm text-slate-900 focus:border-[#E2136E] focus:outline-none focus:ring-2 focus:ring-[#E2136E]/20';
+
+interface ConfigTemplate {
+  id: string;
+  name: string;
+  country?: string | null;
+  isRequired: boolean;
+  maxSizeMb: number;
+  isEnabled: boolean;
+}
+
+interface ConfigCategory {
+  id: string;
+  code: string;
+  name: string;
+  isEnabled: boolean;
+  documentTemplates: ConfigTemplate[];
+}
+
+interface DraftApplicant {
+  title: string;
+  firstName: string;
+  lastName: string;
+  relationship: string;
+  customRelationship: string;
+  gender: string;
+  passportNumber: string;
+  docs: Record<string, UploadedDocItem>;
+  customDocs: CustomDocItem[];
+}
+
+const emptyApplicant = (rel = 'Father'): DraftApplicant => ({
+  title: 'Mr.',
+  firstName: '',
+  lastName: '',
+  relationship: rel,
+  customRelationship: '',
+  gender: 'Male',
+  passportNumber: '',
+  docs: {},
+  customDocs: [],
+});
+
+function NewCustomerInner() {
+  const router = useRouter();
+  const searchParams = useSearchParams();
+  const initialMode =
+    searchParams?.get('mode') === 'EXISTING' ? 'EXISTING' : 'NEW';
+  const { ctx, can } = usePermissions();
+  const canCapturePhoto =
+    ctx?.category !== 'CUSTOMER' && can('crm', PermissionAction.EDIT);
+
+  const [entryMode, setEntryMode] = useState<'NEW' | 'EXISTING'>(initialMode);
+  const [step, setStep] = useState(1);
+
+  const wizardSteps = [
+    { title: 'Personal & Contact' },
+    { title: 'Sector & Country' },
+    { title: 'Applicants & Docs' },
+    { title: 'Review & Save' },
+  ];
+
+  const [categories, setCategories] = useState<ConfigCategory[]>([]);
+  const [relationships, setRelationships] = useState<RelationshipOptionItem[]>([]);
+
+  // Existing customer search state
+  const [existingQuery, setExistingQuery] = useState('');
+  const [existingResults, setExistingResults] = useState<CustomerSearchHit[]>([]);
+  const [searchingExisting, setSearchingExisting] = useState(false);
+  const [selectedExisting, setSelectedExisting] =
+    useState<CustomerSearchHit | null>(null);
+  const [existingAppMode, setExistingAppMode] = useState<'SINGLE' | 'MULTIPLE'>(
+    'SINGLE',
+  );
+  const [existingCategory, setExistingCategory] = useState('TOURIST_VISA');
+  const [existingDestination, setExistingDestination] = useState('United Arab Emirates');
+  const [existingSelectedIds, setExistingSelectedIds] = useState<string[]>([]);
+
+  // Step 1: Personal & Contact
+  const [customerType, setCustomerType] = useState<'NEW' | 'EXISTING'>('NEW');
+  const [title, setTitle] = useState<'Mr.' | 'Ms.' | 'Miss.'>('Mr.');
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [gender, setGender] = useState('Male');
+  const [dateOfBirth, setDateOfBirth] = useState('');
+  const [nationality, setNationality] = useState('Bangladeshi');
+  const [passportNumber, setPassportNumber] = useState('');
+  const [mobileCountryIso, setMobileCountryIso] = useState('BD');
+  const [phone, setPhone] = useState('');
+  const [whatsappSame, setWhatsappSame] = useState(true);
+  const [whatsappCountryIso, setWhatsappCountryIso] = useState('BD');
+  const [whatsappNumber, setWhatsappNumber] = useState('');
+  const [email, setEmail] = useState('');
+  const [country, setCountry] = useState('Bangladesh');
+  const [city, setCity] = useState('');
+  const [presentAddress, setPresentAddress] = useState('');
+  const [permanentSameAsPresent, setPermanentSameAsPresent] = useState(false);
+  const [permanentAddress, setPermanentAddress] = useState('');
+  const [emergencyName, setEmergencyName] = useState('');
+  const [emergencyPerson, setEmergencyPerson] = useState('');
+  const [emergencyCountryIso, setEmergencyCountryIso] = useState('BD');
+  const [emergencyPhone, setEmergencyPhone] = useState('');
+  const [emergencyRelation, setEmergencyRelation] = useState('Father');
+  const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
+
+  // Step 2: Sector, Country & Mode
+  const [applicationMode, setApplicationMode] = useState<'SINGLE' | 'MULTIPLE'>(
+    'SINGLE',
+  );
+  const [applicantCount, setApplicantCount] = useState(2);
+  const [orderCategory, setOrderCategory] = useState('TOURIST_VISA');
+  const [orderDestination, setOrderDestination] = useState('United Arab Emirates');
+  const [employees, setEmployees] = useState<EmployeeSelectOption[]>([]);
+  const [pricingCommission, setPricingCommission] = useState<PricingCommissionValue>({
+    regularPrice: '0',
+    discount: '0',
+    sellingPrice: '0',
+    advancePayment: '0',
+    supplierCost: '0',
+    assignedEmployeeId: '',
+    commissionType: 'NONE',
+    commissionValue: '',
+  });
+
+  // Step 3: Applicants & 2MB Docs
+  const [primaryRelationship, setPrimaryRelationship] = useState('Self');
+  const [primaryCustomRel, setPrimaryCustomRel] = useState('');
+  const [primaryDocs, setPrimaryDocs] = useState<Record<string, UploadedDocItem>>({});
+  const [primaryCustomDocs, setPrimaryCustomDocs] = useState<CustomDocItem[]>([]);
+  const [extraApplicants, setExtraApplicants] = useState<DraftApplicant[]>([]);
+  const [activeApplicantTab, setActiveApplicantTab] = useState(0);
+  const [customDocNameMap, setCustomDocNameMap] = useState<Record<string, string>>({});
+
+  const [submitting, setSubmitting] = useState(false);
+  const [authNeeded, setAuthNeeded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [duplicateMatches, setDuplicateMatches] = useState<CustomerSearchHit[]>(
+    [],
+  );
+  const alertRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollToAlert = () => {
+    setTimeout(() => {
+      alertRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  };
+
+  const formatApiError = (payload: any, fallback: string) => {
+    const raw = payload?.message;
+    if (Array.isArray(raw)) return raw.join(', ');
+    if (typeof raw === 'string' && raw.trim()) return raw;
+    return fallback;
+  };
+
+  const fullName = useMemo(
+    () => `${firstName.trim()} ${lastName.trim()}`.trim(),
+    [firstName, lastName],
+  );
+
+  const primaryDialCode = findCountryByCode(mobileCountryIso)?.dialCode ?? '+880';
+  const whatsappCountryCode = findCountryByCode(whatsappCountryIso)?.dialCode ?? '+880';
+  const emergencyCountryCode = findCountryByCode(emergencyCountryIso)?.dialCode ?? '+880';
+
+  useEffect(() => {
+    Promise.all([
+      fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' }),
+      fetch(`${API_BASE}/operations/relationships`, { credentials: 'include' }),
+      fetch(`${API_BASE}/employees`, { credentials: 'include' }),
+    ])
+      .then(async ([catR, relR, empR]) => {
+        if (catR.status === 401 || relR.status === 401 || empR.status === 401) {
+          setAuthNeeded(true);
+        } else {
+          setAuthNeeded(false);
+        }
+        if (catR.ok) {
+          const cats: ConfigCategory[] = await catR.json();
+          setCategories(cats.filter((c) => c.isEnabled));
+        }
+        if (relR.ok) {
+          setRelationships(await relR.json());
+        }
+        if (empR.ok) {
+          const empList: EmployeeSelectOption[] = await empR.json();
+          setEmployees(empList);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    const lName = searchParams?.get('leadName');
+    const lPhone = searchParams?.get('leadPhone');
+    const lEmail = searchParams?.get('leadEmail');
+    if (lName) {
+      const parts = lName.trim().split(/\s+/);
+      setFirstName(parts[0] ?? '');
+      setLastName(parts.slice(1).join(' '));
+    }
+    if (lPhone) {
+      setPhone(lPhone.replace(/^\+880/, '').trim());
+    }
+    if (lEmail) setEmail(lEmail);
+  }, [searchParams]);
+
+  useEffect(() => {
+    if (whatsappSame) {
+      setWhatsappCountryIso(mobileCountryIso);
+      setWhatsappNumber(phone);
+    }
+  }, [whatsappSame, mobileCountryIso, phone]);
+
+  useEffect(() => {
+    if (entryMode !== 'EXISTING') return;
+    const timer = setTimeout(async () => {
+      setSearchingExisting(true);
+      try {
+        const res = await fetch(
+          `${API_BASE}/operations/customers/dashboard?search=${encodeURIComponent(existingQuery)}&limit=8`,
+          { credentials: 'include' },
+        );
+        if (res.ok) {
+          const data = await res.json();
+          setExistingResults(data.items ?? []);
+        }
+      } finally {
+        setSearchingExisting(false);
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [entryMode, existingQuery]);
+
+  const handleApplicantCountChange = (count: number) => {
+    const safe = Math.min(20, Math.max(2, count));
+    setApplicantCount(safe);
+    const neededExtras = safe - 1;
+    setExtraApplicants((prev) => {
+      if (prev.length === neededExtras) return prev;
+      if (prev.length < neededExtras) {
+        const additions = Array.from(
+          { length: neededExtras - prev.length },
+          (_, i) => emptyApplicant(i === 0 && prev.length === 0 ? 'Wife' : 'Other'),
+        );
+        return [...prev, ...additions];
+      }
+      return prev.slice(0, neededExtras);
+    });
+    if (activeApplicantTab >= safe) setActiveApplicantTab(safe - 1);
+  };
+
+  const activeRelationships = useMemo(() => {
+    const active = relationships.filter((r) => r.isActive).map((r) => r.name);
+    return active.length > 0
+      ? active
+      : [
+          'Self',
+          'Father',
+          'Mother',
+          'Husband',
+          'Wife',
+          'Son',
+          'Daughter',
+          'Brother',
+          'Sister',
+          'Other',
+        ];
+  }, [relationships]);
+
+  const countryDocsList: ChecklistDocDef[] = useMemo(() => {
+    const useCoreSix = [
+      'TOURIST_VISA',
+      'FAMILY_VISA',
+      'TOUR_PACKAGE',
+      'HOTEL_RESERVATION',
+      'ATTRACTION_TOUR',
+      'PARTNERSHIP',
+    ].includes(orderCategory);
+    if (useCoreSix) {
+      return CORE_VISA_DOCS;
+    }
+    const cat = categories.find((c) => c.code === orderCategory);
+    const tpls = (cat?.documentTemplates ?? []).filter((t) => {
+      if (!t.isEnabled) return false;
+      if (!t.country) return true;
+      return orderDestination
+        .toLowerCase()
+        .includes(t.country.split('/')[0].trim().toLowerCase());
+    });
+    if (tpls.length > 0) return tpls;
+    return CORE_VISA_DOCS;
+  }, [categories, orderCategory, orderDestination]);
+
+  const totalUploadedDocsCount = useMemo(() => {
+    const pCount = Object.keys(primaryDocs).length + primaryCustomDocs.length;
+    const eCount =
+      applicationMode === 'MULTIPLE'
+        ? extraApplicants.reduce(
+            (sum, a) => sum + Object.keys(a.docs).length + a.customDocs.length,
+            0,
+          )
+        : 0;
+    return pCount + eCount;
+  }, [primaryDocs, primaryCustomDocs, applicationMode, extraApplicants]);
+
+  const readFileUnder2Mb = (
+    file: File | undefined,
+    onRead: (dataUrl: string, fileName: string) => void,
+  ) => {
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      setError(`"${file.name}" exceeds the 2 MB maximum file size limit.`);
+      return;
+    }
+    setError(null);
+    const reader = new FileReader();
+    reader.onload = () => onRead(String(reader.result), file.name);
+    reader.readAsDataURL(file);
+  };
+
+  const selectExistingCustomer = async (hit: CustomerSearchHit) => {
+    const res = await fetch(`${API_BASE}/operations/customers/${hit.id}`, {
+      credentials: 'include',
+    });
+    if (res.ok) {
+      const ws = await res.json();
+      setSelectedExisting(ws);
+      setExistingSelectedIds(
+        ws.applicants?.length ? [ws.applicants[0].id] : [],
+      );
+    }
+  };
+
+  const uploadDocsForApplicant = async (
+    orderId: string,
+    applicantLabel: string,
+    docsMap: Record<string, UploadedDocItem>,
+    customList: CustomDocItem[],
+    applicantId?: string,
+  ): Promise<string[]> => {
+    const failures: string[] = [];
+    const allDocs = [
+      ...Object.values(docsMap),
+      ...customList.map((c) => ({
+        docName: c.docName,
+        fileName: c.fileName,
+        dataUrl: c.dataUrl,
+      })),
+    ];
+    for (const d of allDocs) {
+      try {
+        const res = await fetch(`${API_BASE}/operations/cases/${orderId}/documents`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            documentType: `${applicantLabel} — ${d.docName}`.slice(0, 200),
+            fileName: d.fileName,
+            dataUrl: d.dataUrl,
+            ...(applicantId ? { applicantId } : {}),
+          }),
+        });
+        if (!res.ok) {
+          const errPayload = await res.json().catch(() => ({}));
+          failures.push(`${d.docName}: ${formatApiError(errPayload, `HTTP ${res.status}`)}`);
+        }
+      } catch (err) {
+        failures.push(
+          `${d.docName}: ${err instanceof Error ? err.message : 'Network upload error'}`,
+        );
+      }
+    }
+    return failures;
+  };
+
+  const handleNext = () => {
+    setError(null);
+    if (step === 1) {
+      if (!firstName.trim() || !lastName.trim()) {
+        setError('First Name and Last Name are required.');
+        return;
+      }
+      if (!/^[0-9+\-\s]{6,20}$/.test(phone.trim())) {
+        setError('Please enter a valid primary phone number.');
+        return;
+      }
+      if (!whatsappSame && !/^[0-9+\-\s]{6,20}$/.test(whatsappNumber.trim())) {
+        setError('Please enter a valid WhatsApp number.');
+        return;
+      }
+    }
+    if (step === 3 && applicationMode === 'MULTIPLE') {
+      for (let i = 0; i < extraApplicants.length; i++) {
+        if (!extraApplicants[i].firstName.trim() || !extraApplicants[i].lastName.trim()) {
+          setActiveApplicantTab(i + 1);
+          setError(`Applicant ${String(i + 2).padStart(2, '0')} requires First Name and Last Name.`);
+          return;
+        }
+      }
+    }
+    setStep((s) => Math.min(4, s + 1));
+  };
+
+  const handleFinalSubmit = async (forceCreate = false) => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      const resolvedPrimaryRel =
+        primaryRelationship === 'Other' && primaryCustomRel.trim()
+          ? primaryCustomRel.trim()
+          : primaryRelationship || 'Self';
+
+      const applicantsPayload = [
+        {
+          title,
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          fullName,
+          relationship: resolvedPrimaryRel,
+          dateOfBirth: dateOfBirth || undefined,
+          gender,
+          nationality,
+          passportNumber: passportNumber.trim() || undefined,
+          countryCode: primaryDialCode,
+          phone: phone.trim(),
+          email: email.trim() || undefined,
+        },
+        ...(applicationMode === 'MULTIPLE'
+          ? extraApplicants.map((a) => ({
+              title: a.title,
+              firstName: a.firstName.trim(),
+              lastName: a.lastName.trim(),
+              fullName: `${a.firstName.trim()} ${a.lastName.trim()}`.trim(),
+              relationship:
+                a.relationship === 'Other' && a.customRelationship.trim()
+                  ? a.customRelationship.trim()
+                  : a.relationship,
+              gender: a.gender,
+              nationality,
+              passportNumber: a.passportNumber.trim() || undefined,
+            }))
+          : []),
+      ];
+
+      const res = await fetch(`${API_BASE}/operations/customers`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          customerType,
+          title,
+          firstName: firstName.trim(),
+          lastName: lastName.trim(),
+          fullName,
+          gender,
+          dateOfBirth: dateOfBirth || undefined,
+          nationality,
+          country: country.trim() || undefined,
+          city: city.trim() || undefined,
+          countryCode: primaryDialCode,
+          phone: phone.trim(),
+          whatsappSameAsMobile: whatsappSame,
+          whatsappCountryCode,
+          whatsappNumber: whatsappSame ? phone.trim() : whatsappNumber.trim(),
+          email: email.trim() || undefined,
+          passportNumber: passportNumber.trim() || undefined,
+          emergencyContactName: emergencyName.trim() || undefined,
+          emergencyContactPerson: emergencyPerson.trim() || undefined,
+          emergencyCountryCode,
+          emergencyContactPhone: emergencyPhone.trim() || undefined,
+          emergencyContactRelation: emergencyRelation,
+          presentAddress: presentAddress.trim() || undefined,
+          permanentAddress: (
+            permanentSameAsPresent ? presentAddress : permanentAddress
+          ).trim() || undefined,
+          forceCreate,
+          applicationMode,
+          createOrder: true,
+          orderCategory,
+          orderDestination: orderDestination.trim() || undefined,
+          regularPrice: pricingCommission.regularPrice || '0',
+          discount: pricingCommission.discount || '0',
+          sellingPrice: pricingCommission.sellingPrice || '0',
+          advancePayment: pricingCommission.advancePayment || '0',
+          supplierCost: pricingCommission.supplierCost || '0',
+          assignedEmployeeId: pricingCommission.assignedEmployeeId || undefined,
+          commissionType: pricingCommission.commissionType,
+          commissionValue: pricingCommission.commissionValue || undefined,
+          applicants: applicantsPayload,
+        }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        if (res.status === 401) setAuthNeeded(true);
+        setError(formatApiError(data, `Failed to register customer (HTTP ${res.status}).`));
+        scrollToAlert();
+        return;
+      }
+
+      if ((data.requiresReview || data.deduplicated) && data.duplicates?.length > 0) {
+        setDuplicateMatches(data.duplicates);
+        scrollToAlert();
+        return;
+      }
+
+      const createdId = data.customer?.id;
+      const orderId = data.order?.id;
+      const createdApplicants: Array<{ id: string }> = data.applicants ?? [];
+      const uploadErrors: string[] = [];
+
+      if (createdId && photoDataUrl && canCapturePhoto) {
+        const photoRes = await fetch(`${API_BASE}/operations/customers/${createdId}/photo`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ dataUrl: photoDataUrl }),
+        });
+        if (!photoRes.ok) {
+          const pErr = await photoRes.json().catch(() => ({}));
+          uploadErrors.push(`Photo: ${formatApiError(pErr, `HTTP ${photoRes.status}`)}`);
+        }
+      }
+
+      if (orderId) {
+        const primaryFailures = await uploadDocsForApplicant(
+          orderId,
+          `Applicant 01 (${fullName})`,
+          primaryDocs,
+          primaryCustomDocs,
+          createdApplicants[0]?.id,
+        );
+        uploadErrors.push(...primaryFailures);
+        if (applicationMode === 'MULTIPLE') {
+          for (let i = 0; i < extraApplicants.length; i++) {
+            const ap = extraApplicants[i];
+            const apName = `${ap.firstName.trim()} ${ap.lastName.trim()}`.trim();
+            const apFailures = await uploadDocsForApplicant(
+              orderId,
+              `Applicant ${String(i + 2).padStart(2, '0')} (${apName} - ${ap.relationship})`,
+              ap.docs,
+              ap.customDocs,
+              createdApplicants[i + 1]?.id,
+            );
+            uploadErrors.push(...apFailures);
+          }
+        }
+      }
+
+      if (uploadErrors.length > 0) {
+        setError(
+          `Customer ${data.customer?.customerCode ?? ''} was created, but some attachments failed: ${uploadErrors.join(' • ')}`,
+        );
+        scrollToAlert();
+        return;
+      }
+
+      router.push(createdId ? `/crm/${createdId}` : '/crm');
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `Submission failed: ${err.message}`
+          : 'Network error while saving customer registration.',
+      );
+      scrollToAlert();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSubmitExistingOrder = async () => {
+    if (!selectedExisting) return;
+    setError(null);
+    setSubmitting(true);
+    try {
+      const caseRes = await fetch(`${API_BASE}/operations/cases`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          customerId: selectedExisting.id,
+          category: existingCategory,
+          applicationType:
+            existingAppMode === 'MULTIPLE' || existingSelectedIds.length > 1
+              ? 'MULTIPLE'
+              : 'SINGLE',
+          destination: existingDestination.trim() || undefined,
+          regularPrice: pricingCommission.regularPrice || '0',
+          discount: pricingCommission.discount || '0',
+          sellingPrice: pricingCommission.sellingPrice || '0',
+          advancePayment: pricingCommission.advancePayment || '0',
+          supplierCost: pricingCommission.supplierCost || '0',
+          assignedEmployeeId: pricingCommission.assignedEmployeeId || undefined,
+          commissionType: pricingCommission.commissionType,
+          commissionValue: pricingCommission.commissionValue || undefined,
+          applicantIds: existingSelectedIds,
+        }),
+      });
+      if (!caseRes.ok) {
+        const err = await caseRes.json().catch(() => ({}));
+        if (caseRes.status === 401) setAuthNeeded(true);
+        setError(formatApiError(err, 'Failed to create application.'));
+        scrollToAlert();
+        return;
+      }
+      router.push(`/crm/${selectedExisting.id}`);
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? `Submission failed: ${err.message}`
+          : 'Network error while creating application.',
+      );
+      scrollToAlert();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <AppShell title="Customer & Applicant Registration">
+      <div className="mx-auto max-w-5xl rounded-2xl border border-slate-200 bg-white shadow-sm">
+        {/* Top Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 px-6 py-5 sm:px-10">
+          <div>
+            <Link
+              href="/crm"
+              className="mb-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-[#E2136E]"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to Customer CRM
+            </Link>
+            <h1 className="text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">
+              Customer &amp; Applicant Registration
+            </h1>
+          </div>
+
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setEntryMode('NEW')}
+              className={`inline-flex h-10 items-center gap-2 rounded-xl border px-4 text-xs font-semibold transition ${
+                entryMode === 'NEW'
+                  ? 'border-[#E2136E] bg-[#E2136E] text-white shadow-xs'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <UserPlus className="h-4 w-4" /> New Customer
+            </button>
+            <button
+              type="button"
+              onClick={() => setEntryMode('EXISTING')}
+              className={`inline-flex h-10 items-center gap-2 rounded-xl border px-4 text-xs font-semibold transition ${
+                entryMode === 'EXISTING'
+                  ? 'border-[#E2136E] bg-[#E2136E] text-white shadow-xs'
+                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <UserCheck className="h-4 w-4" /> Existing Customer
+            </button>
+          </div>
+        </div>
+
+        {/* Stepper (Exact Onboarding Design + Mobile Step Pill) */}
+        {entryMode === 'NEW' && (
+          <div className="border-b border-slate-100 bg-slate-50/40 px-6 py-5 sm:px-10 sm:py-6">
+            <Stepper value={step} onValueChange={setStep}>
+              {wizardSteps.map((s, idx) => (
+                <StepperItem key={s.title} step={idx + 1}>
+                  <StepperTrigger
+                    disabled={idx + 1 > step}
+                    onClick={() => {
+                      if (idx + 1 <= step) setStep(idx + 1);
+                    }}
+                  >
+                    <StepperIndicator />
+                    <div>
+                      <StepperTitle>{s.title}</StepperTitle>
+                    </div>
+                  </StepperTrigger>
+                  <StepperSeparator />
+                </StepperItem>
+              ))}
+            </Stepper>
+            <div className="mt-3 flex items-center justify-center sm:hidden">
+              <span className="rounded-full bg-pink-50 px-3 py-1 text-xs font-bold text-[#E2136E] ring-1 ring-[#E2136E]/15">
+                Step {step} of 4 — {wizardSteps[step - 1]?.title}
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div ref={alertRef} className="px-6 py-8 sm:px-10">
+          {authNeeded && (
+            <div className="mb-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+              <span className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                Please sign in first (same localhost:3005 browser) so your registration can be saved.
+              </span>
+              <Link
+                href="/login"
+                target="_blank"
+                className="rounded-lg bg-[#E2136E] px-3 py-1.5 text-white hover:bg-[#c8105f]"
+              >
+                Sign In Now
+              </Link>
+            </div>
+          )}
+          {error && (
+            <div className="mb-6 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+              <AlertTriangle className="h-4 w-4 shrink-0" />
+              {error}
+            </div>
+          )}
+
+          {entryMode === 'EXISTING' ? (
+            <div className="space-y-6">
+              <div className="space-y-1.5">
+                <Label className="text-slate-700">
+                  Search Existing Customer (Name, Phone, Customer ID, or Order ID)
+                </Label>
+                <div className="relative">
+                  <Search className="absolute left-3 top-3 h-4 w-4 text-slate-400" />
+                  <Input
+                    value={existingQuery}
+                    onChange={(e) => setExistingQuery(e.target.value)}
+                    placeholder="e.g. FF-CUS-..., FF-ORD-..., 017..., or Name"
+                    className={`${inputCls} pl-9`}
+                  />
+                </div>
+              </div>
+
+              {searchingExisting && (
+                <p className="text-xs text-slate-500">Searching database...</p>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                {existingResults.map((hit) => (
+                  <button
+                    key={hit.id}
+                    type="button"
+                    onClick={() => selectExistingCustomer(hit)}
+                    className={`rounded-xl border p-4 text-left transition ${
+                      selectedExisting?.id === hit.id
+                        ? 'border-[#E2136E] bg-pink-50/40 ring-2 ring-[#E2136E]/15'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-xs font-bold text-[#E2136E]">
+                        {hit.customerCode}
+                      </span>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+                        {hit.applicants?.length ?? 0} Applicants
+                      </span>
+                    </div>
+                    <div className="mt-1 text-sm font-bold text-slate-900">
+                      {hit.fullName}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {hit.countryCode} {hit.phone}
+                    </div>
+                  </button>
+                ))}
+              </div>
+
+              {selectedExisting && (
+                <div className="space-y-4 rounded-2xl border border-emerald-200/80 bg-emerald-50/30 p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-slate-900">
+                        {selectedExisting.fullName} ({selectedExisting.customerCode})
+                      </h3>
+                      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600">
+                        <span>Phone: <strong>{selectedExisting.phone}</strong></span>
+                        {selectedExisting.nationality && (
+                          <span>Nationality: <strong>{selectedExisting.nationality}</strong></span>
+                        )}
+                        {selectedExisting.passportNumber && (
+                          <span>Passport: <strong className="font-mono">{selectedExisting.passportNumber}</strong></span>
+                        )}
+                      </div>
+                    </div>
+                    <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
+                      Auto-Filled • No Duplicate
+                    </span>
+                  </div>
+
+                  {selectedExisting.applicants && selectedExisting.applicants.length > 0 && (
+                    <div className="space-y-2 rounded-xl border border-slate-200 bg-white p-3.5">
+                      <div className="text-xs font-bold text-slate-700">
+                        Saved Applicants (Auto-Loaded — select who is applying):
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {selectedExisting.applicants.map((ap) => {
+                          const checked = existingSelectedIds.includes(ap.id);
+                          return (
+                            <label
+                              key={ap.id}
+                              className={`inline-flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                                checked
+                                  ? 'border-[#E2136E] bg-pink-50/70 text-[#E2136E]'
+                                  : 'border-slate-200 bg-slate-50 text-slate-700'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setExistingSelectedIds((prev) =>
+                                    e.target.checked
+                                      ? [...prev, ap.id]
+                                      : prev.filter((x) => x !== ap.id),
+                                  );
+                                }}
+                                className="accent-[#E2136E]"
+                              />
+                              <span>{ap.fullName}</span>
+                              <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-500">
+                                {ap.relationship}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid gap-3 sm:grid-cols-3">
+                    <select
+                      value={existingAppMode}
+                      onChange={(e) =>
+                        setExistingAppMode(e.target.value as 'SINGLE' | 'MULTIPLE')
+                      }
+                      className={selectCls}
+                    >
+                      <option value="SINGLE">Single-Person</option>
+                      <option value="MULTIPLE">Multiple-Person</option>
+                    </select>
+                    <select
+                      value={existingCategory}
+                      onChange={(e) => setExistingCategory(e.target.value)}
+                      className={selectCls}
+                    >
+                      <option value="TOURIST_VISA">Tourist Visa</option>
+                      <option value="FAMILY_VISA">Family Visa</option>
+                      <option value="INTERNATIONAL_STUDY">International Study</option>
+                      <option value="AIR_TICKET">Air Ticket</option>
+                      <option value="FOREIGN_MEDICAL">Foreign Medical</option>
+                    </select>
+                    <SearchableCountrySelect
+                      value={existingDestination}
+                      onChange={(name) => setExistingDestination(name)}
+                      placeholder="Application Country"
+                    />
+                  </div>
+                  <PricingAndCommissionSection
+                    value={pricingCommission}
+                    onChange={setPricingCommission}
+                    employees={employees}
+                  />
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      disabled={submitting}
+                      onClick={handleSubmitExistingOrder}
+                      className="bg-[#E2136E] text-white hover:bg-[#c8105f]"
+                    >
+                      {submitting ? 'Creating...' : 'Create Application for Existing Customer'}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <AnimatePresence mode="wait">
+              {step === 1 && (
+                <motion.div
+                  key="step1"
+                  initial={{ opacity: 0, x: 16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -16 }}
+                  transition={{ duration: 0.2 }}
+                  className="space-y-6"
+                >
+                  <div>
+                    <h2 className="text-xl font-bold tracking-tight text-slate-900">
+                      Personal &amp; Contact Information
+                    </h2>
+                  </div>
+
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Title *</Label>
+                      <select
+                        value={title}
+                        onChange={(e) => {
+                          const v = e.target.value as 'Mr.' | 'Ms.' | 'Miss.';
+                          setTitle(v);
+                          setGender(v === 'Mr.' ? 'Male' : 'Female');
+                        }}
+                        className={selectCls}
+                      >
+                        <option value="Mr.">Mr.</option>
+                        <option value="Ms.">Ms.</option>
+                        <option value="Miss.">Miss.</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">First Name *</Label>
+                      <Input
+                        value={firstName}
+                        onChange={(e) => setFirstName(e.target.value)}
+                        placeholder="First Name"
+                        className={inputCls}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Last Name *</Label>
+                      <Input
+                        value={lastName}
+                        onChange={(e) => setLastName(e.target.value)}
+                        placeholder="Last Name"
+                        className={inputCls}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Full Name (Auto)</Label>
+                      <Input
+                        readOnly
+                        value={fullName || 'Auto-generated'}
+                        className="border-slate-200 bg-slate-50 font-semibold text-slate-700"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Gender</Label>
+                      <select
+                        value={gender}
+                        onChange={(e) => setGender(e.target.value)}
+                        className={selectCls}
+                      >
+                        <option value="Male">Male</option>
+                        <option value="Female">Female</option>
+                        <option value="Other">Other</option>
+                      </select>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Date of Birth</Label>
+                      <PremiumDatePicker
+                        value={dateOfBirth}
+                        onChange={setDateOfBirth}
+                        placeholder="Select Date of Birth"
+                        maxYear={new Date().getFullYear()}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Nationality</Label>
+                      <SearchableNationalitySelect
+                        value={nationality}
+                        onChange={setNationality}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Passport Number</Label>
+                      <Input
+                        value={passportNumber}
+                        onChange={(e) => setPassportNumber(e.target.value)}
+                        placeholder="Optional"
+                        className={inputCls}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid gap-4 sm:grid-cols-3">
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Primary Phone Number *</Label>
+                      <CountryPhoneInput
+                        countryCode={mobileCountryIso}
+                        onCountryChange={(c) => setMobileCountryIso(c.code)}
+                        value={phone}
+                        onChange={setPhone}
+                        required
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Same WhatsApp Number?</Label>
+                      <div className="flex h-10 items-center gap-4 rounded-md border border-slate-300 px-3">
+                        <label className="flex cursor-pointer items-center gap-1.5 text-sm font-medium">
+                          <input
+                            type="radio"
+                            checked={whatsappSame}
+                            onChange={() => setWhatsappSame(true)}
+                          />
+                          Yes
+                        </label>
+                        <label className="flex cursor-pointer items-center gap-1.5 text-sm font-medium">
+                          <input
+                            type="radio"
+                            checked={!whatsappSame}
+                            onChange={() => setWhatsappSame(false)}
+                          />
+                          No
+                        </label>
+                      </div>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">WhatsApp Number</Label>
+                      <CountryPhoneInput
+                        countryCode={whatsappCountryIso}
+                        onCountryChange={(c) => setWhatsappCountryIso(c.code)}
+                        value={whatsappNumber}
+                        onChange={setWhatsappNumber}
+                        disabled={whatsappSame}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Email Address</Label>
+                      <Input
+                        type="email"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        placeholder="customer@email.com"
+                        className={inputCls}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Country</Label>
+                      <SearchableCountrySelect
+                        value={country}
+                        onChange={(name) => setCountry(name)}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">City / District</Label>
+                      <Input
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        placeholder="e.g. Dhaka"
+                        className={inputCls}
+                      />
+                    </div>
+                    <AddressPairFields
+                      presentAddress={presentAddress}
+                      onPresentAddressChange={setPresentAddress}
+                      permanentAddress={permanentAddress}
+                      onPermanentAddressChange={setPermanentAddress}
+                      sameAsPresent={permanentSameAsPresent}
+                      onSameAsPresentChange={setPermanentSameAsPresent}
+                      inputClassName={inputCls}
+                    />
+                  </div>
+
+                  <div className="grid gap-6 lg:grid-cols-2">
+                    <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                        Emergency Contact
+                      </h3>
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <Input
+                          value={emergencyName}
+                          onChange={(e) => setEmergencyName(e.target.value)}
+                          placeholder="Emergency Contact Name"
+                          className={inputCls}
+                        />
+                        <Input
+                          value={emergencyPerson}
+                          onChange={(e) => setEmergencyPerson(e.target.value)}
+                          placeholder="Contact Person"
+                          className={inputCls}
+                        />
+                        <div className="sm:col-span-2">
+                          <CountryPhoneInput
+                            countryCode={emergencyCountryIso}
+                            onCountryChange={(c) => setEmergencyCountryIso(c.code)}
+                            value={emergencyPhone}
+                            onChange={setEmergencyPhone}
+                          />
+                        </div>
+                        <select
+                          value={emergencyRelation}
+                          onChange={(e) => setEmergencyRelation(e.target.value)}
+                          className={selectCls}
+                        >
+                          {activeRelationships.map((r) => (
+                            <option key={r} value={r}>
+                              {r}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {canCapturePhoto && (
+                      <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+                        <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                          Customer Photo (Round • Staff Only)
+                        </h3>
+                        <CustomerPhotoCapture
+                          currentPhotoUrl={photoDataUrl}
+                          onPhotoChange={setPhotoDataUrl}
+                          canEdit={true}
+                        />
+                      </div>
+                    )}
+                  </div>
+                </motion.div>
+              )}
+
+              {step === 2 && (
+                <motion.div
+                  key="step2"
+                  initial={{ opacity: 0, x: 16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -16 }}
+                  transition={{ duration: 0.2 }}
+                  className="space-y-6"
+                >
+                  <div>
+                    <h2 className="text-xl font-bold tracking-tight text-slate-900">
+                      Service Sector, Country &amp; Application Mode
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Choose Single or Multiple Apply and select the destination country to load required documents.
+                    </p>
+                  </div>
+
+                  <div className="grid gap-6 sm:grid-cols-2">
+                    <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/50 p-5">
+                      <Label className="text-slate-700">Application Mode</Label>
+                      <div className="grid grid-cols-2 gap-3">
+                        <button
+                          type="button"
+                          onClick={() => setApplicationMode('SINGLE')}
+                          className={`h-11 rounded-xl border text-xs font-bold transition ${
+                            applicationMode === 'SINGLE'
+                              ? 'border-[#E2136E] bg-[#E2136E] text-white'
+                              : 'border-slate-300 bg-white text-slate-700'
+                          }`}
+                        >
+                          Single Apply (1)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setApplicationMode('MULTIPLE');
+                            handleApplicantCountChange(
+                              applicantCount < 2 ? 2 : applicantCount,
+                            );
+                          }}
+                          className={`h-11 rounded-xl border text-xs font-bold transition ${
+                            applicationMode === 'MULTIPLE'
+                              ? 'border-[#E2136E] bg-[#E2136E] text-white'
+                              : 'border-slate-300 bg-white text-slate-700'
+                          }`}
+                        >
+                          Multiple Apply (2+)
+                        </button>
+                      </div>
+
+                      {applicationMode === 'MULTIPLE' && (
+                        <div className="space-y-2 pt-2">
+                          <Label className="text-[#E2136E]">
+                            How Many Applicants? (Opens separate boxes)
+                          </Label>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {[2, 3, 4, 5, 6].map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() => handleApplicantCountChange(n)}
+                                className={`h-10 w-11 rounded-xl border text-xs font-bold ${
+                                  applicantCount === n
+                                    ? 'border-[#E2136E] bg-pink-50 text-[#E2136E]'
+                                    : 'border-slate-300 bg-white text-slate-700'
+                                }`}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                            <Input
+                              type="number"
+                              min={2}
+                              max={20}
+                              value={applicantCount}
+                              onChange={(e) =>
+                                handleApplicantCountChange(Number(e.target.value) || 2)
+                              }
+                              className="w-20 text-center font-bold"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50/50 p-5">
+                      <div className="space-y-1.5">
+                        <Label className="text-slate-700">Service Sector *</Label>
+                        <select
+                          value={orderCategory}
+                          onChange={(e) => setOrderCategory(e.target.value)}
+                          className={selectCls}
+                        >
+                          {(categories.length > 0
+                            ? categories
+                            : [
+                                { code: 'TOURIST_VISA', name: 'Tourist Visa' },
+                                { code: 'FAMILY_VISA', name: 'Family Visa' },
+                                { code: 'INTERNATIONAL_STUDY', name: 'International Study' },
+                                { code: 'AIR_TICKET', name: 'Air Ticket' },
+                                { code: 'FOREIGN_MEDICAL', name: 'Foreign Medical' },
+                              ]
+                          ).map((cat) => (
+                            <option key={cat.code} value={cat.code}>
+                              {cat.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-slate-700">
+                          Application Country
+                        </Label>
+                        <SearchableCountrySelect
+                          value={orderDestination}
+                          onChange={(name) => setOrderDestination(name)}
+                          placeholder="Select Application Country"
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <PricingAndCommissionSection
+                    value={pricingCommission}
+                    onChange={setPricingCommission}
+                    employees={employees}
+                  />
+                </motion.div>
+              )}
+
+              {step === 3 && (
+                <motion.div
+                  key="step3"
+                  initial={{ opacity: 0, x: 16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -16 }}
+                  transition={{ duration: 0.2 }}
+                  className="space-y-5"
+                >
+                  <div>
+                    <h2 className="text-xl font-bold tracking-tight text-slate-900">
+                      Applicants, Relationships &amp; 2 MB Country Documents
+                    </h2>
+                    <p className="text-xs text-slate-500">
+                      Upload country-based and custom documents individually for each applicant.
+                    </p>
+                  </div>
+
+                  {applicationMode === 'MULTIPLE' && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                      <button
+                        type="button"
+                        onClick={() => setActiveApplicantTab(0)}
+                        className={`rounded-lg px-3.5 py-2 text-xs font-bold transition ${
+                          activeApplicantTab === 0
+                            ? 'bg-[#E2136E] text-white'
+                            : 'bg-white text-slate-700 border border-slate-200'
+                        }`}
+                      >
+                        Applicant 01 ({fullName || 'Primary'})
+                      </button>
+                      {extraApplicants.map((ap, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setActiveApplicantTab(idx + 1)}
+                          className={`rounded-lg px-3.5 py-2 text-xs font-bold transition ${
+                            activeApplicantTab === idx + 1
+                              ? 'bg-[#E2136E] text-white'
+                              : 'bg-white text-slate-700 border border-slate-200'
+                          }`}
+                        >
+                          Applicant {String(idx + 2).padStart(2, '0')} (
+                          {ap.firstName.trim() || ap.relationship})
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {activeApplicantTab === 0 || applicationMode === 'SINGLE' ? (
+                    <div className="rounded-xl border border-slate-200 bg-white p-5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
+                          <Users className="h-4 w-4 text-[#E2136E]" />
+                          Applicant 01: {fullName || 'Primary Customer'}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-semibold text-slate-500">
+                            Relationship:
+                          </span>
+                          <select
+                            value={primaryRelationship}
+                            onChange={(e) => setPrimaryRelationship(e.target.value)}
+                            className="h-9 rounded-md border border-slate-300 bg-white px-3 text-xs font-semibold"
+                          >
+                            {activeRelationships.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                          {primaryRelationship === 'Other' && (
+                            <Input
+                              value={primaryCustomRel}
+                              onChange={(e) => setPrimaryCustomRel(e.target.value)}
+                              placeholder="Type custom relationship..."
+                              className="h-9 w-48 text-xs"
+                            />
+                          )}
+                        </div>
+                      </div>
+                      <DocumentChecklistGrid
+                        countryLabel={orderDestination}
+                        docsList={countryDocsList}
+                        uploadedMap={primaryDocs}
+                        onUploadDoc={(docName, item) =>
+                          setPrimaryDocs((prev) => ({ ...prev, [docName]: item }))
+                        }
+                        onRemoveDoc={(docName) =>
+                          setPrimaryDocs((prev) => {
+                            const copy = { ...prev };
+                            delete copy[docName];
+                            return copy;
+                          })
+                        }
+                        customDocs={primaryCustomDocs}
+                        onAddCustomDoc={(item) =>
+                          setPrimaryCustomDocs((prev) => [...prev, item])
+                        }
+                        onRemoveCustomDoc={(id) =>
+                          setPrimaryCustomDocs((prev) =>
+                            prev.filter((item) => item.id !== id),
+                          )
+                        }
+                        onError={(msg) => setError(msg || null)}
+                      />
+                    </div>
+                  ) : (
+                    (() => {
+                      const idx = activeApplicantTab - 1;
+                      const ap = extraApplicants[idx];
+                      if (!ap) return null;
+                      return (
+                        <div className="rounded-xl border border-slate-200 bg-white p-5">
+                          <div className="mb-4 flex items-center justify-between">
+                            <span className="text-sm font-bold text-[#E2136E]">
+                              Applicant {String(idx + 2).padStart(2, '0')}
+                            </span>
+                            {extraApplicants.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setExtraApplicants((prev) =>
+                                    prev.filter((_, i) => i !== idx),
+                                  );
+                                  setApplicantCount((c) => Math.max(2, c - 1));
+                                  setActiveApplicantTab(Math.max(0, activeApplicantTab - 1));
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Remove
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid gap-3 sm:grid-cols-5">
+                            <select
+                              value={ap.title}
+                              onChange={(e) => {
+                                const copy = [...extraApplicants];
+                                copy[idx].title = e.target.value;
+                                setExtraApplicants(copy);
+                              }}
+                              className={selectCls}
+                            >
+                              <option value="Mr.">Mr.</option>
+                              <option value="Ms.">Ms.</option>
+                              <option value="Miss.">Miss.</option>
+                            </select>
+                            <Input
+                              value={ap.firstName}
+                              onChange={(e) => {
+                                const copy = [...extraApplicants];
+                                copy[idx].firstName = e.target.value;
+                                setExtraApplicants(copy);
+                              }}
+                              placeholder="First Name *"
+                              className={inputCls}
+                            />
+                            <Input
+                              value={ap.lastName}
+                              onChange={(e) => {
+                                const copy = [...extraApplicants];
+                                copy[idx].lastName = e.target.value;
+                                setExtraApplicants(copy);
+                              }}
+                              placeholder="Last Name *"
+                              className={inputCls}
+                            />
+                            <select
+                              value={ap.relationship}
+                              onChange={(e) => {
+                                const copy = [...extraApplicants];
+                                copy[idx].relationship = e.target.value;
+                                setExtraApplicants(copy);
+                              }}
+                              className={selectCls}
+                            >
+                              {activeRelationships.map((r) => (
+                                <option key={r} value={r}>
+                                  Rel: {r}
+                                </option>
+                              ))}
+                            </select>
+                            <Input
+                              value={ap.passportNumber}
+                              onChange={(e) => {
+                                const copy = [...extraApplicants];
+                                copy[idx].passportNumber = e.target.value;
+                                setExtraApplicants(copy);
+                              }}
+                              placeholder="Passport No."
+                              className={inputCls}
+                            />
+                          </div>
+                          {ap.relationship === 'Other' && (
+                            <div className="mt-3">
+                              <Input
+                                value={ap.customRelationship}
+                                onChange={(e) => {
+                                  const copy = [...extraApplicants];
+                                  copy[idx].customRelationship = e.target.value;
+                                  setExtraApplicants(copy);
+                                }}
+                                placeholder="Type custom relationship (e.g. Uncle, Friend, Business Partner)..."
+                                className={inputCls}
+                              />
+                            </div>
+                          )}
+                          <DocumentChecklistGrid
+                            countryLabel={orderDestination}
+                            docsList={countryDocsList}
+                            uploadedMap={ap.docs}
+                            onUploadDoc={(docName, item) =>
+                              setExtraApplicants((prev) =>
+                                prev.map((entry, i) =>
+                                  i === idx
+                                    ? { ...entry, docs: { ...entry.docs, [docName]: item } }
+                                    : entry,
+                                ),
+                              )
+                            }
+                            onRemoveDoc={(docName) =>
+                              setExtraApplicants((prev) =>
+                                prev.map((entry, i) => {
+                                  if (i !== idx) return entry;
+                                  const next = { ...entry.docs };
+                                  delete next[docName];
+                                  return { ...entry, docs: next };
+                                }),
+                              )
+                            }
+                            customDocs={ap.customDocs}
+                            onAddCustomDoc={(item) =>
+                              setExtraApplicants((prev) =>
+                                prev.map((entry, i) =>
+                                  i === idx
+                                    ? { ...entry, customDocs: [...entry.customDocs, item] }
+                                    : entry,
+                                ),
+                              )
+                            }
+                            onRemoveCustomDoc={(docId) =>
+                              setExtraApplicants((prev) =>
+                                prev.map((entry, i) =>
+                                  i === idx
+                                    ? {
+                                        ...entry,
+                                        customDocs: entry.customDocs.filter(
+                                          (d) => d.id !== docId,
+                                        ),
+                                      }
+                                    : entry,
+                                ),
+                              )
+                            }
+                            onError={(msg) => setError(msg || null)}
+                          />
+                        </div>
+                      );
+                    })()
+                  )}
+                </motion.div>
+              )}
+
+              {step === 4 && (
+                <motion.div
+                  key="step4"
+                  initial={{ opacity: 0, x: 16 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  exit={{ opacity: 0, x: -16 }}
+                  transition={{ duration: 0.2 }}
+                  className="space-y-6"
+                >
+                  {duplicateMatches.length > 0 && (
+                    <div className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
+                      <div className="font-bold">Duplicate Customer Warning</div>
+                      <div className="mt-2 space-y-1.5">
+                        {duplicateMatches.map((m) => (
+                          <div
+                            key={m.id}
+                            className="flex items-center justify-between rounded-lg bg-white px-3 py-2"
+                          >
+                            <span>
+                              <strong>{m.customerCode}</strong> — {m.fullName} ({m.phone})
+                            </span>
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => router.push(`/crm/${m.id}`)}
+                              className="bg-[#E2136E] text-white"
+                            >
+                              Open Existing Profile
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="mt-3 flex justify-end">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => handleFinalSubmit(true)}
+                          className="border-amber-400 bg-white text-slate-900 hover:bg-amber-100"
+                        >
+                          Create Separate Customer Anyway
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-6">
+                    <h2 className="flex items-center gap-2 text-lg font-bold text-emerald-900">
+                      <CheckCircle2 className="h-5 w-5" /> Review &amp; Confirm Registration
+                    </h2>
+                    <div className="mt-4 grid gap-4 rounded-xl bg-white p-4 text-sm sm:grid-cols-2">
+                      <div>
+                        <span className="text-slate-500">Customer:</span>{' '}
+                        <strong className="text-slate-900">
+                          {title} {fullName}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Phone / WhatsApp:</span>{' '}
+                        <strong className="text-slate-900">
+                          {primaryDialCode} {phone}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Sector &amp; Country:</span>{' '}
+                        <strong className="text-slate-900">
+                          {orderCategory
+                            .replace(/_/g, ' ')
+                            .toLowerCase()
+                            .replace(/\b\w/g, (ch) => ch.toUpperCase())}{' '}
+                          • {orderDestination}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Applicants &amp; Files:</span>{' '}
+                        <strong className="text-[#E2136E]">
+                          {applicationMode === 'MULTIPLE' ? applicantCount : 1} Applicant(s) •{' '}
+                          {totalUploadedDocsCount} File(s) Ready
+                        </strong>
+                      </div>
+                      {presentAddress.trim() && (
+                        <div>
+                          <span className="text-slate-500">Present Address:</span>{' '}
+                          <strong className="text-slate-900">{presentAddress.trim()}</strong>
+                        </div>
+                      )}
+                      {(permanentSameAsPresent ? presentAddress : permanentAddress).trim() && (
+                        <div>
+                          <span className="text-slate-500">Permanent Address:</span>{' '}
+                          <strong className="text-slate-900">
+                            {(permanentSameAsPresent ? presentAddress : permanentAddress).trim()}
+                          </strong>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <PricingAndCommissionSection
+                    value={pricingCommission}
+                    onChange={setPricingCommission}
+                    employees={employees}
+                  />
+                </motion.div>
+              )}
+            </AnimatePresence>
+          )}
+
+          {/* Inline Action Feedback right above Submit Footer */}
+          {entryMode === 'NEW' && (authNeeded || error || duplicateMatches.length > 0) && (
+            <div className="mt-6 space-y-2">
+              {authNeeded && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
+                  <span className="flex items-center gap-2">
+                    <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                    Sign in required before saving. Log in, then click Submit again.
+                  </span>
+                  <Link
+                    href="/login"
+                    target="_blank"
+                    className="rounded-lg bg-[#E2136E] px-3 py-1.5 text-white hover:bg-[#c8105f]"
+                  >
+                    Sign In Now
+                  </Link>
+                </div>
+              )}
+              {error && (
+                <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  {error}
+                </div>
+              )}
+              {duplicateMatches.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950">
+                  <span className="font-semibold">
+                    Existing customer matched ({duplicateMatches[0].customerCode} — {duplicateMatches[0].fullName}). Open existing profile or create separate anyway.
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => router.push(`/crm/${duplicateMatches[0].id}`)}
+                      className="bg-[#E2136E] text-white"
+                    >
+                      Open Existing Profile
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleFinalSubmit(true)}
+                      className="border-amber-400 bg-white text-slate-900 hover:bg-amber-100"
+                    >
+                      Create Separate Anyway
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Wizard Navigation Footer */}
+          {entryMode === 'NEW' && (
+            <div className="mt-8 flex items-center justify-between border-t border-slate-200 pt-6">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={step === 1}
+                onClick={() => setStep((s) => Math.max(1, s - 1))}
+                className="border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-40"
+              >
+                Previous
+              </Button>
+              {step < 4 ? (
+                <Button
+                  type="button"
+                  onClick={handleNext}
+                  className="bg-[#E2136E] text-white hover:bg-[#c8105f]"
+                >
+                  Continue to Step {step + 1}
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleFinalSubmit(false)}
+                  className="bg-[#E2136E] text-white hover:bg-[#c8105f]"
+                >
+                  {submitting
+                    ? 'Saving Customer & Documents...'
+                    : 'Submit & Generate Customer ID'}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </AppShell>
+  );
+}
+
+export default function NewCustomerPage() {
+  return (
+    <Suspense fallback={<div className="p-8 text-xs text-slate-500">Loading registration...</div>}>
+      <NewCustomerInner />
+    </Suspense>
+  );
+}

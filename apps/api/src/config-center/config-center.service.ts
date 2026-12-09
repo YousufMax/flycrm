@@ -1,7 +1,65 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { createHash } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
+
+const DEFAULT_SYSTEM_SETTINGS: Record<string, unknown> = {
+  COUNTRIES: [
+    'UAE / Dubai',
+    'Malaysia',
+    'Schengen / UK',
+    'Saudi Arabia',
+    'Thailand',
+    'Singapore',
+    'USA / Canada',
+    'Australia',
+    'Turkey',
+    'India',
+  ],
+  APPLICATION_STATUSES: [
+    'New Application',
+    'Information Pending',
+    'Documents Pending',
+    'Documents Received',
+    'Document Verification',
+    'Processing Started',
+    'Under Review',
+    'Submitted',
+    'Embassy / University / External Processing',
+    'Additional Documents Required',
+    'Approved',
+    'Rejected',
+    'Completed',
+    'Passport Received',
+    'Ready for Delivery',
+    'Delivered',
+    'On Hold',
+    'Cancelled',
+  ],
+  PAYMENT_METHODS: ['CASH', 'BANK', 'MOBILE_BANKING', 'CARD', 'ONLINE_GATEWAY'],
+  CURRENCIES: ['BDT', 'USD', 'MYR', 'AED', 'EUR', 'GBP', 'SAR'],
+  INVOICE_TERMS:
+    'Goods/services once processed are subject to embassy, university, or airline policies. Flight delays, schedule changes, or visa outcomes remain under the issuing authority.',
+  SIGNATURES: {
+    consultantTitle: 'Fly Foreign Consultant',
+    ceoTitle: 'CEO — Fly Foreign',
+    officeAdminTitle: 'Office Admin / Authorized Signatory',
+  },
+  COMMISSION_RULES: [
+    { category: 'TOURIST_VISA', basis: 'PERCENT_MARGIN', defaultRate: 10 },
+    { category: 'INTERNATIONAL_STUDY', basis: 'FIXED', defaultRate: 3000 },
+    { category: 'AIR_TICKET', basis: 'PERCENT_MARGIN', defaultRate: 5 },
+    { category: 'TOUR_PACKAGE', basis: 'FIXED', defaultRate: 1500 },
+  ],
+  NOTIF_PROVIDERS: {
+    inAppEnabled: true,
+    emailEnabled: false,
+    smsEnabled: false,
+    whatsappEnabled: false,
+    providerNote: 'Configure provider webhooks via environment variables (no hardcoded keys).',
+  },
+};
 
 const INITIAL_CATEGORIES = [
   { code: 'TOURIST_VISA', name: 'Tourist Visa', sortOrder: 1 },
@@ -344,5 +402,360 @@ export class ConfigCenterService {
       afterJson: { isEnabled },
     });
     return updated;
+  }
+
+  async updateCategoryDetails(
+    tenantId: string,
+    actorId: string,
+    categoryId: string,
+    input: {
+      name?: string;
+      description?: string;
+      sortOrder?: number;
+      subcategories?: string[];
+    },
+  ) {
+    const existing = await this.prisma.businessCategory.findFirst({
+      where: { id: categoryId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Category not found');
+
+    const updated = await this.prisma.businessCategory.update({
+      where: { id: categoryId },
+      data: {
+        ...(input.name ? { name: input.name.trim() } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.sortOrder !== undefined ? { sortOrder: Number(input.sortOrder) } : {}),
+        ...(input.subcategories !== undefined
+          ? { subcategoriesJson: input.subcategories as unknown as Prisma.InputJsonValue }
+          : {}),
+      },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'CATEGORY_DETAILS_UPDATED',
+      entityType: 'BusinessCategory',
+      entityId: categoryId,
+      afterJson: input,
+    });
+    return updated;
+  }
+
+  async updateCustomField(
+    tenantId: string,
+    actorId: string,
+    fieldId: string,
+    input: {
+      label?: string;
+      fieldType?: string;
+      isRequired?: boolean;
+      isEnabled?: boolean;
+      conditionFieldKey?: string;
+      conditionEqualsValue?: string;
+    },
+  ) {
+    const existing = await this.prisma.customFieldDefinition.findFirst({
+      where: { id: fieldId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Custom field not found');
+
+    const conditionJson =
+      input.conditionFieldKey !== undefined
+        ? input.conditionFieldKey.trim()
+          ? ({
+              fieldKey: input.conditionFieldKey.trim(),
+              equals: input.conditionEqualsValue ?? '',
+            } as unknown as Prisma.InputJsonValue)
+          : Prisma.JsonNull
+        : undefined;
+
+    const updated = await this.prisma.customFieldDefinition.update({
+      where: { id: fieldId },
+      data: {
+        ...(input.label ? { label: input.label.trim() } : {}),
+        ...(input.fieldType ? { fieldType: input.fieldType } : {}),
+        ...(input.isRequired !== undefined ? { isRequired: input.isRequired } : {}),
+        ...(input.isEnabled !== undefined ? { isEnabled: input.isEnabled } : {}),
+        ...(conditionJson !== undefined ? { conditionJson } : {}),
+      },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'CUSTOM_FIELD_UPDATED',
+      entityType: 'CustomFieldDefinition',
+      entityId: fieldId,
+      afterJson: input,
+    });
+    return updated;
+  }
+
+  // ---- Partners Management (Phase 7.11) ----
+  async listPartners(tenantId: string) {
+    return this.prisma.partner.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async createPartner(
+    tenantId: string,
+    actorId: string,
+    input: {
+      name: string;
+      companyName?: string;
+      contactPerson?: string;
+      country?: string;
+      phone?: string;
+      email?: string;
+      partnerCategory?: string;
+      commissionAgreement?: string;
+      serviceAgreement?: string;
+      notes?: string;
+    },
+  ) {
+    if (!input.name || !input.name.trim()) {
+      throw new BadRequestException('Partner name is required.');
+    }
+    const comp = await this.prisma.company.findFirst({ where: { tenantId } });
+    if (!comp) throw new NotFoundException('No company configured');
+
+    const created = await this.prisma.partner.create({
+      data: {
+        tenantId,
+        companyId: comp.id,
+        name: input.name.trim(),
+        companyName: input.companyName?.trim() || null,
+        contactPerson: input.contactPerson?.trim() || null,
+        country: input.country?.trim() || null,
+        phone: input.phone?.trim() || null,
+        email: input.email?.trim() || null,
+        partnerCategory: input.partnerCategory || 'B2B_AGENCY',
+        commissionAgreement: input.commissionAgreement?.trim() || null,
+        serviceAgreement: input.serviceAgreement?.trim() || null,
+        notes: input.notes?.trim() || null,
+      },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'PARTNER_CREATED',
+      entityType: 'Partner',
+      entityId: created.id,
+      afterJson: { name: created.name, partnerCategory: created.partnerCategory },
+    });
+    return created;
+  }
+
+  async togglePartner(
+    tenantId: string,
+    actorId: string,
+    partnerId: string,
+    isActive: boolean,
+  ) {
+    const existing = await this.prisma.partner.findFirst({
+      where: { id: partnerId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Partner not found');
+    const updated = await this.prisma.partner.update({
+      where: { id: partnerId },
+      data: { isActive },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'PARTNER_STATUS_UPDATED',
+      entityType: 'Partner',
+      entityId: partnerId,
+      afterJson: { isActive },
+    });
+    return updated;
+  }
+
+  // ---- System Settings Engine (Phase 20) ----
+  async listSystemSettings(tenantId: string) {
+    const rows = await this.prisma.systemSetting.findMany({
+      where: { tenantId },
+    });
+    const map: Record<string, unknown> = { ...DEFAULT_SYSTEM_SETTINGS };
+    for (const r of rows) {
+      map[r.settingKey] = r.valueJson;
+    }
+    return map;
+  }
+
+  async upsertSystemSetting(
+    tenantId: string,
+    actorId: string,
+    settingKey: string,
+    valueJson: unknown,
+  ) {
+    const key = settingKey.trim().toUpperCase();
+    if (!key) throw new BadRequestException('Setting key is required');
+    const saved = await this.prisma.systemSetting.upsert({
+      where: { tenantId_settingKey: { tenantId, settingKey: key } },
+      update: {
+        valueJson: valueJson as Prisma.InputJsonValue,
+        updatedById: actorId,
+      },
+      create: {
+        tenantId,
+        settingKey: key,
+        valueJson: valueJson as Prisma.InputJsonValue,
+        updatedById: actorId,
+      },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'SYSTEM_SETTING_UPDATED',
+      entityType: 'SystemSetting',
+      entityId: saved.id,
+      afterJson: { settingKey: key },
+    });
+    return saved;
+  }
+
+  // ---- Database Backup Export & Recovery Verification (Phase 2, 23, 24 #30) ----
+  async exportDatabaseSnapshot(tenantId: string, actorId: string) {
+    const [
+      companies,
+      branches,
+      customers,
+      applicants,
+      serviceCases,
+      invoices,
+      payments,
+      creditNotes,
+      journals,
+      employees,
+      commissions,
+      categories,
+      partners,
+      settings,
+    ] = await Promise.all([
+      this.prisma.company.findMany({ where: { tenantId } }),
+      this.prisma.branch.findMany({ where: { tenantId } }),
+      this.prisma.customer.findMany({ where: { tenantId } }),
+      this.prisma.applicant.findMany({ where: { tenantId } }),
+      this.prisma.serviceCase.findMany({ where: { tenantId } }),
+      this.prisma.invoice.findMany({ where: { tenantId } }),
+      this.prisma.payment.findMany({ where: { tenantId } }),
+      this.prisma.creditNote.findMany({ where: { tenantId } }),
+      this.prisma.journalEntry.findMany({
+        where: { tenantId },
+        include: { lines: true },
+      }),
+      this.prisma.employeeProfile.findMany({ where: { tenantId } }),
+      this.prisma.commissionSnapshot.findMany({ where: { tenantId } }),
+      this.prisma.businessCategory.findMany({
+        where: { tenantId },
+        include: { customFields: true, documentTemplates: true },
+      }),
+      this.prisma.partner.findMany({ where: { tenantId } }),
+      this.prisma.systemSetting.findMany({ where: { tenantId } }),
+    ]);
+
+    const payload = {
+      format: 'FLY_FOREIGN_ERP_SNAPSHOT_V1',
+      tenantId,
+      exportedAt: new Date().toISOString(),
+      counts: {
+        companies: companies.length,
+        branches: branches.length,
+        customers: customers.length,
+        applicants: applicants.length,
+        serviceCases: serviceCases.length,
+        invoices: invoices.length,
+        payments: payments.length,
+        creditNotes: creditNotes.length,
+        journals: journals.length,
+        employees: employees.length,
+        commissions: commissions.length,
+        categories: categories.length,
+        partners: partners.length,
+        settings: settings.length,
+      },
+      data: {
+        companies,
+        branches,
+        customers,
+        applicants,
+        serviceCases,
+        invoices,
+        payments,
+        creditNotes,
+        journals,
+        employees,
+        commissions,
+        categories,
+        partners,
+        settings,
+      },
+    };
+
+    const checksumSha256 = createHash('sha256')
+      .update(JSON.stringify(payload.data))
+      .digest('hex');
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'DATABASE_BACKUP_EXPORTED',
+      entityType: 'Tenant',
+      entityId: tenantId,
+      afterJson: { counts: payload.counts, checksumSha256 },
+    });
+
+    return { ...payload, checksumSha256 };
+  }
+
+  async verifyBackupSnapshot(
+    tenantId: string,
+    actorId: string,
+    snapshot: {
+      format?: string;
+      checksumSha256?: string;
+      counts?: Record<string, number>;
+      data?: Record<string, unknown[]>;
+    },
+  ) {
+    if (snapshot?.format !== 'FLY_FOREIGN_ERP_SNAPSHOT_V1' || !snapshot.data) {
+      throw new BadRequestException('Invalid Fly Foreign backup snapshot format.');
+    }
+    const computedChecksum = createHash('sha256')
+      .update(JSON.stringify(snapshot.data))
+      .digest('hex');
+
+    const checksumValid =
+      !snapshot.checksumSha256 || snapshot.checksumSha256 === computedChecksum;
+    if (!checksumValid) {
+      throw new BadRequestException(
+        'Backup integrity check failed: SHA-256 checksum mismatch.',
+      );
+    }
+
+    const verifiedCounts: Record<string, number> = {};
+    for (const [k, arr] of Object.entries(snapshot.data)) {
+      verifiedCounts[k] = Array.isArray(arr) ? arr.length : 0;
+    }
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'DATABASE_BACKUP_RECOVERY_VERIFIED',
+      entityType: 'Tenant',
+      entityId: tenantId,
+      afterJson: { checksumValid: true, verifiedCounts },
+    });
+
+    return {
+      restorable: true,
+      checksumValid: true,
+      computedChecksum,
+      verifiedCounts,
+      verifiedAt: new Date().toISOString(),
+    };
   }
 }

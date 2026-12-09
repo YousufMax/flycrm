@@ -233,32 +233,50 @@ export class FinanceService {
     const nextPaid = invoice.paidAmount.add(payAmount);
     const nextStatus = nextPaid.gte(invoice.totalAmount) ? 'PAID' : 'PARTIALLY_PAID';
 
-    const payment = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.payment.create({
-        data: {
-          tenantId,
-          companyId: input.companyId,
-          invoiceId: invoice.id,
-          idempotencyKey: input.idempotencyKey,
-          method: input.method,
-          amount: payAmount,
-          currency: input.currency ?? invoice.currency,
-          exchangeRate: new Prisma.Decimal(input.exchangeRate ?? '1'),
-          referenceNo: input.referenceNo,
-          receivedById: actorId,
-        },
-      });
+    let payment;
+    try {
+      payment = await this.prisma.$transaction(async (tx) => {
+        const created = await tx.payment.create({
+          data: {
+            tenantId,
+            companyId: input.companyId,
+            invoiceId: invoice.id,
+            idempotencyKey: input.idempotencyKey,
+            method: input.method,
+            amount: payAmount,
+            currency: input.currency ?? invoice.currency,
+            exchangeRate: new Prisma.Decimal(input.exchangeRate ?? '1'),
+            referenceNo: input.referenceNo,
+            receivedById: actorId,
+          },
+        });
 
-      await tx.invoice.update({
-        where: { id: invoice.id },
-        data: {
-          paidAmount: nextPaid,
-          status: nextStatus,
-        },
-      });
+        await tx.invoice.update({
+          where: { id: invoice.id },
+          data: {
+            paidAmount: nextPaid,
+            status: nextStatus,
+          },
+        });
 
-      return created;
-    });
+        return created;
+      });
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === 'P2002') {
+        const raced = await this.prisma.payment.findUnique({
+          where: {
+            tenantId_idempotencyKey: {
+              tenantId,
+              idempotencyKey: input.idempotencyKey,
+            },
+          },
+        });
+        if (raced) {
+          return { payment: raced, deduplicated: true };
+        }
+      }
+      throw err;
+    }
 
     await this.auditService.log({
       tenantId,

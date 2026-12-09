@@ -181,7 +181,7 @@ export function StepperTitle({
   return (
     <span
       className={cn(
-        'block text-xs font-semibold text-slate-400 group-data-[state=active]/step:text-slate-900 group-data-[state=completed]/step:text-slate-900',
+        'hidden text-xs font-semibold text-slate-400 sm:block group-data-[state=active]/step:text-slate-900 group-data-[state=completed]/step:text-slate-900',
         className,
       )}
       data-slot="stepper-title"

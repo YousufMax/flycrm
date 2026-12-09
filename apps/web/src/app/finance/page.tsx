@@ -3,6 +3,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AppShell } from '@/components/AppShell';
+import {
+  CommissionEnginePanel,
+  DoubleEntryGlPanel,
+  FinancialStatementsPanel,
+  PayrollGeneratorPanel,
+} from '@/components/finance/FinanceLiveSubTabs';
+import { ContourLineChart } from '@/components/ui/contour-line-chart';
+import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
 import { amountToWords } from '@/lib/number-to-words';
 import {
   BadgePercent,
@@ -11,15 +19,24 @@ import {
   Download,
   FileSpreadsheet,
   Lock,
+  MoreHorizontal,
   Plus,
   Printer,
   QrCode,
+  RotateCcw,
   Upload,
   X,
 } from 'lucide-react';
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+
+function formatFinEnum(val?: string | null): string {
+  return (val ?? '')
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
 
 interface InvoiceRow {
   id: string;
@@ -86,7 +103,7 @@ interface CategorySetting {
 }
 
 export default function FinancePage() {
-  const [tab, setTab] = useState<'invoices' | 'accounting' | 'payroll' | 'commissions'>('invoices');
+  const [tab, setTab] = useState<'invoices' | 'accounting' | 'statements' | 'payroll' | 'commissions'>('invoices');
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [cases, setCases] = useState<CaseOption[]>([]);
   const [catSettings, setCatSettings] = useState<CategorySetting[]>([]);
@@ -113,6 +130,41 @@ export default function FinancePage() {
 
   // Print / Download 2-Copy Invoice Modal
   const [printInv, setPrintInv] = useState<InvoiceRow | null>(null);
+
+  // Refund / Credit Note Modal
+  const [refundInv, setRefundInv] = useState<InvoiceRow | null>(null);
+  const [refundKind, setRefundKind] = useState<'REFUND' | 'CREDIT_NOTE'>('REFUND');
+  const [refundMethod, setRefundMethod] = useState('CASH');
+  const [refundAmount, setRefundAmount] = useState('0');
+  const [refundReason, setRefundReason] = useState('');
+
+  const submitRefund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!refundInv) return;
+    setError(null);
+    const res = await fetch(`${API_BASE}/finance/invoices/${refundInv.id}/refund`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        kind: refundKind,
+        method: refundMethod,
+        amount: refundAmount,
+        reason: refundReason,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(body?.message || 'Refund / Credit Note failed.');
+      return;
+    }
+    setNotice(
+      `Issued ${body.creditNote?.creditNoteNumber ?? refundKind} on ${refundInv.invoiceNumber}.`,
+    );
+    setRefundInv(null);
+    setRefundReason('');
+    await loadAll();
+  };
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -253,9 +305,6 @@ export default function FinancePage() {
             <FileSpreadsheet className="h-6 w-6 text-[#E2136E]" />
             Invoices, Payments, Accounting &amp; Commissions
           </h1>
-          <p className="text-xs text-slate-500">
-            Standard photo-free invoices with full customer details, 3 signatures, Terms &amp; Conditions, QR verify, and 2-copy PDF print.
-          </p>
         </div>
 
         {tab === 'invoices' && (
@@ -269,10 +318,11 @@ export default function FinancePage() {
         )}
       </div>
 
-      <div className="mb-6 flex flex-wrap gap-2 print:hidden">
+      <div className="mb-6 flex gap-2 overflow-x-auto pb-1 md:flex-wrap print:hidden">
         {[
           { id: 'invoices', label: `Invoices & Payments (${invoices.length})` },
           { id: 'accounting', label: 'Double-Entry GL (আয়-ব্যয়)' },
+          { id: 'statements', label: 'P&L & Branch Reports' },
           { id: 'payroll', label: 'Payroll & Bi-Weekly Benefits' },
           { id: 'commissions', label: 'Commission Engine' },
         ].map((item) => (
@@ -280,7 +330,7 @@ export default function FinancePage() {
             key={item.id}
             type="button"
             onClick={() => setTab(item.id as typeof tab)}
-            className={`rounded-xl px-4 py-2 text-xs font-semibold ${
+            className={`shrink-0 rounded-xl px-4 py-2 text-xs font-semibold transition ${
               tab === item.id
                 ? 'bg-[#E2136E] text-white shadow-sm'
                 : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
@@ -310,6 +360,98 @@ export default function FinancePage() {
 
       {tab === 'invoices' && (
         <div className="space-y-6 print:hidden">
+          {invoices.length > 0 && (
+            <>
+              <ContourLineChart
+                title="Latest 12 Invoices vs Collected Payments"
+                subtitle="Most recent 12 invoices — billed crest vs collected cash/bKash ribbon"
+                topLabel="Total Invoiced (Top 12)"
+                baseLabel="Collected Paid"
+                spreadLabel="Outstanding Due"
+                data={invoices.slice(0, 12).map((inv) => ({
+                  id: inv.id,
+                  label: inv.invoiceNumber.replace('FF-INV-', 'INV-'),
+                  subtitle: inv.serviceCase?.customer?.fullName ?? inv.status,
+                  top: Math.max(0, Number(inv.totalAmount || 0)),
+                  base: Math.max(0, Number(inv.paidAmount || 0)),
+                }))}
+              />
+              <div className="grid gap-4 lg:grid-cols-3">
+              <InteractiveDonutCard
+                title="Billing & Collection Breakdown"
+                totalLabel="Total Invoiced"
+                size={180}
+                strokeWidth={22}
+                data={[
+                  {
+                    label: 'Collected (Paid)',
+                    value: invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0),
+                    color: '#10b981',
+                  },
+                  {
+                    label: 'Outstanding Due',
+                    value: invoices.reduce(
+                      (s, i) =>
+                        s + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)),
+                      0,
+                    ),
+                    color: '#E2136E',
+                  },
+                  {
+                    label: 'Discount Given',
+                    value: invoices.reduce((s, i) => s + Number(i.discount || 0), 0),
+                    color: '#f59e0b',
+                  },
+                ]}
+              />
+              <div className="grid grid-cols-2 gap-3 lg:col-span-2">
+                <div className="flex flex-col justify-center rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Total Invoices
+                  </div>
+                  <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
+                    {invoices.length}
+                  </div>
+                </div>
+                <div className="flex flex-col justify-center rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Collected Payments
+                  </div>
+                  <div className="mt-1 text-2xl font-extrabold tabular-nums text-emerald-600">
+                    ৳
+                    {invoices
+                      .reduce((s, i) => s + Number(i.paidAmount || 0), 0)
+                      .toLocaleString()}
+                  </div>
+                </div>
+                <div className="flex flex-col justify-center rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Total Due Receivable
+                  </div>
+                  <div className="mt-1 text-2xl font-extrabold tabular-nums text-[#E2136E]">
+                    ৳
+                    {invoices
+                      .reduce(
+                        (s, i) =>
+                          s + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)),
+                        0,
+                      )
+                      .toLocaleString()}
+                  </div>
+                </div>
+                <div className="flex flex-col justify-center rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Fully Paid Bills
+                  </div>
+                  <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
+                    {invoices.filter((i) => i.status === 'PAID').length}
+                  </div>
+                </div>
+              </div>
+            </div>
+            </>
+          )}
+
           {showCreate && (
             <form
               onSubmit={createInvoice}
@@ -387,7 +529,92 @@ export default function FinancePage() {
             </form>
           )}
 
-          <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
+          {/* Mobile Invoice Cards */}
+          <div className="space-y-3 md:hidden">
+            {loading ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-400">
+                Loading invoices...
+              </div>
+            ) : invoices.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-400">
+                No invoices issued yet.
+              </div>
+            ) : (
+              invoices.map((inv) => {
+                const total = Number(inv.totalAmount);
+                const paid = Number(inv.paidAmount);
+                const due = Math.max(0, total - paid);
+                return (
+                  <div
+                    key={`mob-${inv.id}`}
+                    className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="font-mono text-xs font-bold text-[#E2136E]">
+                          {inv.invoiceNumber}
+                        </div>
+                        <div className="text-[10px] font-semibold text-slate-500">
+                          {formatFinEnum(inv.invoiceType)}
+                        </div>
+                      </div>
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-700">
+                        {formatFinEnum(inv.status)}
+                      </span>
+                    </div>
+                    <div className="mt-2 text-sm font-bold text-slate-900">
+                      {inv.serviceCase?.customer?.fullName}
+                    </div>
+                    <div className="text-xs text-slate-500">
+                      {formatFinEnum(inv.serviceCase?.category)} •{' '}
+                      {inv.serviceCase?.destination ?? 'Global'}
+                    </div>
+                    <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
+                      <span className="font-bold text-slate-900">
+                        ৳{total.toLocaleString()}
+                      </span>
+                      <span className="text-[11px] font-semibold text-emerald-700">
+                        Paid ৳{paid.toLocaleString()} •{' '}
+                        <span className="text-rose-600">Due ৳{due.toLocaleString()}</span>
+                      </span>
+                    </div>
+                    <div className="mt-3 flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPayInv(inv);
+                          setPayAmount(String(due));
+                        }}
+                        className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                      >
+                        Pay
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPrintInv(inv)}
+                        className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 hover:border-[#E2136E] hover:text-[#E2136E]"
+                      >
+                        PDF / 2-Copy
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRefundInv(inv);
+                          setRefundKind(paid > 0 ? 'REFUND' : 'CREDIT_NOTE');
+                          setRefundAmount(String(paid > 0 ? paid : total));
+                        }}
+                        className="rounded-lg border border-rose-200 bg-rose-50/70 px-2.5 py-1 text-[11px] font-semibold text-rose-700"
+                      >
+                        Refund
+                      </button>
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+
+          <div className="hidden overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm md:block">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
                 <tr>
@@ -396,7 +623,7 @@ export default function FinancePage() {
                   <th className="px-4 py-3 font-semibold">Sector &amp; Country</th>
                   <th className="px-4 py-3 font-semibold">Total / Paid / Due</th>
                   <th className="px-4 py-3 font-semibold">Status</th>
-                  <th className="px-4 py-3 font-semibold">Actions</th>
+                  <th className="px-4 py-3 font-semibold text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -431,7 +658,7 @@ export default function FinancePage() {
                             {inv.invoiceNumber}
                           </div>
                           <div className="text-[10px] font-semibold text-slate-500">
-                            {inv.invoiceType}
+                            {formatFinEnum(inv.invoiceType)}
                           </div>
                         </td>
                         <td className="px-4 py-3">
@@ -444,7 +671,9 @@ export default function FinancePage() {
                           </div>
                         </td>
                         <td className="px-4 py-3">
-                          <div className="font-semibold">{inv.serviceCase?.category}</div>
+                          <div className="font-semibold">
+                            {formatFinEnum(inv.serviceCase?.category)}
+                          </div>
                           <div className="text-[11px] text-slate-500">
                             {inv.serviceCase?.destination ?? 'Global'}
                           </div>
@@ -461,26 +690,26 @@ export default function FinancePage() {
                           </div>
                         </td>
                         <td className="px-4 py-3">
-                          <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
-                            {inv.status}
+                          <span className="whitespace-nowrap rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                            {formatFinEnum(inv.status)}
                           </span>
                         </td>
-                        <td className="px-4 py-3">
-                          <div className="flex flex-wrap gap-1.5">
+                        <td className="px-4 py-3 text-right">
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
                             <button
                               type="button"
                               onClick={() => {
                                 setPayInv(inv);
                                 setPayAmount(String(due));
                               }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E]"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
                             >
                               <CreditCard className="h-3 w-3" /> Pay
                             </button>
                             {uploadAllowed && (
-                              <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E]">
+                              <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E]">
                                 <Upload className="h-3 w-3" />
-                                {inv.paymentSlipUrl ? 'Slip OK' : 'Upload Slip'}
+                                {inv.paymentSlipUrl ? 'Slip OK' : 'Slip'}
                                 <input
                                   type="file"
                                   accept=".pdf,.jpg,.jpeg,.png"
@@ -494,13 +723,25 @@ export default function FinancePage() {
                             <button
                               type="button"
                               onClick={() => setPrintInv(inv)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1 text-[11px] font-semibold text-white"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 shadow-2xs hover:border-[#E2136E] hover:text-[#E2136E]"
                             >
-                              <Download className="h-3 w-3" /> PDF / 2-Copy
+                              <Download className="h-3 w-3" /> PDF
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setRefundInv(inv);
+                                setRefundKind(paid > 0 ? 'REFUND' : 'CREDIT_NOTE');
+                                setRefundAmount(String(paid > 0 ? paid : total));
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                            >
+                              <RotateCcw className="h-3 w-3" /> Refund
                             </button>
                             <Link
                               href={`/verify/${inv.qrVerifyToken}`}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700"
+                              prefetch={false}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E]"
                             >
                               <QrCode className="h-3 w-3" /> Verify
                             </Link>
@@ -517,40 +758,17 @@ export default function FinancePage() {
       )}
 
       {tab === 'accounting' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <div className="flex items-center gap-2 text-base font-bold text-slate-900">
-            <Lock className="h-4 w-4 text-[#E2136E]" />
-            Immutable Double-Entry General Ledger
-          </div>
-          <p className="mt-2 text-xs text-slate-600">
-            Every posted journal enforces Debit = Credit (`DECIMAL(19,4)`). Corrections use controlled Reversal entries (`/api/v1/finance/journals/:id/reverse`).
-          </p>
-        </div>
+        <DoubleEntryGlPanel onNotice={setNotice} onError={setError} />
       )}
 
+      {tab === 'statements' && <FinancialStatementsPanel />}
+
       {tab === 'payroll' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-base font-bold text-slate-900">
-            Payroll, Performance Allowance &amp; 2-Week Benefit Claims
-          </h2>
-          <ul className="mt-3 list-disc space-y-1.5 pl-5 text-xs text-slate-600">
-            <li>Performance Allowance unlocked when monthly KPI score &ge; 60%.</li>
-            <li>Overtime (`1.5x`), Public Holiday (`2.0x`), configurable Late Fine &amp; Absence Deduction policies.</li>
-            <li>Approved &amp; Locked payroll runs are immutable.</li>
-          </ul>
-        </div>
+        <PayrollGeneratorPanel onNotice={setNotice} onError={setError} />
       )}
 
       {tab === 'commissions' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
-            <BadgePercent className="h-4 w-4 text-[#E2136E]" />
-            Versioned Commission Engine
-          </h2>
-          <p className="mt-2 text-xs text-slate-600">
-            Supports Fixed, Percentage, Profit-Based, Revenue-Based, Tier-Based, Split, and Multi-Level commissions with immutable transaction snapshots.
-          </p>
-        </div>
+        <CommissionEnginePanel onNotice={setNotice} onError={setError} />
       )}
 
       {/* Record Payment Modal */}
@@ -601,6 +819,65 @@ export default function FinancePage() {
         </div>
       )}
 
+      {/* Refund / Credit Note Modal */}
+      {refundInv && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
+          <form
+            onSubmit={submitRefund}
+            className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl text-xs"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-slate-900">
+                Refund / Credit Note — {refundInv.invoiceNumber}
+              </h3>
+              <button type="button" onClick={() => setRefundInv(null)}>
+                <X className="h-4 w-4 text-slate-500" />
+              </button>
+            </div>
+            <select
+              value={refundKind}
+              onChange={(e) => setRefundKind(e.target.value as 'REFUND' | 'CREDIT_NOTE')}
+              className="h-9 w-full rounded-xl border border-slate-200 px-3 font-semibold"
+            >
+              <option value="REFUND">Refund Confirmed Payment</option>
+              <option value="CREDIT_NOTE">Credit Note / Charge Adjustment</option>
+            </select>
+            <select
+              value={refundMethod}
+              onChange={(e) => setRefundMethod(e.target.value)}
+              className="h-9 w-full rounded-xl border border-slate-200 px-3"
+            >
+              <option value="CASH">Cash</option>
+              <option value="BANK">Bank Transfer</option>
+              <option value="MOBILE_BANKING">Mobile Banking</option>
+            </select>
+            <input
+              type="number"
+              min="1"
+              required
+              value={refundAmount}
+              onChange={(e) => setRefundAmount(e.target.value)}
+              placeholder="Amount (৳)"
+              className="h-9 w-full rounded-xl border border-slate-200 px-3 font-bold"
+            />
+            <textarea
+              required
+              rows={2}
+              value={refundReason}
+              onChange={(e) => setRefundReason(e.target.value)}
+              placeholder="Mandatory audit reason for refund or credit note..."
+              className="w-full rounded-xl border border-slate-200 p-2.5"
+            />
+            <button
+              type="submit"
+              className="h-9 w-full rounded-xl bg-rose-600 font-semibold text-white hover:bg-rose-700"
+            >
+              Confirm &amp; Post Reversal Journal
+            </button>
+          </form>
+        </div>
+      )}
+
       {/* Photo-Free Standard Invoice: 2-Copy Print & Download PDF */}
       {printInv && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 p-4 print:static print:bg-white print:p-0">
@@ -615,7 +892,20 @@ export default function FinancePage() {
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={async () => {
+                  await fetch(`${API_BASE}/finance/print-log`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                      entityType: 'Invoice',
+                      entityId: printInv.id,
+                      documentNumber: printInv.invoiceNumber,
+                      copyLabel: 'OFFICE_AND_CLIENT_2_COPY',
+                    }),
+                  }).catch(() => {});
+                  window.print();
+                }}
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white"
               >
                 <Printer className="h-3.5 w-3.5" /> Download PDF / Print 2 Copies

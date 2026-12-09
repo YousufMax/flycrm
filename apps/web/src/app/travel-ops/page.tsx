@@ -1,20 +1,48 @@
 'use client';
 
-import React, { Suspense, useCallback, useEffect, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { AppShell } from '@/components/AppShell';
+import {
+  CustomerRegistrationModal,
+  type RelationshipOptionItem,
+} from '@/components/crm/CustomerRegistrationModal';
+import {
+  CORE_VISA_DOCS,
+  DocumentChecklistGrid,
+  type ChecklistDocDef,
+  type CustomDocItem,
+  type UploadedDocItem,
+} from '@/components/crm/DocumentChecklistGrid';
+import {
+  OldCustomerAutoFillCard,
+  type AutoFilledCustomerDetail,
+} from '@/components/crm/OldCustomerAutoFillCard';
+import {
+  PricingAndCommissionSection,
+  type EmployeeSelectOption,
+  type PricingCommissionValue,
+} from '@/components/crm/PricingAndCommissionSection';
+import { SearchableCountrySelect } from '@/components/ui/country-phone-input';
+import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
 import { amountToWords } from '@/lib/number-to-words';
 import {
+  AlertTriangle,
   CheckCircle2,
   ClipboardList,
   Clock,
+  Coins,
   FileUp,
+  MessageCircle,
+  MoreHorizontal,
   PackageCheck,
   Plane,
   Plus,
   Printer,
+  Search,
   Trash2,
+  UserPlus,
   X,
 } from 'lucide-react';
 
@@ -40,6 +68,40 @@ const APPLICATION_STAGES = [
   'CANCELLED',
   'REJECTED',
   'CLOSED',
+];
+
+const APPLICATION_COUNTRIES = [
+  'UAE / Dubai',
+  'Malaysia',
+  'Schengen / UK',
+  'Saudi Arabia',
+  'Thailand',
+  'Singapore',
+  'USA / Canada',
+  'Australia',
+  'Turkey',
+  'India',
+];
+
+const FALLBACK_CATEGORIES: BusinessCategory[] = [
+  { id: 'cat-1', code: 'TOURIST_VISA', name: 'Tourist Visa', isEnabled: true, customFields: [], documentTemplates: [
+    { id: 't1', sectionName: 'Passport & Identity', name: 'Previous Passport (JPG)', isRequired: false, maxSizeMb: 2, isEnabled: true },
+    { id: 't2', sectionName: 'Passport & Identity', name: 'New Passport (Digital Image)', isRequired: true, maxSizeMb: 2, isEnabled: true },
+    { id: 't3', sectionName: 'Travel & Financial', name: 'Hotel Booking', isRequired: true, maxSizeMb: 2, isEnabled: true },
+    { id: 't4', sectionName: 'Travel & Financial', name: 'Air Ticket', isRequired: true, maxSizeMb: 2, isEnabled: true },
+    { id: 't5', sectionName: 'Travel & Financial', name: 'Bank Statement', isRequired: true, maxSizeMb: 2, isEnabled: true },
+    { id: 't6', sectionName: 'Business / Employment', name: 'Business Documents / Trade License', isRequired: false, maxSizeMb: 2, isEnabled: true },
+  ] },
+  { id: 'cat-2', code: 'TOUR_PACKAGE', name: 'Tour Package', isEnabled: true, customFields: [], documentTemplates: [] },
+  { id: 'cat-3', code: 'INTERNATIONAL_STUDY', name: 'International Study', isEnabled: true, customFields: [], documentTemplates: [] },
+  { id: 'cat-4', code: 'DIGITAL_PRODUCTS', name: 'Digital Products', isEnabled: true, customFields: [], documentTemplates: [] },
+  { id: 'cat-5', code: 'FAMILY_VISA', name: 'Family Visa', isEnabled: true, customFields: [], documentTemplates: [] },
+  { id: 'cat-6', code: 'AIRPORT_PICKUPS', name: 'Airport Pickups', isEnabled: true, customFields: [], documentTemplates: [] },
+  { id: 'cat-7', code: 'ATTRACTION_TOUR', name: 'Attraction & Tour', isEnabled: true, customFields: [], documentTemplates: [] },
+  { id: 'cat-8', code: 'FOREIGN_MEDICAL', name: 'Foreign Medical', isEnabled: true, customFields: [], documentTemplates: [] },
+  { id: 'cat-9', code: 'PARTNERSHIP', name: 'Partnership', isEnabled: true, customFields: [], documentTemplates: [] },
+  { id: 'cat-10', code: 'HOTEL_RESERVATION', name: 'Hotel Reservation', isEnabled: true, customFields: [], documentTemplates: [] },
+  { id: 'cat-11', code: 'AIR_TICKET', name: 'Air Ticket', isEnabled: true, customFields: [], documentTemplates: [] },
 ];
 
 interface CustomerOption {
@@ -81,6 +143,9 @@ interface CaseDocumentItem {
   documentType: string;
   fileName: string;
   fileSizeBytes: number;
+  version?: number;
+  reviewStatus?: string;
+  isCurrentVersion?: boolean;
   createdAt: string;
 }
 
@@ -135,37 +200,68 @@ function formatElapsed(isoDate: string): string {
   return `${hrs}h`;
 }
 
+function formatEnumLabel(val: string): string {
+  return val
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
 function TravelOpsInner() {
   const searchParams = useSearchParams();
   const urlCat = searchParams?.get('category') ?? '';
-  const [categories, setCategories] = useState<BusinessCategory[]>([]);
+
+  const [categories, setCategories] = useState<BusinessCategory[]>(FALLBACK_CATEGORIES);
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
+  const [employees, setEmployees] = useState<EmployeeSelectOption[]>([]);
   const [cases, setCases] = useState<ServiceCaseRow[]>([]);
   const [activeCat, setActiveCat] = useState<string>(urlCat || 'ALL');
+  const [tableSearch, setTableSearch] = useState('');
   const [showCreate, setShowCreate] = useState(false);
+  const [autoFilledDetail, setAutoFilledDetail] = useState<AutoFilledCustomerDetail | null>(null);
+  const [showAddClient, setShowAddClient] = useState(false);
+  const [relationships, setRelationships] = useState<RelationshipOptionItem[]>([]);
+  const [authNeeded, setAuthNeeded] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
 
   // Create Case Form
   const [customerId, setCustomerId] = useState('');
   const [category, setCategory] = useState(urlCat || 'TOURIST_VISA');
-
-  useEffect(() => {
-    if (urlCat) {
-      setActiveCat(urlCat);
-      setCategory(urlCat);
-    } else {
-      setActiveCat('ALL');
-    }
-  }, [urlCat]);
   const [applicationType, setApplicationType] = useState('SINGLE');
-  const [destination, setDestination] = useState('');
+  const [destination, setDestination] = useState('United Arab Emirates');
   const [supplierCost, setSupplierCost] = useState('0');
   const [regularPrice, setRegularPrice] = useState('0');
   const [discount, setDiscount] = useState('0');
   const [sellingPrice, setSellingPrice] = useState('0');
   const [advancePayment, setAdvancePayment] = useState('0');
+  const [assignedEmployeeId, setAssignedEmployeeId] = useState('');
+  const [commissionType, setCommissionType] = useState<
+    'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN'
+  >('NONE');
+  const [commissionValue, setCommissionValue] = useState('');
+  const [editPriceCase, setEditPriceCase] = useState<ServiceCaseRow | null>(null);
+  const [editPricing, setEditPricing] = useState<PricingCommissionValue>({
+    regularPrice: '0',
+    discount: '0',
+    sellingPrice: '0',
+    advancePayment: '0',
+    supplierCost: '0',
+    assignedEmployeeId: '',
+    commissionType: 'NONE',
+    commissionValue: '',
+  });
   const [customDetails, setCustomDetails] = useState<Record<string, string>>({});
+  const [submitting, setSubmitting] = useState(false);
+
+  // Inline Document Uploads during Create
+  const [draftDocs, setDraftDocs] = useState<Record<string, UploadedDocItem>>({});
+  const [customDraftDocs, setCustomDraftDocs] = useState<CustomDocItem[]>([]);
+
+  // Inline Physical Custody during Create
+  const [initHoldsPassport, setInitHoldsPassport] = useState(false);
+  const [initHoldsDocs, setInitHoldsDocs] = useState(false);
 
   // Air Ticket specific fields
   const [tripType, setTripType] = useState<'ONE_WAY' | 'RETURN' | 'MULTI_CITY'>('ONE_WAY');
@@ -204,28 +300,53 @@ function TravelOpsInner() {
   // 2-Copy Print Modal
   const [printCase, setPrintCase] = useState<ServiceCaseRow | null>(null);
 
+  useEffect(() => {
+    if (urlCat) {
+      setActiveCat(urlCat);
+      setCategory(urlCat);
+    } else {
+      setActiveCat('ALL');
+    }
+  }, [urlCat]);
+
   const loadAll = useCallback(async () => {
-    const [catRes, custRes, caseRes] = await Promise.all([
+    const [catRes, custRes, caseRes, relRes, empRes] = await Promise.all([
       fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' }),
       fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }),
       fetch(`${API_BASE}/operations/cases`, { credentials: 'include' }),
+      fetch(`${API_BASE}/operations/relationships`, { credentials: 'include' }),
+      fetch(`${API_BASE}/employees`, { credentials: 'include' }),
     ]);
+
+    if (empRes.ok) {
+      setEmployees(await empRes.json());
+    }
+    if (relRes.ok) {
+      setRelationships(await relRes.json());
+    }
+
+    if (catRes.status === 401 || custRes.status === 401 || caseRes.status === 401) {
+      setAuthNeeded(true);
+    } else {
+      setAuthNeeded(false);
+    }
 
     if (catRes.ok) {
       const catData: BusinessCategory[] = await catRes.json();
-      setCategories(catData.filter((c) => c.isEnabled));
+      const enabled = catData.filter((c) => c.isEnabled);
+      if (enabled.length > 0) setCategories(enabled);
     }
     if (custRes.ok) {
       const custData: CustomerOption[] = await custRes.json();
       setCustomers(custData);
-      if (custData.length > 0 && !customerId) {
-        setCustomerId(custData[0].id);
+      if (custData.length > 0) {
+        setCustomerId((prev) => prev || custData[0].id);
       }
     }
     if (caseRes.ok) {
       setCases(await caseRes.json());
     }
-  }, [customerId]);
+  }, []);
 
   useEffect(() => {
     loadAll();
@@ -242,57 +363,227 @@ function TravelOpsInner() {
 
   const activeCategoryDef = categories.find((c) => c.code === category);
 
+  // Checklist templates filtered by selected Category + Application Country
+  const createChecklistGrouped = useMemo(() => {
+    const tpls = (activeCategoryDef?.documentTemplates ?? []).filter((t) => {
+      if (!t.isEnabled) return false;
+      if (!t.country || !destination.trim()) return true;
+      return destination
+        .toLowerCase()
+        .includes(t.country.split('/')[0].trim().toLowerCase());
+    });
+    return tpls.reduce<Record<string, DocumentTemplateDef[]>>((acc, t) => {
+      const sec = t.sectionName || 'Required Documents';
+      if (!acc[sec]) acc[sec] = [];
+      acc[sec].push(t);
+      return acc;
+    }, {});
+  }, [activeCategoryDef, destination]);
+
+  const createDocsList: ChecklistDocDef[] = useMemo(() => {
+    if (
+      ['TOURIST_VISA', 'FAMILY_VISA', 'TOUR_PACKAGE', 'INTERNATIONAL_STUDY', 'FOREIGN_MEDICAL'].includes(
+        category,
+      )
+    ) {
+      return CORE_VISA_DOCS;
+    }
+    const items: ChecklistDocDef[] = Object.values(createChecklistGrouped)
+      .flat()
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        isRequired: t.isRequired,
+      }));
+    return items.length > 0 ? items : CORE_VISA_DOCS;
+  }, [category, createChecklistGrouped]);
+
   const createApplication = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (!customerId || !category) return;
-
-    const detailsPayload: Record<string, unknown> = { ...customDetails };
-    if (category === 'AIR_TICKET') {
-      detailsPayload.tripType = tripType;
-      detailsPayload.flightScope = flightScope;
-      detailsPayload.flightLegs = flightLegs;
-      detailsPayload.amountInWords = amountToWords(Number(sellingPrice) || 0, 'BDT');
-    } else if (category === 'AIRPORT_PICKUPS') {
-      detailsPayload.flightNo = flightNo;
-      detailsPayload.arrivalDateTime = arrivalDateTime;
-    } else if (category === 'DIGITAL_PRODUCTS') {
-      detailsPayload.digitalProductType = digitalProductType;
+    if (!customerId) {
+      setError('Please select a Customer first (or register one in CRM & Leads).');
+      return;
     }
+    if (!category) return;
 
-    const res = await fetch(`${API_BASE}/operations/cases`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        customerId,
-        category,
-        applicationType,
-        destination:
-          destination.trim() ||
-          (category === 'AIR_TICKET'
-            ? flightLegs.map((l) => `${l.from}->${l.to}`).join(' / ')
-            : undefined),
-        supplierCost,
-        regularPrice,
-        discount,
-        sellingPrice,
-        advancePayment,
-        details: detailsPayload,
-      }),
-    });
-    if (res.ok) {
+    setSubmitting(true);
+    try {
+      const detailsPayload: Record<string, unknown> = { ...customDetails };
+      if (category === 'AIR_TICKET') {
+        detailsPayload.tripType = tripType;
+        detailsPayload.flightScope = flightScope;
+        detailsPayload.flightLegs = flightLegs;
+        detailsPayload.amountInWords = amountToWords(Number(sellingPrice) || 0, 'BDT');
+      } else if (category === 'AIRPORT_PICKUPS') {
+        detailsPayload.flightNo = flightNo;
+        detailsPayload.arrivalDateTime = arrivalDateTime;
+      } else if (category === 'DIGITAL_PRODUCTS') {
+        detailsPayload.digitalProductType = digitalProductType;
+      }
+
+      const res = await fetch(`${API_BASE}/operations/cases`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          customerId,
+          category,
+          applicationType,
+          destination:
+            destination.trim() ||
+            (category === 'AIR_TICKET'
+              ? flightLegs.map((l) => `${l.from}->${l.to}`).join(' / ')
+              : undefined),
+          supplierCost,
+          regularPrice,
+          discount,
+          sellingPrice,
+          advancePayment,
+          assignedEmployeeId: assignedEmployeeId || undefined,
+          commissionType,
+          commissionValue: commissionValue || undefined,
+          details: detailsPayload,
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json();
+        setError(data?.message ?? 'Failed to create service file.');
+        return;
+      }
+
       const created = await res.json();
-      setShowCreate(false);
-      setDestination('');
+
+      // Upload all attached checklist + custom documents (<= 2 MB)
+      const allUploads = [
+        ...Object.values(draftDocs),
+        ...customDraftDocs.map((c) => ({
+          docName: c.docName,
+          fileName: c.fileName,
+          dataUrl: c.dataUrl,
+        })),
+      ];
+      for (const doc of allUploads) {
+        await fetch(`${API_BASE}/operations/cases/${created.id}/documents`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            documentType: doc.docName,
+            fileName: doc.fileName,
+            dataUrl: doc.dataUrl,
+          }),
+        });
+      }
+
+      // Record initial passport/docs custody if checked
+      if (initHoldsPassport || initHoldsDocs) {
+        const cust = customers.find((c) => c.id === customerId);
+        await fetch(`${API_BASE}/operations/cases/${created.id}/custody`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            applicantName: cust?.fullName ?? 'Primary Applicant',
+            passportReceived: initHoldsPassport,
+            docsReceivedInOffice: initHoldsDocs,
+            officeHoldsPassport: initHoldsPassport,
+            officeHoldsDocs: initHoldsDocs,
+            deliveryRequired: false,
+            deliveryMethod: 'OFFICE_PICKUP',
+          }),
+        });
+      }
+
+      setDraftDocs({});
+      setCustomDraftDocs([]);
       setCustomDetails({});
+      setInitHoldsPassport(false);
+      setInitHoldsDocs(false);
+      setAssignedEmployeeId('');
+      setCommissionType('NONE');
+      setCommissionValue('');
+      setShowCreate(false);
       setNotice(
-        `Application ${created.caseCode} (${created.orderCode ?? ''}) created.`,
+        `Service File ${created.caseCode} (${created.orderCode ?? ''}) created with ${allUploads.length} uploaded document(s).`,
       );
       await loadAll();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSaveEditedPricing = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editPriceCase) return;
+    setError(null);
+    const res = await fetch(
+      `${API_BASE}/operations/cases/${editPriceCase.id}/pricing`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          regularPrice: editPricing.regularPrice || '0',
+          discount: editPricing.discount || '0',
+          sellingPrice: editPricing.sellingPrice || '0',
+          advancePayment: editPricing.advancePayment || '0',
+          supplierCost: editPricing.supplierCost || '0',
+          assignedEmployeeId: editPricing.assignedEmployeeId || undefined,
+          commissionType: editPricing.commissionType,
+          commissionValue: editPricing.commissionValue || undefined,
+        }),
+      },
+    );
+    if (res.ok) {
+      setNotice(`Updated pricing & commission for ${editPriceCase.caseCode}.`);
+      setEditPriceCase(null);
+      await loadAll();
     } else {
-      const data = await res.json();
-      setError(data?.message ?? 'Failed to create application.');
+      const data = await res.json().catch(() => null);
+      setError(data?.message ?? 'Failed to update pricing.');
+    }
+  };
+
+  const handleDeleteCase = async (c: ServiceCaseRow) => {
+    if (
+      !window.confirm(
+        `Delete service file ${c.caseCode} (${c.customer?.fullName ?? ''})? This cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    setError(null);
+    const res = await fetch(`${API_BASE}/operations/cases/${c.id}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (res.ok) {
+      setNotice(`Service file ${c.caseCode} deleted.`);
+      await loadAll();
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.message ?? 'Could not delete service file.');
+    }
+  };
+
+  const handleDeleteCaseDocument = async (docId: string, fileName: string) => {
+    if (!docsCase) return;
+    if (!window.confirm(`Remove document "${fileName}"?`)) return;
+    setError(null);
+    const res = await fetch(
+      `${API_BASE}/operations/cases/${docsCase.id}/documents/${docId}`,
+      {
+        method: 'DELETE',
+        credentials: 'include',
+      },
+    );
+    if (res.ok) {
+      setNotice(`Removed "${fileName}".`);
+      await openDocsDrawer(docsCase);
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.message ?? 'Could not remove document.');
     }
   };
 
@@ -372,10 +663,11 @@ function TravelOpsInner() {
   const handleChecklistUpload = async (
     templateName: string,
     file: File | undefined,
+    maxSizeMb = 2,
   ) => {
     if (!docsCase || !file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      setError(`"${file.name}" exceeds the 2 MB maximum upload limit.`);
+    if (file.size > maxSizeMb * 1024 * 1024) {
+      setError(`"${file.name}" exceeds the ${maxSizeMb} MB maximum upload limit.`);
       return;
     }
     setError(null);
@@ -392,6 +684,7 @@ function TravelOpsInner() {
             documentType: templateName,
             fileName: file.name,
             dataUrl: String(reader.result),
+            maxSizeMb,
           }),
         },
       );
@@ -407,8 +700,119 @@ function TravelOpsInner() {
     reader.readAsDataURL(file);
   };
 
-  const visibleCases =
-    activeCat === 'ALL' ? cases : cases.filter((c) => c.category === activeCat);
+  const handleUpdateDocReviewStatus = async (docId: string, reviewStatus: string) => {
+    if (!docsCase) return;
+    const res = await fetch(`${API_BASE}/documents/${docId}/review-status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ reviewStatus }),
+    });
+    if (res.ok) {
+      setNotice(`Updated document status to ${reviewStatus}.`);
+      await openDocsDrawer(docsCase);
+    }
+  };
+
+  const handleRestoreDocVersion = async (docId: string) => {
+    if (!docsCase) return;
+    const res = await fetch(`${API_BASE}/documents/${docId}/restore-version`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ reason: 'Restored via Travel Ops checklist' }),
+    });
+    if (res.ok) {
+      setNotice('Restored selected document version.');
+      await openDocsDrawer(docsCase);
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowCreate(false);
+        setDocsCase(null);
+        setStatusCase(null);
+        setCustodyCase(null);
+        setEditPriceCase(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const visibleCases = useMemo(() => {
+    const byCat =
+      activeCat === 'ALL' ? cases : cases.filter((c) => c.category === activeCat);
+    const q = tableSearch.trim().toLowerCase();
+    if (!q) return byCat;
+    return byCat.filter(
+      (c) =>
+        c.caseCode.toLowerCase().includes(q) ||
+        (c.orderCode ?? '').toLowerCase().includes(q) ||
+        (c.customer?.fullName ?? '').toLowerCase().includes(q) ||
+        (c.customer?.customerCode ?? '').toLowerCase().includes(q) ||
+        (c.customer?.phone ?? '').toLowerCase().includes(q) ||
+        (c.destination ?? '').toLowerCase().includes(q),
+    );
+  }, [cases, activeCat, tableSearch]);
+
+  const kpiStats = useMemo(() => {
+    const norm = (s: string) => s.trim().toUpperCase().replace(/\s+/g, '_');
+    const total = visibleCases.length;
+    const completed = visibleCases.filter((c) =>
+      ['COMPLETED', 'DELIVERED', 'APPROVED'].includes(norm(c.status)),
+    ).length;
+    const pendingDocs = visibleCases.filter((c) =>
+      [
+        'NEW',
+        'NEW_APPLICATION',
+        'INFORMATION_PENDING',
+        'DOCUMENTS_PENDING',
+        'ADDITIONAL_DOCUMENTS_REQUIRED',
+      ].includes(norm(c.status)),
+    ).length;
+    const totalMargin = visibleCases.reduce(
+      (sum, c) => sum + (Number(c.sellingPrice) - Number(c.supplierCost)),
+      0,
+    );
+    return { total, completed, pendingDocs, totalMargin };
+  }, [visibleCases]);
+
+  const sectorSalesDonut = useMemo(() => {
+    const palette = ['#E2136E', '#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4'];
+    const map = new Map<string, number>();
+    for (const c of visibleCases) {
+      const label = formatEnumLabel(c.category);
+      map.set(label, (map.get(label) ?? 0) + (Number(c.sellingPrice) || 0));
+    }
+    const items = Array.from(map.entries())
+      .map(([label, value], i) => ({
+        label,
+        value,
+        color: palette[i % palette.length],
+      }))
+      .sort((a, b) => b.value - a.value);
+    return items.length > 0 ? items : [{ label: 'No Revenue Yet', value: 0, color: '#94a3b8' }];
+  }, [visibleCases]);
+
+  const stageDonut = useMemo(() => {
+    const palette = ['#E2136E', '#10b981', '#2563eb', '#f59e0b', '#8b5cf6', '#64748b'];
+    const map = new Map<string, number>();
+    for (const c of visibleCases) {
+      const label = formatEnumLabel(c.status);
+      map.set(label, (map.get(label) ?? 0) + 1);
+    }
+    const items = Array.from(map.entries())
+      .map(([label, value], i) => ({
+        label,
+        value,
+        color: palette[i % palette.length],
+      }))
+      .sort((a, b) => b.value - a.value);
+    return items.length > 0 ? items : [{ label: 'No Files Yet', value: 0, color: '#94a3b8' }];
+  }, [visibleCases]);
 
   const docsCategoryDef = docsCase
     ? categories.find((cat) => cat.code === docsCase.category)
@@ -429,56 +833,154 @@ function TravelOpsInner() {
       return acc;
     }, {});
 
+  const pageCatDef = categories.find((c) => c.code === activeCat);
+
   return (
-    <AppShell title="Services & Applications">
+    <AppShell title={activeCat === 'ALL' ? 'Services & Client Files' : pageCatDef?.name ?? formatEnumLabel(activeCat)}>
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4 print:hidden">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
             <Plane className="h-6 w-6 text-[#E2136E]" />
-            Service Sectors, Client Files &amp; Passport Custody
+            {activeCat === 'ALL'
+              ? 'Services & Client Files'
+              : pageCatDef?.name ?? formatEnumLabel(activeCat)}
           </h1>
-          <p className="text-xs text-slate-500">
-            Dedicated modules for Visa, Air Ticket, Students File (Bangladesh &amp; Malaysia), Foreign Medical, Digital Products &amp; Airport Pickups.
-          </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => setShowCreate((v) => !v)}
-          className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f]"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          New Service File
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/crm/new"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#E2136E] bg-white px-4 text-xs font-semibold text-[#E2136E] shadow-sm hover:bg-pink-50"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            Add Client
+          </Link>
+          <button
+            type="button"
+            onClick={() => setShowCreate(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            New Service File
+          </button>
+        </div>
       </div>
 
-      {/* Dedicated Sector Tabs */}
-      <div className="mb-5 flex flex-wrap gap-1.5 print:hidden">
-        <button
-          type="button"
-          onClick={() => setActiveCat('ALL')}
-          className={`rounded-xl px-3 py-1.5 text-xs font-semibold ${
-            activeCat === 'ALL'
-              ? 'bg-[#E2136E] text-white'
-              : 'border border-slate-200 bg-white text-slate-600'
-          }`}
-        >
-          All Sectors ({cases.length})
-        </button>
-        {categories.map((cat) => (
+      {authNeeded && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900 print:hidden">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-amber-600" />
+            Please sign in to load live Customers, Categories, and Service Files from the database.
+          </span>
+          <Link
+            href="/login"
+            className="rounded-lg bg-[#E2136E] px-3 py-1.5 text-white hover:bg-[#c8105f]"
+          >
+            Sign In Now
+          </Link>
+        </div>
+      )}
+
+      {/* Apple-Style KPI Summary Strip + Search */}
+      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4 print:hidden">
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Total Files
+          </div>
+          <div className="mt-1 text-2xl font-extrabold text-slate-900">
+            {kpiStats.total}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Pending / New
+          </div>
+          <div className="mt-1 text-2xl font-extrabold text-amber-600">
+            {kpiStats.pendingDocs}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Approved / Delivered
+          </div>
+          <div className="mt-1 text-2xl font-extrabold text-emerald-600">
+            {kpiStats.completed}
+          </div>
+        </div>
+        <div className="rounded-2xl border border-slate-200/80 bg-white p-4 shadow-sm">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Net Margin
+          </div>
+          <div className="mt-1 text-2xl font-extrabold text-[#E2136E]">
+            ৳{kpiStats.totalMargin.toLocaleString()}
+          </div>
+        </div>
+      </div>
+
+      {/* Pipeline & Sales Donut Charts */}
+      {visibleCases.length > 0 && (
+        <div className="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-2 print:hidden">
+          <InteractiveDonutCard
+            title="Sector Sales Revenue"
+            totalLabel="Total Selling"
+            size={180}
+            strokeWidth={22}
+            data={sectorSalesDonut}
+          />
+          <InteractiveDonutCard
+            title="Files by Processing Stage"
+            totalLabel="Total Files"
+            valuePrefix=""
+            size={180}
+            strokeWidth={22}
+            data={stageDonut}
+          />
+        </div>
+      )}
+
+      {/* Dedicated Sector Tabs & Quick Search */}
+      <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between print:hidden">
+        <div className="flex gap-1.5 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible">
           <button
-            key={cat.id}
             type="button"
-            onClick={() => setActiveCat(cat.code)}
-            className={`rounded-xl px-3 py-1.5 text-xs font-semibold ${
-              activeCat === cat.code
-                ? 'bg-[#E2136E] text-white'
-                : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
+            onClick={() => setActiveCat('ALL')}
+            className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              activeCat === 'ALL'
+                ? 'bg-[#E2136E] text-white shadow-sm'
+                : 'border border-slate-200 bg-white text-slate-600 hover:border-slate-300'
             }`}
           >
-            {cat.name}
+            All Sectors ({cases.length})
           </button>
-        ))}
+          {categories.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => {
+                setActiveCat(cat.code);
+                setCategory(cat.code);
+              }}
+              className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                activeCat === cat.code
+                  ? 'bg-[#E2136E] text-white shadow-sm'
+                  : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
+              }`}
+            >
+              {cat.name}
+            </button>
+          ))}
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+          <input
+            type="text"
+            value={tableSearch}
+            onChange={(e) => setTableSearch(e.target.value)}
+            placeholder="Search case, client, phone..."
+            className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-800 shadow-sm outline-none focus:border-[#E2136E]"
+          />
+        </div>
       </div>
 
       {notice && (
@@ -499,54 +1001,83 @@ function TravelOpsInner() {
       )}
 
       {showCreate && (
-        <form
-          onSubmit={createApplication}
-          className="mb-6 space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm print:hidden"
-        >
-          <h2 className="text-sm font-bold text-slate-900">
-            Create New Service File ({activeCategoryDef?.name ?? category})
-          </h2>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-xs sm:p-6 print:hidden">
+          <form
+            onSubmit={createApplication}
+            className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+              <div>
+                <h2 className="text-base font-extrabold text-slate-900">
+                  New Service File — {activeCategoryDef?.name ?? formatEnumLabel(category)}
+                </h2>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setShowCreate(false)}
+                className="rounded-full p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-            <select
-              value={customerId}
-              onChange={(e) => setCustomerId(e.target.value)}
-              className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs"
-            >
-              {customers.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.customerCode} — {c.fullName}
-                </option>
-              ))}
-            </select>
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs"
-            >
-              {categories.map((cat) => (
-                <option key={cat.id} value={cat.code}>
-                  {cat.name}
-                </option>
-              ))}
-            </select>
-            <select
-              value={applicationType}
-              onChange={(e) => setApplicationType(e.target.value)}
-              className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs"
-            >
-              <option value="SINGLE">Single-Person</option>
-              <option value="MULTIPLE">Multiple-Person</option>
-              <option value="FAMILY">Family</option>
-              <option value="GROUP">Group</option>
-            </select>
-            <input
-              value={destination}
-              onChange={(e) => setDestination(e.target.value)}
-              placeholder="Country / Destination (e.g. Dubai, Malaysia)"
-              className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs"
-            />
-          </div>
+            <div className="flex-1 space-y-5 overflow-y-auto p-6">
+              <OldCustomerAutoFillCard
+                customers={customers}
+                selectedCustomerId={customerId}
+                onSelectCustomerId={setCustomerId}
+                onLoadedDetail={setAutoFilledDetail}
+              />
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    Service Category *
+                  </label>
+                  <select
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium"
+                  >
+                    {categories.map((cat) => (
+                      <option key={cat.id} value={cat.code}>
+                        {cat.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    Application Type *
+                  </label>
+                  <select
+                    value={applicationType}
+                    onChange={(e) => setApplicationType(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium"
+                  >
+                    <option value="SINGLE">Single-Person</option>
+                    <option value="MULTIPLE">
+                      Multiple-Person
+                      {autoFilledDetail?.applicants && autoFilledDetail.applicants.length > 1
+                        ? ` (${autoFilledDetail.applicants.length} saved)`
+                        : ''}
+                    </option>
+                    <option value="FAMILY">Family</option>
+                    <option value="GROUP">Group</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    Country / Destination
+                  </label>
+                  <SearchableCountrySelect
+                    value={destination}
+                    onChange={setDestination}
+                    placeholder="Select Country"
+                  />
+                </div>
+              </div>
 
           {/* Dedicated Air Ticket Trip Section (#34-#45) */}
           {category === 'AIR_TICKET' && (
@@ -687,92 +1218,220 @@ function TravelOpsInner() {
             </div>
           )}
 
-          {/* Pricing: Regular, Discount, Net Selling, Advance, Supplier Cost */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-                Regular Price
+          {/* Documents & Physical Custody Section */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-end gap-4 text-xs font-medium text-slate-700">
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={initHoldsPassport}
+                  onChange={(e) => setInitHoldsPassport(e.target.checked)}
+                  className="h-4 w-4 accent-[#E2136E]"
+                />
+                Office Holds Passport
               </label>
-              <input
-                value={regularPrice}
-                onChange={(e) => setRegularPrice(e.target.value)}
-                type="number"
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-                Discount (Customised)
+              <label className="inline-flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={initHoldsDocs}
+                  onChange={(e) => setInitHoldsDocs(e.target.checked)}
+                  className="h-4 w-4 accent-[#E2136E]"
+                />
+                Office Holds Original Docs
               </label>
-              <input
-                value={discount}
-                onChange={(e) => setDiscount(e.target.value)}
-                type="number"
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs"
-              />
             </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-                Total Selling Price
-              </label>
-              <input
-                value={sellingPrice}
-                onChange={(e) => setSellingPrice(e.target.value)}
-                type="number"
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-                Advance Payment
-              </label>
-              <input
-                value={advancePayment}
-                onChange={(e) => setAdvancePayment(e.target.value)}
-                type="number"
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-                Supplier Cost
-              </label>
-              <input
-                value={supplierCost}
-                onChange={(e) => setSupplierCost(e.target.value)}
-                type="number"
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs"
-              />
-            </div>
+
+            <DocumentChecklistGrid
+              countryLabel={destination || 'Selected Country'}
+              docsList={createDocsList}
+              uploadedMap={draftDocs}
+              onUploadDoc={(docName, item) =>
+                setDraftDocs((prev) => ({ ...prev, [docName]: item }))
+              }
+              onRemoveDoc={(docName) =>
+                setDraftDocs((prev) => {
+                  const next = { ...prev };
+                  delete next[docName];
+                  return next;
+                })
+              }
+              customDocs={customDraftDocs}
+              onAddCustomDoc={(item) =>
+                setCustomDraftDocs((prev) => [...prev, item])
+              }
+              onRemoveCustomDoc={(id) =>
+                setCustomDraftDocs((prev) => prev.filter((x) => x.id !== id))
+              }
+              onError={(msg) => setError(msg)}
+            />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-            <span>
-              In Words:{' '}
-              <strong>{amountToWords(Number(sellingPrice) || 0, 'BDT')}</strong>
-            </span>
-            <button
-              type="submit"
-              className="inline-flex h-9 items-center justify-center rounded-xl bg-[#E2136E] px-5 text-xs font-semibold text-white hover:bg-[#c8105f]"
-            >
-              Save Service File
-            </button>
-          </div>
-        </form>
+          <PricingAndCommissionSection
+            value={{
+              regularPrice,
+              discount,
+              sellingPrice,
+              advancePayment,
+              supplierCost,
+              assignedEmployeeId,
+              commissionType,
+              commissionValue,
+            }}
+            onChange={(next) => {
+              setRegularPrice(next.regularPrice);
+              setDiscount(next.discount);
+              setSellingPrice(next.sellingPrice);
+              setAdvancePayment(next.advancePayment);
+              setSupplierCost(next.supplierCost);
+              setAssignedEmployeeId(next.assignedEmployeeId);
+              setCommissionType(next.commissionType);
+              setCommissionValue(next.commissionValue);
+            }}
+            employees={employees}
+          />
+
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/80 px-6 py-4 text-xs text-slate-600">
+              <span>
+                In Words:{' '}
+                <strong>{amountToWords(Number(sellingPrice) || 0, 'BDT')}</strong>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreate(false)}
+                  className="inline-flex h-9 items-center justify-center rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="inline-flex h-9 items-center justify-center rounded-xl bg-[#E2136E] px-5 text-xs font-semibold text-white hover:bg-[#c8105f] disabled:opacity-50"
+                >
+                  {submitting ? 'Saving File & Documents...' : 'Save Service File'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
       )}
 
-      {/* Service Files Table */}
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm print:hidden">
+      {/* Mobile Cards View (Zero horizontal overflow) */}
+      <div className="space-y-3 md:hidden print:hidden">
+        {visibleCases.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-400">
+            No files in this sector yet.
+          </div>
+        ) : (
+          visibleCases.map((c) => {
+            const selling = Number(c.sellingPrice) || 0;
+            const adv = Number(c.advancePayment) || 0;
+            const due = Math.max(0, selling - adv);
+            const margin = selling - Number(c.supplierCost);
+            return (
+              <div
+                key={`mob-${c.id}`}
+                className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="tabular-nums text-xs font-bold text-[#E2136E]">
+                      {c.caseCode}
+                    </div>
+                    <div className="tabular-nums text-[10px] text-slate-500">
+                      {c.orderCode} • {formatEnumLabel(c.applicationType)}
+                    </div>
+                  </div>
+                  <span className="rounded-full bg-pink-50 px-2.5 py-0.5 text-[10px] font-semibold text-[#E2136E]">
+                    {formatEnumLabel(c.status)}
+                  </span>
+                </div>
+                <Link
+                  href={`/crm/${c.customer.id}`}
+                  prefetch={false}
+                  className="mt-2 block text-sm font-bold text-slate-900 hover:text-[#E2136E]"
+                >
+                  {c.customer?.fullName}
+                </Link>
+                <div className="mt-0.5 text-xs text-slate-500">
+                  {formatEnumLabel(c.category)} • {c.destination ?? 'Global'}
+                </div>
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs">
+                  <div>
+                    <span className="font-bold text-slate-900">৳{selling.toLocaleString()}</span>
+                    <span className="ml-1.5 text-[11px] font-semibold text-emerald-600">
+                      (Margin ৳{margin.toLocaleString()})
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-rose-600">
+                    {due === 0 ? 'Paid' : `Due ৳${due.toLocaleString()}`}
+                  </span>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditPriceCase(c);
+                      setEditPricing({
+                        regularPrice: String(Number(c.regularPrice ?? c.sellingPrice) || 0),
+                        discount: String(Number(c.discount) || 0),
+                        sellingPrice: String(Number(c.sellingPrice) || 0),
+                        advancePayment: String(Number(c.advancePayment) || 0),
+                        supplierCost: String(Number(c.supplierCost) || 0),
+                        assignedEmployeeId: '',
+                        commissionType: 'NONE',
+                        commissionValue: '',
+                      });
+                    }}
+                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                  >
+                    Price
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openDocsDrawer(c)}
+                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                  >
+                    Docs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStatusCase(c);
+                      setNewStatus(c.status);
+                    }}
+                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                  >
+                    Timeline
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPrintCase(c)}
+                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
+                  >
+                    Print
+                  </button>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* Service Files Table (Desktop) */}
+      <div className="hidden overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm md:block print:hidden">
+        <div className="overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>
               <th className="px-4 py-3 font-semibold">App / Order ID</th>
               <th className="px-4 py-3 font-semibold">Customer</th>
               <th className="px-4 py-3 font-semibold">Sector &amp; Country</th>
-              <th className="px-4 py-3 font-semibold">Rupok File Time</th>
+              <th className="px-4 py-3 font-semibold">Processing Age</th>
               <th className="px-4 py-3 font-semibold">Selling / Margin</th>
               <th className="px-4 py-3 font-semibold">Stage</th>
-              <th className="px-4 py-3 font-semibold">Actions</th>
+              <th className="px-4 py-3 font-semibold text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -784,61 +1443,82 @@ function TravelOpsInner() {
               </tr>
             ) : (
               visibleCases.map((c) => {
-                const margin = Number(c.sellingPrice) - Number(c.supplierCost);
+                const selling = Number(c.sellingPrice) || 0;
+                const adv = Number(c.advancePayment) || 0;
+                const due = Math.max(0, selling - adv);
+                const margin = selling - Number(c.supplierCost);
                 return (
                   <tr key={c.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3">
-                      <div className="font-mono font-bold text-[#E2136E]">
+                      <div className="tabular-nums font-bold tracking-tight text-[#E2136E]">
                         {c.caseCode}
                       </div>
-                      <div className="font-mono text-[10px] text-slate-500">
-                        {c.orderCode} ({c.applicationType})
+                      <div className="tabular-nums text-[10px] font-medium text-slate-500">
+                        {c.orderCode} ({formatEnumLabel(c.applicationType)})
                       </div>
                     </td>
                     <td className="px-4 py-3">
                       <Link
                         href={`/crm/${c.customer.id}`}
+                        prefetch={false}
                         className="font-semibold text-slate-900 hover:text-[#E2136E]"
                       >
                         {c.customer?.fullName}
                       </Link>
-                      <div className="font-mono text-[10px] text-slate-500">
+                      <div className="tabular-nums text-[10px] font-medium text-slate-500">
                         {c.customer?.customerCode}
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="font-semibold text-slate-800">{c.category}</div>
+                      <div className="font-semibold text-slate-800">
+                        {formatEnumLabel(c.category)}
+                      </div>
                       <div className="text-[11px] text-slate-500">
                         {c.destination ?? 'Global'}
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 tabular-nums text-[11px] font-semibold text-slate-700">
                         <Clock className="h-3 w-3 text-[#E2136E]" />
                         {formatElapsed(c.createdAt)}
                       </span>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="font-semibold text-slate-900">
-                        ৳{Number(c.sellingPrice).toLocaleString()}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-slate-900">
+                          ৳{selling.toLocaleString()}
+                        </span>
+                        {selling > 0 && (
+                          <span
+                            className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                              due === 0
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : adv > 0
+                                  ? 'bg-amber-50 text-amber-700'
+                                  : 'bg-rose-50 text-rose-700'
+                            }`}
+                          >
+                            {due === 0 ? 'Paid' : `Due ৳${due.toLocaleString()}`}
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] font-bold text-emerald-600">
                         Margin: ৳{margin.toLocaleString()}
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      <span className="rounded-full bg-pink-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#E2136E]">
-                        {c.status}
+                      <span className="whitespace-nowrap rounded-full bg-pink-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#E2136E]">
+                        {formatEnumLabel(c.status)}
                       </span>
                     </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1.5">
+                    <td className="px-4 py-3 text-right">
+                      <div className="relative inline-flex items-center justify-end gap-1.5">
                         <button
                           type="button"
                           onClick={() => openDocsDrawer(c)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
                         >
-                          <FileUp className="h-3 w-3" /> Docs (2MB)
+                          <FileUp className="h-3 w-3" /> Docs
                         </button>
                         <button
                           type="button"
@@ -846,30 +1526,76 @@ function TravelOpsInner() {
                             setStatusCase(c);
                             setNewStatus(c.status);
                           }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
                         >
                           <ClipboardList className="h-3 w-3" /> Timeline
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            setCustodyCase(c);
-                            setCustodyName(c.customer?.fullName ?? '');
-                            setLatestBarcode(
-                              c.passportCustody?.[0]?.barcodeCode ?? null,
-                            );
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                          aria-label={`More actions for ${c.caseCode}`}
+                          onClick={() =>
+                            setOpenRowMenuId((prev) => (prev === c.id ? null : c.id))
+                          }
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E] hover:text-[#E2136E]"
                         >
-                          <PackageCheck className="h-3 w-3" /> Custody
+                          <MoreHorizontal className="h-3.5 w-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => setPrintCase(c)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
-                        >
-                          <Printer className="h-3 w-3" /> 2-Copy Print
-                        </button>
+                        {openRowMenuId === c.id && (
+                          <div className="absolute right-0 top-8 z-30 w-44 rounded-xl border border-slate-200 bg-white p-1.5 text-left text-xs shadow-xl">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenRowMenuId(null);
+                                setEditPriceCase(c);
+                                setEditPricing({
+                                  regularPrice: String(Number(c.regularPrice ?? c.sellingPrice) || 0),
+                                  discount: String(Number(c.discount) || 0),
+                                  sellingPrice: String(Number(c.sellingPrice) || 0),
+                                  advancePayment: String(Number(c.advancePayment) || 0),
+                                  supplierCost: String(Number(c.supplierCost) || 0),
+                                  assignedEmployeeId: '',
+                                  commissionType: 'NONE',
+                                  commissionValue: '',
+                                });
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Coins className="h-3.5 w-3.5 text-slate-500" /> Edit Price
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenRowMenuId(null);
+                                setCustodyCase(c);
+                                setCustodyName(c.customer?.fullName ?? '');
+                                setLatestBarcode(c.passportCustody?.[0]?.barcodeCode ?? null);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <PackageCheck className="h-3.5 w-3.5 text-slate-500" /> Passport Custody
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenRowMenuId(null);
+                                setPrintCase(c);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                            >
+                              <Printer className="h-3.5 w-3.5 text-slate-500" /> 2-Copy Print
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOpenRowMenuId(null);
+                                handleDeleteCase(c);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-semibold text-rose-600 hover:bg-rose-50"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" /> Delete File
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -878,7 +1604,57 @@ function TravelOpsInner() {
             )}
           </tbody>
         </table>
+        </div>
       </div>
+
+      {/* Quick Price & Employee Commission Modal */}
+      {editPriceCase && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
+          <form
+            onSubmit={handleSaveEditedPricing}
+            className="w-full max-w-2xl rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  Update Price &amp; Employee Commission — {editPriceCase.caseCode}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {editPriceCase.customer?.fullName} • {formatEnumLabel(editPriceCase.category)}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setEditPriceCase(null)}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <PricingAndCommissionSection
+              value={editPricing}
+              onChange={setEditPricing}
+              employees={employees}
+            />
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditPriceCase(null)}
+                className="h-9 rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="h-9 rounded-xl bg-[#E2136E] px-5 text-xs font-semibold text-white hover:bg-[#c8105f]"
+              >
+                Save Pricing &amp; Commission
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* 2 MB Checklist Document Upload Modal */}
       {docsCase && (
@@ -890,15 +1666,92 @@ function TravelOpsInner() {
                   Document Checklist (Max 2 MB/file) — {docsCase.caseCode}
                 </h3>
                 <p className="text-[11px] text-slate-500">
-                  Sector: {docsCase.category} • Country:{' '}
-                  {docsCase.destination ?? 'All Countries'} (Controlled by Admin Config Center)
+                  {formatEnumLabel(docsCase.category)} • {docsCase.destination ?? 'All Countries'}
                 </p>
               </div>
-              <button type="button" onClick={() => setDocsCase(null)}>
-                <X className="h-4 w-4 text-slate-500" />
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setDocsCase(null)}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
               </button>
             </div>
             <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
+              {caseDocs.length > 0 && (
+                <div className="space-y-2">
+                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
+                    Uploaded Documents ({caseDocs.length})
+                  </div>
+                  <div className="grid grid-cols-1 gap-2">
+                    {caseDocs.map((d) => (
+                      <div
+                        key={d.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-bold text-slate-900">
+                            <span className="truncate">{d.documentType}</span>
+                            <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-700 border border-slate-200">
+                              v{d.version ?? 1}
+                            </span>
+                            {d.isCurrentVersion === false && (
+                              <span className="text-[10px] font-semibold text-amber-700">
+                                (History)
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[11px] text-slate-600">
+                            {d.fileName} • {(d.fileSizeBytes / 1024).toFixed(0)} KB
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            value={d.reviewStatus ?? 'UPLOADED'}
+                            onChange={(e) => handleUpdateDocReviewStatus(d.id, e.target.value)}
+                            className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[10.5px] font-bold text-slate-700"
+                          >
+                            <option value="UPLOADED">UPLOADED</option>
+                            <option value="UNDER_REVIEW">UNDER_REVIEW</option>
+                            <option value="VERIFIED">VERIFIED</option>
+                            <option value="REJECTED">REJECTED</option>
+                            <option value="EXPIRED">EXPIRED</option>
+                            <option value="REUPLOAD_REQUIRED">REUPLOAD_REQUIRED</option>
+                            <option value="NOT_APPLICABLE">NOT_APPLICABLE</option>
+                          </select>
+                          {d.isCurrentVersion === false && (
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreDocVersion(d.id)}
+                              className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[10.5px] font-bold text-amber-800"
+                            >
+                              Restore
+                            </button>
+                          )}
+                          <a
+                            href={`${API_BASE}/documents/${d.id}/file`}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700"
+                          >
+                            View
+                          </a>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${d.fileName}`}
+                            onClick={() => handleDeleteCaseDocument(d.id, d.fileName)}
+                            className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-100"
+                            title="Delete Document"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {Object.entries(groupedTemplates).map(([section, tpls]) => (
                 <div key={section} className="space-y-2">
                   <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#E2136E]">
@@ -928,13 +1781,13 @@ function TravelOpsInner() {
                         <label className="cursor-pointer rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800">
                           {uploadingDoc === tpl.name
                             ? 'Uploading...'
-                            : 'Upload (≤2MB)'}
+                            : `Upload (≤${tpl.maxSizeMb}MB)`}
                           <input
                             type="file"
                             accept=".pdf,.jpg,.jpeg,.png"
                             className="hidden"
                             onChange={(e) =>
-                              handleChecklistUpload(tpl.name, e.target.files?.[0])
+                              handleChecklistUpload(tpl.name, e.target.files?.[0], tpl.maxSizeMb)
                             }
                           />
                         </label>
@@ -964,8 +1817,13 @@ function TravelOpsInner() {
               <h3 className="text-sm font-bold text-slate-900">
                 Update 18-Stage Progress — {statusCase.caseCode}
               </h3>
-              <button type="button" onClick={() => setStatusCase(null)}>
-                <X className="h-4 w-4 text-slate-400" />
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setStatusCase(null)}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
               </button>
             </div>
             <div className="space-y-3 text-xs">
@@ -976,7 +1834,7 @@ function TravelOpsInner() {
               >
                 {APPLICATION_STAGES.map((st) => (
                   <option key={st} value={st}>
-                    {st}
+                    {formatEnumLabel(st)}
                   </option>
                 ))}
               </select>
@@ -994,7 +1852,7 @@ function TravelOpsInner() {
               />
               <div>
                 <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-                  Next Follow-Up Date &amp; Time (Rupok Progress Timer)
+                  Next Follow-Up Date &amp; Time
                 </label>
                 <input
                   type="datetime-local"
@@ -1003,12 +1861,27 @@ function TravelOpsInner() {
                   className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
                 />
               </div>
-              <button
-                type="submit"
-                className="h-9 w-full rounded-xl bg-[#E2136E] font-semibold text-white"
-              >
-                Record Timeline Update
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="submit"
+                  className="h-9 flex-1 rounded-xl bg-[#E2136E] px-4 font-semibold text-white hover:bg-[#c8105f]"
+                >
+                  Record Timeline Update
+                </button>
+                {statusCase.customer?.phone && (
+                  <a
+                    href={`https://wa.me/${statusCase.customer.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
+                      `Hello ${statusCase.customer.fullName}, your Fly Foreign file ${statusCase.caseCode} is now at stage: ${formatEnumLabel(newStatus)}.`,
+                    )}`}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 font-semibold text-emerald-700 hover:bg-emerald-100"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    WhatsApp
+                  </a>
+                )}
+              </div>
             </div>
           </form>
         </div>
@@ -1119,7 +1992,7 @@ function TravelOpsInner() {
         </div>
       )}
 
-      {/* 2-Copy File Print Modal (#13: প্রতিটি ফাইল ২ টি করে প্রিন্ট হবে) */}
+      {/* 2-Copy File Print Modal (#13) */}
       {printCase && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 p-4 print:static print:bg-white print:p-0">
           <div className="mx-auto max-w-3xl space-y-6 rounded-2xl bg-white p-6 shadow-2xl print:space-y-0 print:p-0 print:shadow-none">
@@ -1188,6 +2061,16 @@ function TravelOpsInner() {
           </div>
         </div>
       )}
+      <CustomerRegistrationModal
+        open={showAddClient}
+        onClose={() => setShowAddClient(false)}
+        relationships={relationships}
+        onSuccess={async (msg, newCustId) => {
+          setNotice(msg);
+          if (newCustId) setCustomerId(newCustId);
+          await loadAll();
+        }}
+      />
     </AppShell>
   );
 }

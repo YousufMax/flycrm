@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   Req,
@@ -98,5 +99,44 @@ export class DocumentsController {
     @Param('id') id: string,
   ) {
     return this.documentsService.restoreFromTrash(req.user.tenantId, req.user.userId, id);
+  }
+
+  @Patch(':id/review-status')
+  @RequirePermission('documents', PermissionAction.EDIT)
+  updateReviewStatus(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { reviewStatus: string; changeReason?: string; expiresAt?: string | null },
+  ) {
+    return this.documentsService.updateReviewStatus(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body,
+    );
+  }
+
+  @Get(':id/versions')
+  @RequirePermission('documents', PermissionAction.VIEW)
+  listVersions(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.documentsService.listVersionHistory(req.user.tenantId, id);
+  }
+
+  @Post(':id/restore-version')
+  @RequirePermission('documents', PermissionAction.EDIT)
+  restoreVersion(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { reason?: string },
+  ) {
+    return this.documentsService.restoreOlderVersion(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body?.reason,
+    );
   }
 }

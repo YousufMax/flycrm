@@ -1,9 +1,12 @@
 import { Module } from '@nestjs/common';
-import { OperationsController } from './operations.controller';
+import {
+  OperationsController,
+  PublicOperationsTrackController,
+} from './operations.controller';
 import { OperationsService } from './operations.service';
 
 @Module({
-  controllers: [OperationsController],
+  controllers: [OperationsController, PublicOperationsTrackController],
   providers: [OperationsService],
   exports: [OperationsService],
 })

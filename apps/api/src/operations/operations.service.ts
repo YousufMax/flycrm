@@ -6,12 +6,17 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { UserCategory } from '@fly-foreign/shared';
-import { randomBytes } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  canViewSensitiveMedical,
+  resolveResourceScope,
+  validateBinaryFileSignature,
+} from '../rbac/scope.util';
 
 export const CUSTOMER_PHOTOS_ROOT = path.resolve(
   process.cwd(),
@@ -113,22 +118,37 @@ export class OperationsService {
       customerType?: string;
       applicationType?: string;
       status?: string;
+      branchId?: string;
       dateFrom?: string;
       dateTo?: string;
       sortBy?: string;
       sortOrder?: string;
     },
+    user?: AuthenticatedUser,
   ) {
     const page = Math.max(1, Number(query.page) || 1);
-    const limit = Math.min(100, Math.max(1, Number(query.limit) || 15));
+    const limit = Math.min(200, Math.max(1, Number(query.limit) || 15));
     const skip = (page - 1) * limit;
+    const scope = resolveResourceScope(user, 'crm', query.branchId);
 
-    const where: Prisma.CustomerWhereInput = { tenantId };
+    const where: Prisma.CustomerWhereInput = {
+      tenantId,
+      status:
+        query.status && query.status !== 'ALL'
+          ? query.status
+          : { not: 'MERGED_ARCHIVED' },
+    };
     if (query.customerType && query.customerType !== 'ALL') {
       where.customerType = query.customerType;
     }
-    if (query.status && query.status !== 'ALL') {
-      where.status = query.status;
+    if (scope.enforcedBranchId) {
+      where.OR = [
+        { assignedBranchId: scope.enforcedBranchId },
+        { serviceCases: { some: { branchId: scope.enforcedBranchId } } },
+      ];
+    }
+    if (scope.ownUserIdOnly) {
+      where.assignedEmployeeId = scope.ownUserIdOnly;
     }
     if (query.applicationType && query.applicationType !== 'ALL') {
       where.serviceCases = {
@@ -145,7 +165,7 @@ export class OperationsService {
     }
     if (query.search && query.search.trim()) {
       const q = query.search.trim();
-      where.OR = [
+      const searchClauses: Prisma.CustomerWhereInput[] = [
         { fullName: { contains: q, mode: 'insensitive' } },
         { phone: { contains: q, mode: 'insensitive' } },
         { whatsappNumber: { contains: q, mode: 'insensitive' } },
@@ -163,6 +183,7 @@ export class OperationsService {
           },
         },
       ];
+      where.AND = [...(Array.isArray(where.AND) ? where.AND : []), { OR: searchClauses }];
     }
 
     const sortOrder: Prisma.SortOrder =
@@ -195,14 +216,24 @@ export class OperationsService {
               id: true,
               caseCode: true,
               orderCode: true,
+              branchId: true,
               applicationType: true,
               category: true,
               status: true,
               sellingPrice: true,
+              advancePayment: true,
               createdAt: true,
+              invoices: {
+                where: { isCancelled: false },
+                select: {
+                  totalAmount: true,
+                  paidAmount: true,
+                  status: true,
+                },
+              },
             },
             orderBy: { createdAt: 'desc' },
-            take: 3,
+            take: 10,
           },
           applicants: {
             select: {
@@ -253,24 +284,69 @@ export class OperationsService {
           .filter((id): id is string => Boolean(id)),
       ),
     );
-    const employees =
+    const [users, empProfiles, branches] = await Promise.all([
       employeeIds.length > 0
-        ? await this.prisma.user.findMany({
+        ? this.prisma.user.findMany({
             where: { id: { in: employeeIds } },
-            select: {
-              id: true,
-              username: true,
-            },
+            select: { id: true, username: true },
           })
-        : [];
-    const empMap = new Map(employees.map((e) => [e.id, e.username]));
+        : Promise.resolve([]),
+      employeeIds.length > 0
+        ? this.prisma.employeeProfile.findMany({
+            where: {
+              OR: [
+                { id: { in: employeeIds } },
+                { userId: { in: employeeIds } },
+              ],
+            },
+            select: { id: true, userId: true, fullName: true },
+          })
+        : Promise.resolve([]),
+      this.prisma.branch.findMany({
+        where: { tenantId },
+        select: { id: true, name: true },
+      }),
+    ]);
 
-    const items = customers.map((c) => ({
-      ...c,
-      assignedEmployeeName: c.assignedEmployeeId
-        ? empMap.get(c.assignedEmployeeId) ?? null
-        : null,
-    }));
+    const empMap = new Map<string, string>();
+    for (const u of users) empMap.set(u.id, u.username);
+    for (const ep of empProfiles) {
+      empMap.set(ep.id, ep.fullName);
+      empMap.set(ep.userId, ep.fullName);
+    }
+    const branchMap = new Map(branches.map((b) => [b.id, b.name]));
+
+    const items = customers.map((c) => {
+      let totalInvoiced = 0;
+      let totalPaid = 0;
+      const categoriesSet = new Set<string>();
+      for (const sc of c.serviceCases) {
+        categoriesSet.add(sc.category);
+        if (sc.invoices && sc.invoices.length > 0) {
+          for (const inv of sc.invoices) {
+            totalInvoiced += Number(inv.totalAmount || 0);
+            totalPaid += Number(inv.paidAmount || 0);
+          }
+        } else {
+          totalInvoiced += Number(sc.sellingPrice || 0);
+          totalPaid += Number(sc.advancePayment || 0);
+        }
+      }
+      const resolvedBranchId =
+        c.assignedBranchId ?? c.serviceCases[0]?.branchId ?? null;
+      return {
+        ...c,
+        assignedEmployeeName: c.assignedEmployeeId
+          ? empMap.get(c.assignedEmployeeId) ?? null
+          : null,
+        branchName: resolvedBranchId ? branchMap.get(resolvedBranchId) ?? null : null,
+        totalInvoiced,
+        totalPaid,
+        dueAmount: Math.max(0, totalInvoiced - totalPaid),
+        latestApplicationStatus: c.serviceCases[0]?.status ?? null,
+        applicationCategories: Array.from(categoriesSet),
+      };
+    });
 
     return {
       stats: {
@@ -327,6 +403,13 @@ export class OperationsService {
       createOrder?: boolean;
       orderCategory?: string;
       orderDestination?: string;
+      regularPrice?: string;
+      discount?: string;
+      sellingPrice?: string;
+      advancePayment?: string;
+      supplierCost?: string;
+      commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
+      commissionValue?: string;
       applicants?: Array<{
         title?: string;
         firstName?: string;
@@ -396,7 +479,7 @@ export class OperationsService {
           lastName: input.lastName,
           fullName: input.fullName,
           gender: input.gender,
-          dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null,
+          dateOfBirth: input.dateOfBirth && !Number.isNaN(Date.parse(input.dateOfBirth)) ? new Date(input.dateOfBirth) : null,
           nationality: input.nationality,
           country: input.country,
           city: input.city,
@@ -435,13 +518,14 @@ export class OperationsService {
               lastName: app.lastName,
               fullName: app.fullName,
               relationship: app.relationship || 'Self',
-              dateOfBirth: app.dateOfBirth ? new Date(app.dateOfBirth) : null,
+              dateOfBirth: app.dateOfBirth && !Number.isNaN(Date.parse(app.dateOfBirth)) ? new Date(app.dateOfBirth) : null,
               gender: app.gender,
               nationality: app.nationality ?? input.nationality,
               passportNumber: app.passportNumber,
-              passportExpiry: app.passportExpiry
-                ? new Date(app.passportExpiry)
-                : null,
+              passportExpiry:
+                app.passportExpiry && !Number.isNaN(Date.parse(app.passportExpiry))
+                  ? new Date(app.passportExpiry)
+                  : null,
               countryCode: app.countryCode ?? input.countryCode ?? '+880',
               phone: app.phone,
               email: app.email,
@@ -461,7 +545,7 @@ export class OperationsService {
             lastName: input.lastName,
             fullName: input.fullName,
             relationship: 'Self',
-            dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null,
+            dateOfBirth: input.dateOfBirth && !Number.isNaN(Date.parse(input.dateOfBirth)) ? new Date(input.dateOfBirth) : null,
             gender: input.gender,
             nationality: input.nationality,
             passportNumber: input.passportNumber,
@@ -480,6 +564,17 @@ export class OperationsService {
           const orderToken = randomBytes(3).toString('hex').toUpperCase();
           const caseCode = `FF-APP-${orderToken}`;
           const orderCode = `FF-ORD-${orderToken}`;
+          const toDec = (raw?: string) => {
+            const num = Number(String(raw ?? '0').replace(/,/g, '').trim());
+            return new Prisma.Decimal(Number.isFinite(num) ? num.toFixed(4) : '0');
+          };
+          const cost = toDec(input.supplierCost);
+          const regPrice = toDec(input.regularPrice ?? input.sellingPrice);
+          const disc = toDec(input.discount);
+          const price = toDec(input.sellingPrice);
+          const advance = toDec(input.advancePayment);
+          const profit = price.sub(cost);
+
           const sc = await tx.serviceCase.create({
             data: {
               tenantId,
@@ -496,9 +591,35 @@ export class OperationsService {
               destination: input.orderDestination || input.country || undefined,
               status: 'New Application',
               priority: 'NORMAL',
+              supplierCost: cost,
+              regularPrice: regPrice,
+              discount: disc,
+              sellingPrice: price,
+              advancePayment: advance,
+              profitAmount: profit,
               assignedStaffId: input.assignedEmployeeId ?? actorId,
               details: {},
             },
+          });
+          await this.recordCustomCommissionTx(tx, {
+            tenantId,
+            companyId: resolvedCompanyId!,
+            serviceCaseId: sc.id,
+            employeeId: input.assignedEmployeeId,
+            commissionType: input.commissionType,
+            commissionValue: input.commissionValue,
+            sellingPrice: price,
+            profit,
+          });
+          await this.recordAutoInvoiceTx(tx, {
+            tenantId,
+            companyId: resolvedCompanyId!,
+            branchId: branch.id,
+            serviceCaseId: sc.id,
+            regularPrice: regPrice,
+            discount: disc,
+            sellingPrice: price,
+            advancePayment: advance,
           });
           if (createdApplicants.length > 0) {
             await tx.applicationApplicant.createMany({
@@ -829,7 +950,12 @@ export class OperationsService {
     };
   }
 
-  async getCustomerWorkspace(tenantId: string, customerId: string) {
+  async getCustomerWorkspace(
+    tenantId: string,
+    customerId: string,
+    user?: AuthenticatedUser,
+  ) {
+    const scope = resolveResourceScope(user, 'crm');
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, tenantId },
       include: {
@@ -841,7 +967,7 @@ export class OperationsService {
         },
         serviceCases: {
           include: {
-            invoices: { include: { payments: true } },
+            invoices: { include: { payments: true }, orderBy: { createdAt: 'desc' } },
             statusHistory: { orderBy: { createdAt: 'desc' } },
             passportCustody: true,
             applicants: { include: { applicant: true } },
@@ -854,6 +980,14 @@ export class OperationsService {
     });
     if (!customer) throw new NotFoundException('Customer not found');
 
+    if (
+      scope.enforcedBranchId &&
+      customer.assignedBranchId &&
+      customer.assignedBranchId !== scope.enforcedBranchId
+    ) {
+      throw new ForbiddenException('Customer belongs to a different branch.');
+    }
+
     let barcodeCode = customer.barcodeCode;
     if (!barcodeCode) {
       barcodeCode = `FFBC-${randomBytes(3).toString('hex').toUpperCase()}`;
@@ -865,16 +999,108 @@ export class OperationsService {
 
     let assignedEmployeeName: string | null = null;
     if (customer.assignedEmployeeId) {
-      const emp = await this.prisma.user.findUnique({
-        where: { id: customer.assignedEmployeeId },
-        select: {
-          username: true,
+      const ep = await this.prisma.employeeProfile.findFirst({
+        where: {
+          tenantId,
+          OR: [
+            { id: customer.assignedEmployeeId },
+            { userId: customer.assignedEmployeeId },
+          ],
         },
+        select: { fullName: true },
       });
-      assignedEmployeeName = emp ? emp.username : null;
+      if (ep) {
+        assignedEmployeeName = ep.fullName;
+      } else {
+        const emp = await this.prisma.user.findUnique({
+          where: { id: customer.assignedEmployeeId },
+          select: { username: true },
+        });
+        assignedEmployeeName = emp ? emp.username : null;
+      }
     }
 
-    return { ...customer, barcodeCode, assignedEmployeeName };
+    const resolvedBranchId =
+      customer.assignedBranchId ?? customer.serviceCases[0]?.branchId ?? null;
+    const branch = resolvedBranchId
+      ? await this.prisma.branch.findUnique({
+          where: { id: resolvedBranchId },
+          select: { id: true, name: true, code: true },
+        })
+      : null;
+
+    const caseIds = customer.serviceCases.map((s) => s.id);
+    const [documents, communications, auditTimeline] = await Promise.all([
+      this.prisma.documentRecord.findMany({
+        where: {
+          tenantId,
+          isTrashed: false,
+          OR: [
+            { ownerType: 'CUSTOMER', ownerId: customer.id },
+            ...(caseIds.length > 0
+              ? [{ ownerType: 'SERVICE_CASE', ownerId: { in: caseIds } }]
+              : []),
+          ],
+        },
+        orderBy: [{ createdAt: 'desc' }],
+      }),
+      this.prisma.communicationLog.findMany({
+        where: { tenantId, customerId: customer.id },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      this.prisma.auditLog.findMany({
+        where: {
+          tenantId,
+          entityId: { in: [customer.id, ...caseIds] },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 80,
+      }),
+    ]);
+
+    const allowMedical = canViewSensitiveMedical(user);
+    const safeServiceCases = customer.serviceCases.map((sc) => ({
+      ...sc,
+      internalNotes:
+        sc.category === 'FOREIGN_MEDICAL' && !allowMedical
+          ? '[Restricted Medical Record]'
+          : sc.internalNotes,
+    }));
+
+    let totalInvoiced = 0;
+    let totalPaid = 0;
+    for (const sc of customer.serviceCases) {
+      if (sc.invoices.length > 0) {
+        for (const inv of sc.invoices) {
+          if (!inv.isCancelled) {
+            totalInvoiced += Number(inv.totalAmount || 0);
+            totalPaid += Number(inv.paidAmount || 0);
+          }
+        }
+      } else {
+        totalInvoiced += Number(sc.sellingPrice || 0);
+        totalPaid += Number(sc.advancePayment || 0);
+      }
+    }
+
+    return {
+      ...customer,
+      serviceCases: safeServiceCases,
+      barcodeCode,
+      assignedEmployeeName,
+      branchName: branch?.name ?? null,
+      documents: allowMedical
+        ? documents
+        : documents.filter((d) => !d.documentType.toUpperCase().includes('MEDICAL')),
+      communications,
+      auditTimeline,
+      financialSummary: {
+        totalInvoiced,
+        totalPaid,
+        outstandingDue: Math.max(0, totalInvoiced - totalPaid),
+      },
+    };
   }
 
   async addApplicant(
@@ -1067,7 +1293,10 @@ export class OperationsService {
       advancePayment?: string;
       currency?: string;
       assignedStaffId?: string;
+      assignedEmployeeId?: string;
       assignedAgentId?: string;
+      commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
+      commissionValue?: string;
       applicantIds?: string[];
       internalNotes?: string;
       details?: Record<string, unknown>;
@@ -1082,11 +1311,15 @@ export class OperationsService {
       branchId = branchId ?? branch.id;
     }
 
-    const cost = new Prisma.Decimal(input.supplierCost || '0');
-    const regPrice = new Prisma.Decimal(input.regularPrice ?? input.sellingPrice ?? '0');
-    const disc = new Prisma.Decimal(input.discount ?? '0');
-    const price = new Prisma.Decimal(input.sellingPrice || '0');
-    const advance = new Prisma.Decimal(input.advancePayment ?? '0');
+    const toDec = (raw?: string) => {
+      const num = Number(String(raw ?? '0').replace(/,/g, '').trim());
+      return new Prisma.Decimal(Number.isFinite(num) ? num.toFixed(4) : '0');
+    };
+    const cost = toDec(input.supplierCost);
+    const regPrice = toDec(input.regularPrice ?? input.sellingPrice);
+    const disc = toDec(input.discount);
+    const price = toDec(input.sellingPrice);
+    const advance = toDec(input.advancePayment);
     const profit = price.sub(cost);
 
     const token = randomBytes(3).toString('hex').toUpperCase();
@@ -1116,11 +1349,33 @@ export class OperationsService {
           advancePayment: advance,
           profitAmount: profit,
           currency: input.currency ?? 'BDT',
-          assignedStaffId: input.assignedStaffId ?? actorId,
+          assignedStaffId: input.assignedEmployeeId ?? input.assignedStaffId ?? actorId,
           assignedAgentId: input.assignedAgentId,
           internalNotes: input.internalNotes,
           details: (input.details ?? {}) as Prisma.InputJsonValue,
         },
+      });
+
+      await this.recordCustomCommissionTx(tx, {
+        tenantId,
+        companyId: companyId!,
+        serviceCaseId: created.id,
+        employeeId: input.assignedEmployeeId ?? input.assignedStaffId,
+        commissionType: input.commissionType,
+        commissionValue: input.commissionValue,
+        sellingPrice: price,
+        profit,
+      });
+
+      await this.recordAutoInvoiceTx(tx, {
+        tenantId,
+        companyId: companyId!,
+        branchId: branchId!,
+        serviceCaseId: created.id,
+        regularPrice: regPrice,
+        discount: disc,
+        sellingPrice: price,
+        advancePayment: advance,
       });
 
       if (input.applicantIds && input.applicantIds.length > 0) {
@@ -1158,6 +1413,263 @@ export class OperationsService {
     });
 
     return serviceCase;
+  }
+
+  private async recordAutoInvoiceTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      tenantId: string;
+      companyId: string;
+      branchId: string;
+      serviceCaseId: string;
+      regularPrice: Prisma.Decimal;
+      discount: Prisma.Decimal;
+      sellingPrice: Prisma.Decimal;
+      advancePayment: Prisma.Decimal;
+    },
+  ) {
+    if (params.sellingPrice.lte(0)) return null;
+    const sub = params.regularPrice.gt(0) ? params.regularPrice : params.sellingPrice;
+    const disc = params.discount.gte(0) ? params.discount : new Prisma.Decimal(0);
+    const total = params.sellingPrice;
+    const paid = params.advancePayment.gte(0) ? params.advancePayment : new Prisma.Decimal(0);
+    const suffix = randomBytes(3).toString('hex').toUpperCase();
+    const invoiceNumber = `FF-INV-${new Date().getFullYear()}-${suffix}`;
+
+    return tx.invoice.create({
+      data: {
+        tenantId: params.tenantId,
+        companyId: params.companyId,
+        branchId: params.branchId,
+        invoiceNumber,
+        invoiceType: 'MAIN',
+        serviceCaseId: params.serviceCaseId,
+        subtotal: sub,
+        discount: disc,
+        taxAmount: new Prisma.Decimal(0),
+        totalAmount: total,
+        paidAmount: paid,
+        currency: 'BDT',
+        status: paid.gte(total) ? 'PAID' : paid.gt(0) ? 'PARTIALLY_PAID' : 'ISSUED',
+        consultantName: 'Fly Foreign Desk',
+        ceoName: 'CEO — Fly Foreign',
+        officeAdminName: 'Office Admin / Authority',
+        qrVerifyToken: randomUUID(),
+        issuedAt: new Date(),
+      },
+    });
+  }
+
+  async publicTrackCase(code: string, phoneQuery?: string) {
+    const cleanCode = (code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      throw new BadRequestException('Please enter your Application or Order ID.');
+    }
+
+    const sc = await this.prisma.serviceCase.findFirst({
+      where: {
+        OR: [
+          { caseCode: cleanCode },
+          { orderCode: cleanCode },
+          { customer: { customerCode: cleanCode } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      include: {
+        customer: {
+          select: { fullName: true, customerCode: true, phone: true },
+        },
+        statusHistory: {
+          orderBy: { createdAt: 'desc' },
+          select: {
+            id: true,
+            newStatus: true,
+            customerVisibleNote: true,
+            description: true,
+            createdAt: true,
+          },
+        },
+        invoices: {
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+          select: {
+            invoiceNumber: true,
+            totalAmount: true,
+            paidAmount: true,
+            status: true,
+            qrVerifyToken: true,
+          },
+        },
+      },
+    });
+
+    if (!sc) {
+      throw new NotFoundException('No application found matching that ID.');
+    }
+
+    if (phoneQuery && phoneQuery.trim()) {
+      const wantDigits = phoneQuery.replace(/\D/g, '').slice(-4);
+      const haveDigits = (sc.customer?.phone || '').replace(/\D/g, '');
+      if (wantDigits.length >= 4 && !haveDigits.endsWith(wantDigits)) {
+        throw new ForbiddenException('Phone verification digits do not match.');
+      }
+    }
+
+    const selling = Number(sc.sellingPrice) || 0;
+    const inv = sc.invoices[0];
+    const paid = inv ? Number(inv.paidAmount) : Number(sc.advancePayment) || 0;
+    const total = inv ? Number(inv.totalAmount) : selling;
+
+    return {
+      caseCode: sc.caseCode,
+      orderCode: sc.orderCode,
+      category: sc.category,
+      destination: sc.destination,
+      applicationType: sc.applicationType,
+      status: sc.status,
+      createdAt: sc.createdAt,
+      updatedAt: sc.updatedAt,
+      clientName: sc.customer?.fullName ?? 'Valued Client',
+      customerCode: sc.customer?.customerCode ?? null,
+      billing: {
+        invoiceNumber: inv?.invoiceNumber ?? null,
+        totalAmount: total,
+        paidAmount: paid,
+        dueAmount: Math.max(0, total - paid),
+        status: inv?.status ?? (paid >= total && total > 0 ? 'PAID' : 'PENDING'),
+        qrVerifyToken: inv?.qrVerifyToken ?? null,
+      },
+      timeline: sc.statusHistory.map((h) => ({
+        id: h.id,
+        status: h.newStatus,
+        note: h.customerVisibleNote || h.description || null,
+        at: h.createdAt,
+      })),
+    };
+  }
+
+  private async recordCustomCommissionTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      tenantId: string;
+      companyId: string;
+      serviceCaseId: string;
+      employeeId?: string;
+      commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
+      commissionValue?: string;
+      sellingPrice: Prisma.Decimal;
+      profit: Prisma.Decimal;
+    },
+  ) {
+    if (!params.employeeId || !params.commissionType || params.commissionType === 'NONE') {
+      return null;
+    }
+    const valNum = Number(String(params.commissionValue ?? '0').replace(/,/g, '').trim());
+    const val = new Prisma.Decimal(Number.isFinite(valNum) ? valNum.toFixed(4) : '0');
+    if (val.lte(0)) return null;
+
+    const emp = await tx.employeeProfile.findFirst({
+      where: { id: params.employeeId, tenantId: params.tenantId },
+      select: { id: true },
+    });
+    if (!emp) return null;
+
+    let baseAmount = params.sellingPrice;
+    let commissionAmt = val;
+
+    if (params.commissionType === 'PERCENT_SELLING') {
+      baseAmount = params.sellingPrice;
+      commissionAmt = baseAmount.mul(val).div(100);
+    } else if (params.commissionType === 'PERCENT_MARGIN') {
+      baseAmount = params.profit.gt(0) ? params.profit : new Prisma.Decimal(0);
+      commissionAmt = baseAmount.mul(val).div(100);
+    }
+
+    if (commissionAmt.lte(0)) return null;
+
+    return tx.commissionSnapshot.create({
+      data: {
+        tenantId: params.tenantId,
+        companyId: params.companyId,
+        serviceCaseId: params.serviceCaseId,
+        beneficiaryId: emp.id,
+        policyVersion: 1,
+        baseAmount,
+        commissionAmt,
+        status: 'APPROVED',
+      },
+    });
+  }
+
+  async updateCasePricing(
+    tenantId: string,
+    actorId: string,
+    caseId: string,
+    input: {
+      regularPrice?: string;
+      discount?: string;
+      sellingPrice: string;
+      advancePayment?: string;
+      supplierCost?: string;
+      assignedEmployeeId?: string;
+      commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
+      commissionValue?: string;
+    },
+  ) {
+    const existing = await this.prisma.serviceCase.findFirst({
+      where: { id: caseId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Service file not found');
+
+    const cost = new Prisma.Decimal(input.supplierCost ?? existing.supplierCost.toString());
+    const regPrice = new Prisma.Decimal(input.regularPrice ?? input.sellingPrice ?? '0');
+    const disc = new Prisma.Decimal(input.discount ?? '0');
+    const price = new Prisma.Decimal(input.sellingPrice ?? '0');
+    const advance = new Prisma.Decimal(input.advancePayment ?? existing.advancePayment.toString());
+    const profit = price.sub(cost);
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const sc = await tx.serviceCase.update({
+        where: { id: existing.id },
+        data: {
+          supplierCost: cost,
+          regularPrice: regPrice,
+          discount: disc,
+          sellingPrice: price,
+          advancePayment: advance,
+          profitAmount: profit,
+          ...(input.assignedEmployeeId ? { assignedStaffId: input.assignedEmployeeId } : {}),
+        },
+      });
+
+      await this.recordCustomCommissionTx(tx, {
+        tenantId,
+        companyId: existing.companyId,
+        serviceCaseId: existing.id,
+        employeeId: input.assignedEmployeeId,
+        commissionType: input.commissionType,
+        commissionValue: input.commissionValue,
+        sellingPrice: price,
+        profit,
+      });
+
+      return sc;
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'SERVICE_CASE_PRICING_UPDATED',
+      entityType: 'ServiceCase',
+      entityId: existing.id,
+      afterJson: {
+        sellingPrice: price.toString(),
+        supplierCost: cost.toString(),
+        profitAmount: profit.toString(),
+      },
+    });
+
+    return updated;
   }
 
   async updateCaseStatus(
@@ -1320,6 +1832,10 @@ export class OperationsService {
       documentType: string;
       fileName: string;
       dataUrl: string;
+      applicantId?: string;
+      changeReason?: string;
+      expiresAt?: string;
+      maxSizeMb?: number;
     },
   ) {
     const serviceCase = await this.prisma.serviceCase.findFirst({
@@ -1331,52 +1847,403 @@ export class OperationsService {
     if (!match) {
       throw new BadRequestException('Invalid file data URL');
     }
-    const mimeType = match[1].toLowerCase();
+    const claimedMime = match[1].toLowerCase();
     const buffer = Buffer.from(match[2], 'base64');
-    if (buffer.length > 2 * 1024 * 1024) {
-      throw new BadRequestException('Document upload size cannot exceed 2 MB.');
+
+    const cleanDocType = input.documentType.trim().slice(0, 200);
+    // Look up matching DocumentTemplate for dynamic size & format rules
+    const matchingTemplate = await this.prisma.documentTemplate.findFirst({
+      where: {
+        tenantId,
+        name: { equals: cleanDocType, mode: 'insensitive' },
+      },
+    });
+    const allowedMb = Math.min(
+      50,
+      Math.max(1, Number(input.maxSizeMb ?? matchingTemplate?.maxSizeMb ?? 2)),
+    );
+    const allowedFormats =
+      matchingTemplate?.allowedFormats || 'PDF,JPG,JPEG,PNG';
+
+    if (buffer.length > allowedMb * 1024 * 1024) {
+      throw new BadRequestException(
+        `Document upload size (${(buffer.length / (1024 * 1024)).toFixed(2)} MB) exceeds the permitted ${allowedMb} MB limit.`,
+      );
     }
 
-    const docsDir = path.resolve(process.cwd(), 'uploads', 'documents', tenantId, serviceCase.id);
-    fs.mkdirSync(docsDir, { recursive: true });
-    const safeName = `${Date.now()}-${path.basename(input.fileName).replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-    fs.writeFileSync(path.join(docsDir, safeName), buffer);
+    // Validate actual binary magic-byte signature, MIME, and extension
+    const { detectedMime } = validateBinaryFileSignature(
+      buffer,
+      input.fileName,
+      claimedMime,
+      allowedFormats,
+    );
 
-    const doc = await this.prisma.documentRecord.create({
-      data: {
+    const docsDir = path.resolve(
+      process.cwd(),
+      'uploads',
+      'documents',
+      tenantId,
+      serviceCase.id,
+    );
+    fs.mkdirSync(docsDir, { recursive: true });
+
+    // Version Chain: never overwrite previous version on disk or in DB
+    const latestPrev = await this.prisma.documentRecord.findFirst({
+      where: {
         tenantId,
-        companyId: serviceCase.companyId,
         ownerType: 'SERVICE_CASE',
         ownerId: serviceCase.id,
-        documentType: input.documentType,
-        fileName: input.fileName,
-        mimeType,
-        fileSizeBytes: buffer.length,
-        storageKey: `${tenantId}/${serviceCase.id}/${safeName}`,
-        uploadedById: actorId,
+        documentType: cleanDocType,
+        applicantId: input.applicantId ?? null,
+        isTrashed: false,
       },
+      orderBy: { version: 'desc' },
+    });
+
+    const nextVersion = latestPrev ? latestPrev.version + 1 : 1;
+    const safeName = `v${nextVersion}-${Date.now()}-${path
+      .basename(input.fileName)
+      .replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    fs.writeFileSync(path.join(docsDir, safeName), buffer);
+
+    const doc = await this.prisma.$transaction(async (tx) => {
+      if (latestPrev) {
+        await tx.documentRecord.updateMany({
+          where: {
+            tenantId,
+            ownerType: 'SERVICE_CASE',
+            ownerId: serviceCase.id,
+            documentType: cleanDocType,
+            applicantId: input.applicantId ?? null,
+          },
+          data: { isCurrentVersion: false },
+        });
+      }
+
+      return tx.documentRecord.create({
+        data: {
+          tenantId,
+          companyId: serviceCase.companyId,
+          ownerType: 'SERVICE_CASE',
+          ownerId: serviceCase.id,
+          documentType: cleanDocType,
+          fileName: input.fileName,
+          mimeType: detectedMime,
+          fileSizeBytes: buffer.length,
+          storageKey: `${tenantId}/${serviceCase.id}/${safeName}`,
+          version: nextVersion,
+          previousVersionId: latestPrev?.id ?? null,
+          changeReason:
+            input.changeReason ??
+            (latestPrev ? `Replaced v${latestPrev.version}` : 'Initial upload'),
+          reviewStatus: 'UPLOADED',
+          applicantId: input.applicantId ?? null,
+          isCurrentVersion: true,
+          expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
+          uploadedById: actorId,
+        },
+      });
     });
 
     await this.auditService.log({
       tenantId,
       actorId,
-      action: 'CASE_DOCUMENT_UPLOADED',
+      action: latestPrev ? 'CASE_DOCUMENT_NEW_VERSION' : 'CASE_DOCUMENT_UPLOADED',
       entityType: 'DocumentRecord',
       entityId: doc.id,
       afterJson: {
         serviceCaseId: serviceCase.id,
         documentType: input.documentType,
+        version: nextVersion,
+        previousVersionId: latestPrev?.id ?? null,
         fileSizeBytes: buffer.length,
+        detectedMime,
       },
     });
 
     return doc;
   }
 
-  async listCaseDocuments(tenantId: string, caseId: string) {
+  async listCaseDocuments(
+    tenantId: string,
+    caseId: string,
+    includeHistory = true,
+  ) {
     return this.prisma.documentRecord.findMany({
-      where: { tenantId, ownerType: 'SERVICE_CASE', ownerId: caseId, isTrashed: false },
-      orderBy: { createdAt: 'desc' },
+      where: {
+        tenantId,
+        ownerType: 'SERVICE_CASE',
+        ownerId: caseId,
+        isTrashed: false,
+        ...(includeHistory ? {} : { isCurrentVersion: true }),
+      },
+      orderBy: [{ documentType: 'asc' }, { version: 'desc' }],
     });
+  }
+
+  async bulkAssignCustomers(
+    tenantId: string,
+    actorId: string,
+    input: {
+      customerIds: string[];
+      assignedEmployeeId?: string;
+      assignedBranchId?: string;
+    },
+  ) {
+    if (!input.customerIds || input.customerIds.length === 0) {
+      throw new BadRequestException('Select at least one customer to assign.');
+    }
+    const data: Prisma.CustomerUpdateManyMutationInput = {};
+    if (input.assignedEmployeeId) data.assignedEmployeeId = input.assignedEmployeeId;
+    if (input.assignedBranchId) data.assignedBranchId = input.assignedBranchId;
+
+    const updated = await this.prisma.customer.updateMany({
+      where: { tenantId, id: { in: input.customerIds } },
+      data,
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'CUSTOMERS_BULK_ASSIGNED',
+      entityType: 'Customer',
+      afterJson: {
+        count: updated.count,
+        assignedEmployeeId: input.assignedEmployeeId,
+        assignedBranchId: input.assignedBranchId,
+      },
+    });
+
+    return { updatedCount: updated.count };
+  }
+
+  async mergeDuplicateCustomers(
+    tenantId: string,
+    actorId: string,
+    targetCustomerId: string,
+    sourceDuplicateCustomerId: string,
+    reason?: string,
+  ) {
+    if (targetCustomerId === sourceDuplicateCustomerId) {
+      throw new BadRequestException('Cannot merge a customer record into itself.');
+    }
+    const [target, source] = await Promise.all([
+      this.prisma.customer.findFirst({ where: { id: targetCustomerId, tenantId } }),
+      this.prisma.customer.findFirst({
+        where: { id: sourceDuplicateCustomerId, tenantId },
+      }),
+    ]);
+    if (!target || !source) {
+      throw new NotFoundException('Target or source customer record not found.');
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.serviceCase.updateMany({
+        where: { tenantId, customerId: source.id },
+        data: { customerId: target.id },
+      }),
+      this.prisma.applicant.updateMany({
+        where: { tenantId, customerId: source.id, relationship: { not: 'Self' } },
+        data: { customerId: target.id },
+      }),
+      this.prisma.lead.updateMany({
+        where: { tenantId, customerId: source.id },
+        data: { customerId: target.id },
+      }),
+      this.prisma.supportTicket.updateMany({
+        where: { tenantId, customerId: source.id },
+        data: { customerId: target.id },
+      }),
+      this.prisma.communicationLog.updateMany({
+        where: { tenantId, customerId: source.id },
+        data: { customerId: target.id },
+      }),
+      this.prisma.documentRecord.updateMany({
+        where: { tenantId, ownerType: 'CUSTOMER', ownerId: source.id },
+        data: { ownerId: target.id },
+      }),
+      this.prisma.customer.update({
+        where: { id: source.id },
+        data: {
+          status: 'MERGED_ARCHIVED',
+          internalNotes: `${source.internalNotes ?? ''}\n[MERGED INTO ${target.customerCode} on ${new Date().toISOString()}] ${reason ?? ''}`.trim(),
+        },
+      }),
+    ]);
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'CUSTOMER_DUPLICATE_MERGED',
+      entityType: 'Customer',
+      entityId: target.id,
+      beforeJson: { sourceId: source.id, sourceCode: source.customerCode },
+      afterJson: { targetId: target.id, targetCode: target.customerCode, reason },
+    });
+
+    return {
+      mergedIntoId: target.id,
+      mergedIntoCode: target.customerCode,
+      archivedSourceCode: source.customerCode,
+    };
+  }
+
+  async addCommunicationLog(
+    tenantId: string,
+    actorId: string,
+    customerId: string,
+    input: { channel: string; summary: string },
+  ) {
+    if (!input.summary || !input.summary.trim()) {
+      throw new BadRequestException('Communication summary cannot be empty.');
+    }
+    const customer = await this.prisma.customer.findFirst({
+      where: { id: customerId, tenantId },
+    });
+    if (!customer) throw new NotFoundException('Customer not found');
+
+    const log = await this.prisma.communicationLog.create({
+      data: {
+        tenantId,
+        customerId: customer.id,
+        channel: (input.channel || 'NOTE').toUpperCase(),
+        summary: input.summary.trim(),
+        loggedById: actorId,
+      },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'CUSTOMER_COMMUNICATION_LOGGED',
+      entityType: 'Customer',
+      entityId: customer.id,
+      afterJson: { channel: log.channel },
+    });
+
+    return log;
+  }
+
+  async listCaseTasks(tenantId: string, caseId: string) {
+    return this.prisma.applicationTask.findMany({
+      where: { tenantId, serviceCaseId: caseId },
+      orderBy: [{ status: 'asc' }, { createdAt: 'desc' }],
+    });
+  }
+
+  async createCaseTask(
+    tenantId: string,
+    actorId: string,
+    caseId: string,
+    input: { title: string; assignedEmployeeId?: string; dueDate?: string },
+  ) {
+    if (!input.title || !input.title.trim()) {
+      throw new BadRequestException('Task title is required.');
+    }
+    return this.prisma.applicationTask.create({
+      data: {
+        tenantId,
+        serviceCaseId: caseId,
+        title: input.title.trim(),
+        assignedEmployeeId: input.assignedEmployeeId || actorId,
+        dueDate: input.dueDate ? new Date(input.dueDate) : null,
+        status: 'PENDING',
+        createdById: actorId,
+      },
+    });
+  }
+
+  async toggleCaseTask(tenantId: string, caseId: string, taskId: string) {
+    const existing = await this.prisma.applicationTask.findFirst({
+      where: { id: taskId, serviceCaseId: caseId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Task not found');
+    return this.prisma.applicationTask.update({
+      where: { id: existing.id },
+      data: { status: existing.status === 'COMPLETED' ? 'PENDING' : 'COMPLETED' },
+    });
+  }
+
+  async deleteCaseDocument(
+    tenantId: string,
+    actorId: string,
+    caseId: string,
+    docId: string,
+  ) {
+    const doc = await this.prisma.documentRecord.findFirst({
+      where: {
+        id: docId,
+        tenantId,
+        ownerType: 'SERVICE_CASE',
+        ownerId: caseId,
+        isTrashed: false,
+      },
+    });
+    if (!doc) throw new NotFoundException('Document not found');
+
+    await this.prisma.documentRecord.update({
+      where: { id: doc.id },
+      data: { isTrashed: true },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'CASE_DOCUMENT_REMOVED',
+      entityType: 'DocumentRecord',
+      entityId: doc.id,
+      afterJson: { caseId, documentType: doc.documentType, fileName: doc.fileName },
+    });
+
+    return { ok: true, id: doc.id };
+  }
+
+  async deleteCase(tenantId: string, actorId: string, caseId: string) {
+    const existing = await this.prisma.serviceCase.findFirst({
+      where: { id: caseId, tenantId },
+      include: { _count: { select: { invoices: true, commissions: true } } },
+    });
+    if (!existing) throw new NotFoundException('Service file not found');
+
+    if (existing._count.invoices > 0 || existing._count.commissions > 0) {
+      throw new BadRequestException(
+        'Cannot delete a service file with linked invoices or commissions.',
+      );
+    }
+
+    await this.prisma.$transaction([
+      this.prisma.applicationApplicant.deleteMany({
+        where: { serviceCaseId: existing.id },
+      }),
+      this.prisma.applicationStatusHistory.deleteMany({
+        where: { serviceCaseId: existing.id },
+      }),
+      this.prisma.physicalDocumentCustody.deleteMany({
+        where: { serviceCaseId: existing.id },
+      }),
+      this.prisma.documentRecord.updateMany({
+        where: { tenantId, ownerType: 'SERVICE_CASE', ownerId: existing.id },
+        data: { isTrashed: true },
+      }),
+      this.prisma.serviceCase.delete({
+        where: { id: existing.id },
+      }),
+    ]);
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'SERVICE_CASE_DELETED',
+      entityType: 'ServiceCase',
+      entityId: existing.id,
+      afterJson: {
+        caseCode: existing.caseCode,
+        orderCode: existing.orderCode,
+        category: existing.category,
+      },
+    });
+
+    return { ok: true, id: existing.id };
   }
 }

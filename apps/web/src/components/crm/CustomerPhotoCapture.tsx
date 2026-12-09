@@ -25,8 +25,35 @@ export function CustomerPhotoCapture({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    setPreviewUrl(currentPhotoUrl ?? null);
     setImgError(false);
+    if (!currentPhotoUrl) {
+      setPreviewUrl(null);
+      return;
+    }
+    if (currentPhotoUrl.startsWith('data:') || currentPhotoUrl.startsWith('blob:')) {
+      setPreviewUrl(currentPhotoUrl);
+      return;
+    }
+    let active = true;
+    let objectUrl: string | null = null;
+    fetch(currentPhotoUrl, { credentials: 'include' })
+      .then((res) => (res.ok ? res.blob() : null))
+      .then((blob) => {
+        if (!active) return;
+        if (blob) {
+          objectUrl = URL.createObjectURL(blob);
+          setPreviewUrl(objectUrl);
+        } else {
+          setPreviewUrl(null);
+        }
+      })
+      .catch(() => {
+        if (active) setPreviewUrl(null);
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
   }, [currentPhotoUrl]);
 
   const stopCamera = () => {
@@ -143,6 +170,7 @@ export function CustomerPhotoCapture({
             <img
               src={previewUrl}
               alt="Customer"
+              crossOrigin={previewUrl.startsWith('data:') ? undefined : 'use-credentials'}
               onError={() => setImgError(true)}
               className="h-full w-full object-cover"
             />

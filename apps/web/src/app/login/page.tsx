@@ -5,43 +5,18 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { ImageSlider } from '@/components/ui/image-slider';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
+import { ArrowRight, Eye, EyeOff, Lock, Mail } from 'lucide-react';
 
 export default function LoginPage() {
   const router = useRouter();
   const [identifier, setIdentifier] = React.useState('');
   const [password, setPassword] = React.useState('');
+  const [showPassword, setShowPassword] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [statusMsg, setStatusMsg] = React.useState<string | null>(null);
   const [isError, setIsError] = React.useState(false);
 
   const images = ['/assets/login-bg.jpg', '/assets/register-bg.jpg'];
-
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    visible: {
-      opacity: 1,
-      transition: {
-        staggerChildren: 0.15,
-        delayChildren: 0.2,
-      },
-    },
-  };
-
-  const itemVariants = {
-    hidden: { y: 20, opacity: 0 },
-    visible: {
-      y: 0,
-      opacity: 1,
-      transition: {
-        type: 'spring' as const,
-        stiffness: 100,
-        damping: 12,
-      },
-    },
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,121 +35,130 @@ export default function LoginPage() {
       const json = await res.json();
       if (!res.ok) {
         setIsError(true);
-        setStatusMsg(json.message ?? 'Authentication failed');
+        setStatusMsg(json.message ?? 'Invalid email or password.');
         return;
       }
-      setStatusMsg(`Welcome, ${json.user.username}! Redirecting to dashboard...`);
+      setStatusMsg(`Welcome, ${json.user.username}! Redirecting...`);
       setTimeout(() => {
         router.push('/');
-      }, 600);
+      }, 450);
     } catch {
       setIsError(true);
-      setStatusMsg('API server is unreachable.');
+      setStatusMsg('Unable to reach server. Please try again.');
     } finally {
       setIsSubmitting(false);
     }
   };
 
   return (
-    <div className="flex h-screen min-h-[700px] w-full items-center justify-center bg-white p-4">
+    <div className="flex min-h-[100dvh] w-full items-center justify-center bg-gradient-to-br from-slate-50 via-white to-pink-50/40 px-4 py-6 sm:px-6 lg:px-8">
       <motion.div
-        className="grid h-[700px] w-full max-w-5xl grid-cols-1 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl lg:grid-cols-2"
-        initial={{ opacity: 0, scale: 0.95 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={{ duration: 0.5, ease: 'easeOut' }}
+        initial={{ opacity: 0, y: 14 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.35, ease: 'easeOut' }}
+        className="grid w-full max-w-5xl grid-cols-1 overflow-hidden rounded-3xl border border-slate-200/80 bg-white shadow-[0_24px_70px_-24px_rgba(15,23,42,0.18)] lg:min-h-[620px] lg:grid-cols-2"
       >
-        {/* Left side: Image Slider */}
-        <div className="hidden h-full lg:block">
+        {/* Left side: Photo Slider (Desktop) */}
+        <div className="hidden h-full min-h-[620px] lg:block">
           <ImageSlider images={images} interval={4000} />
         </div>
 
-        {/* Right side: Login Form (White Background + bKash Magenta Accent) */}
-        <div className="flex h-full w-full flex-col items-center justify-center bg-white p-8 text-slate-900 md:p-12">
-          <motion.div
-            className="w-full max-w-sm"
-            variants={containerVariants}
-            initial="hidden"
-            animate="visible"
-          >
-            <motion.div
-              variants={itemVariants}
-              className="mb-4 h-1.5 w-14 rounded-full bg-[#E2136E]"
-            />
-            <motion.h1
-              variants={itemVariants}
-              className="mb-2 text-3xl font-bold tracking-tight text-slate-900"
-            >
-              Welcome Back
-            </motion.h1>
-            <motion.p
-              variants={itemVariants}
-              className="mb-8 text-sm text-slate-500"
-            >
-              Enter your credentials to access your account.
-            </motion.p>
+        {/* Right side: Login Form (Mobile + Tablet + Desktop) */}
+        <div className="flex w-full flex-col items-center justify-center bg-white px-6 py-9 sm:px-10 sm:py-12 lg:px-12">
+          <div className="w-full max-w-sm">
+            {/* Big Smart Fly Foreign Logo (Image Only) */}
+            <div className="mb-6 flex justify-center">
+              <img
+                src="/assets/fly-foreign-logo.png"
+                alt="Fly Foreign"
+                className="h-16 w-auto max-w-[260px] object-contain sm:h-20"
+              />
+            </div>
 
-            <motion.form
-              variants={itemVariants}
-              onSubmit={handleSubmit}
-              className="space-y-6"
-            >
-              <div className="space-y-2">
-                <Label htmlFor="email" className="text-slate-700">
+            <h1 className="mb-7 text-center text-2xl font-extrabold tracking-tight text-slate-900 sm:text-[26px]">
+              Fly Foreign Login
+            </h1>
+
+            <form onSubmit={handleSubmit} className="space-y-5">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="email"
+                  className="block text-xs font-semibold text-slate-700"
+                >
                   Email or Username
-                </Label>
-                <Input
-                  id="email"
-                  type="text"
-                  placeholder="yousuf91013@gmail.com"
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  className="border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus-visible:ring-[#E2136E]"
-                  required
-                />
-              </div>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <Label htmlFor="password" className="text-slate-700">
-                    Password
-                  </Label>
-                  <Link
-                    href="#"
-                    className="text-sm font-medium text-[#E2136E] hover:underline"
-                  >
-                    Forgot password?
-                  </Link>
+                </label>
+                <div className="relative">
+                  <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="email"
+                    type="text"
+                    autoComplete="username"
+                    placeholder="Enter your email or username"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    required
+                    className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-10 pr-3.5 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-[#E2136E] focus:bg-white focus:ring-4 focus:ring-[#E2136E]/10"
+                  />
                 </div>
-                <Input
-                  id="password"
-                  type="password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus-visible:ring-[#E2136E]"
-                  required
-                />
               </div>
+
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="password"
+                  className="block text-xs font-semibold text-slate-700"
+                >
+                  Password
+                </label>
+                <div className="relative">
+                  <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                  <input
+                    id="password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    placeholder="Enter your password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    required
+                    className="h-11 w-full rounded-xl border border-slate-200 bg-slate-50/50 pl-10 pr-10 text-sm text-slate-900 placeholder:text-slate-400 outline-none transition focus:border-[#E2136E] focus:bg-white focus:ring-4 focus:ring-[#E2136E]/10"
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    {showPassword ? (
+                      <EyeOff className="h-4 w-4" />
+                    ) : (
+                      <Eye className="h-4 w-4" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
               {statusMsg && (
-                <p
-                  className={`text-xs ${
-                    isError ? 'text-rose-600' : 'text-emerald-600'
+                <div
+                  className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold ${
+                    isError
+                      ? 'border-rose-200 bg-rose-50 text-rose-700'
+                      : 'border-emerald-200 bg-emerald-50 text-emerald-700'
                   }`}
                 >
                   {statusMsg}
-                </p>
+                </div>
               )}
-              <Button
+
+              <button
                 type="submit"
                 disabled={isSubmitting}
-                className="w-full bg-[#E2136E] font-semibold text-white shadow-lg shadow-[#E2136E]/25 hover:bg-[#c81061] disabled:opacity-60"
+                className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#E2136E] px-5 text-sm font-semibold text-white shadow-md shadow-[#E2136E]/25 transition hover:bg-[#c8105f] active:scale-[0.99] disabled:opacity-60"
               >
-                {isSubmitting ? 'Logging in...' : 'Log In'}
-              </Button>
-            </motion.form>
+                <span>{isSubmitting ? 'Signing In...' : 'Log In'}</span>
+                {!isSubmitting && <ArrowRight className="h-4 w-4" />}
+              </button>
+            </form>
 
-            <motion.p
-              variants={itemVariants}
-              className="mt-8 text-center text-sm text-slate-500"
-            >
+            <p className="mt-7 text-center text-xs text-slate-500 sm:text-sm">
               Don&apos;t have an account?{' '}
               <Link
                 href="/onboarding"
@@ -182,8 +166,8 @@ export default function LoginPage() {
               >
                 Registration
               </Link>
-            </motion.p>
-          </motion.div>
+            </p>
+          </div>
         </div>
       </motion.div>
     </div>

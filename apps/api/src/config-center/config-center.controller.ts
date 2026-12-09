@@ -5,6 +5,7 @@ import {
   Param,
   Patch,
   Post,
+  Put,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -133,6 +134,145 @@ export class ConfigCenterController {
       req.user.userId,
       templateId,
       body.isEnabled,
+    );
+  }
+
+  @Patch('categories/:id')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  updateCategoryDetails(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body()
+    body: {
+      name?: string;
+      description?: string;
+      sortOrder?: number;
+      subcategories?: string[];
+    },
+  ) {
+    return this.configService.updateCategoryDetails(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body,
+    );
+  }
+
+  @Patch('fields/:fieldId')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  updateCustomField(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('fieldId') fieldId: string,
+    @Body()
+    body: {
+      label?: string;
+      fieldType?: string;
+      isRequired?: boolean;
+      isEnabled?: boolean;
+      conditionFieldKey?: string;
+      conditionEqualsValue?: string;
+    },
+  ) {
+    return this.configService.updateCustomField(
+      req.user.tenantId,
+      req.user.userId,
+      fieldId,
+      body,
+    );
+  }
+
+  @Get('partners')
+  @RequirePermission('organization', PermissionAction.VIEW)
+  listPartners(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.configService.listPartners(req.user.tenantId);
+  }
+
+  @Post('partners')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  createPartner(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body()
+    body: {
+      name: string;
+      companyName?: string;
+      contactPerson?: string;
+      country?: string;
+      phone?: string;
+      email?: string;
+      partnerCategory?: string;
+      commissionAgreement?: string;
+      serviceAgreement?: string;
+      notes?: string;
+    },
+  ) {
+    return this.configService.createPartner(
+      req.user.tenantId,
+      req.user.userId,
+      body,
+    );
+  }
+
+  @Patch('partners/:id/toggle')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  togglePartner(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { isActive: boolean },
+  ) {
+    return this.configService.togglePartner(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body.isActive,
+    );
+  }
+
+  @Get('settings')
+  @RequirePermission('organization', PermissionAction.VIEW)
+  listSystemSettings(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.configService.listSystemSettings(req.user.tenantId);
+  }
+
+  @Put('settings/:key')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  upsertSystemSetting(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('key') key: string,
+    @Body() body: { value: unknown },
+  ) {
+    return this.configService.upsertSystemSetting(
+      req.user.tenantId,
+      req.user.userId,
+      key,
+      body.value,
+    );
+  }
+
+  @Get('backup/export')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  exportBackup(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.configService.exportDatabaseSnapshot(
+      req.user.tenantId,
+      req.user.userId,
+    );
+  }
+
+  @Post('backup/verify')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  verifyBackup(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body()
+    body: {
+      format?: string;
+      checksumSha256?: string;
+      counts?: Record<string, number>;
+      data?: Record<string, unknown[]>;
+    },
+  ) {
+    return this.configService.verifyBackupSnapshot(
+      req.user.tenantId,
+      req.user.userId,
+      body,
     );
   }
 }

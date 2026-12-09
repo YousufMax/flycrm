@@ -3,16 +3,24 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Check,
   CheckCircle2,
   FileUp,
+  Globe2,
+  Phone,
   Plus,
   Search,
+  ShieldCheck,
   Trash2,
+  User,
   UserCheck,
   UserPlus,
   Users,
   X,
 } from 'lucide-react';
+import { AddressPairFields } from './AddressPairFields';
 import { CustomerPhotoCapture } from './CustomerPhotoCapture';
 
 const API_BASE =
@@ -60,6 +68,8 @@ export interface CustomerSearchHit {
   countryCode?: string | null;
   email?: string | null;
   whatsappNumber?: string | null;
+  nationality?: string | null;
+  passportNumber?: string | null;
   country?: string | null;
   serviceCases?: Array<{
     id: string;
@@ -132,6 +142,11 @@ const emptyApplicant = (rel = 'Father'): DraftApplicant => ({
   customDocs: [],
 });
 
+const inputCls =
+  'h-10 w-full rounded-xl border border-slate-200 bg-white px-3.5 text-xs text-slate-900 shadow-xs transition placeholder:text-slate-400 focus:border-[#E2136E] focus:outline-none focus:ring-4 focus:ring-[#E2136E]/10';
+
+const labelCls = 'mb-1.5 block text-[11px] font-semibold text-slate-600';
+
 export function CustomerRegistrationModal({
   open,
   onClose,
@@ -148,6 +163,7 @@ export function CustomerRegistrationModal({
   initialMode?: 'NEW' | 'EXISTING';
 }) {
   const [entryMode, setEntryMode] = useState<'NEW' | 'EXISTING'>(initialMode);
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [categories, setCategories] = useState<ConfigCategory[]>([]);
 
   // Existing customer search state
@@ -166,7 +182,7 @@ export function CustomerRegistrationModal({
     DraftApplicant[]
   >([]);
 
-  // New customer 9-section state
+  // New customer fields
   const [customerType, setCustomerType] = useState<'NEW' | 'EXISTING'>('NEW');
   const [title, setTitle] = useState<'Mr.' | 'Ms.' | 'Miss.'>('Mr.');
   const [firstName, setFirstName] = useState('');
@@ -183,6 +199,8 @@ export function CustomerRegistrationModal({
   const [whatsappNumber, setWhatsappNumber] = useState('');
   const [email, setEmail] = useState('');
   const [presentAddress, setPresentAddress] = useState('');
+  const [permanentSameAsPresent, setPermanentSameAsPresent] = useState(false);
+  const [permanentAddress, setPermanentAddress] = useState('');
   const [country, setCountry] = useState('Bangladesh');
   const [city, setCity] = useState('');
 
@@ -206,10 +224,9 @@ export function CustomerRegistrationModal({
     Array<{ id: string; docName: string; fileName: string; dataUrl: string }>
   >([]);
   const [extraApplicants, setExtraApplicants] = useState<DraftApplicant[]>([]);
+  const [activeApplicantTab, setActiveApplicantTab] = useState<number>(0);
 
-  // Custom doc inline draft input per box ('PRIMARY' or index)
   const [customDocNameMap, setCustomDocNameMap] = useState<Record<string, string>>({});
-
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [duplicateMatches, setDuplicateMatches] = useState<CustomerSearchHit[]>(
@@ -229,7 +246,6 @@ export function CustomerRegistrationModal({
       .catch(() => {});
   }, [open]);
 
-  // Sync WhatsApp automatically when "Yes" is selected
   useEffect(() => {
     if (whatsappSame) {
       setWhatsappCountryCode(countryCode);
@@ -240,11 +256,11 @@ export function CustomerRegistrationModal({
   useEffect(() => {
     if (!open) return;
     setEntryMode(initialMode);
+    setStep(1);
     setError(null);
     setDuplicateMatches([]);
   }, [open, initialMode]);
 
-  // Keep extraApplicants length synced with applicantCount - 1 in MULTIPLE mode
   const handleApplicantCountChange = (count: number) => {
     const safe = Math.min(20, Math.max(2, count));
     setApplicantCount(safe);
@@ -260,6 +276,9 @@ export function CustomerRegistrationModal({
       }
       return prev.slice(0, neededExtras);
     });
+    if (activeApplicantTab >= safe) {
+      setActiveApplicantTab(safe - 1);
+    }
   };
 
   const activeRelationships = useMemo(() => {
@@ -280,7 +299,6 @@ export function CustomerRegistrationModal({
         ];
   }, [relationships]);
 
-  // Country-based document checklist for the selected category & country
   const countryDocsList = useMemo(() => {
     const cat = categories.find((c) => c.code === orderCategory);
     const tpls = (cat?.documentTemplates ?? []).filter((t) => {
@@ -291,7 +309,6 @@ export function CustomerRegistrationModal({
         .includes(t.country.split('/')[0].trim().toLowerCase());
     });
     if (tpls.length > 0) return tpls;
-    // Fallback default country-based documents if config hasn't loaded yet
     return [
       { id: 'prev-pp', name: 'Previous Passport (JPG)', isRequired: false, maxSizeMb: 2, isEnabled: true },
       { id: 'new-pp', name: 'New Passport (Digital Image)', isRequired: true, maxSizeMb: 2, isEnabled: true },
@@ -301,6 +318,18 @@ export function CustomerRegistrationModal({
       { id: 'biz', name: 'Business Documents / Trade License', isRequired: false, maxSizeMb: 2, isEnabled: true },
     ];
   }, [categories, orderCategory, orderDestination]);
+
+  const totalUploadedDocsCount = useMemo(() => {
+    const pCount = Object.keys(primaryDocs).length + primaryCustomDocs.length;
+    const eCount =
+      applicationMode === 'MULTIPLE'
+        ? extraApplicants.reduce(
+            (sum, a) => sum + Object.keys(a.docs).length + a.customDocs.length,
+            0,
+          )
+        : 0;
+    return pCount + eCount;
+  }, [primaryDocs, primaryCustomDocs, applicationMode, extraApplicants]);
 
   const readFileUnder2Mb = (
     file: File | undefined,
@@ -388,14 +417,17 @@ export function CustomerRegistrationModal({
   const handleSubmitNewCustomer = async (forceCreate = false) => {
     setError(null);
     if (!firstName.trim() || !lastName.trim()) {
+      setStep(1);
       setError('First Name and Last Name are required.');
       return;
     }
     if (!validatePhone(phone)) {
+      setStep(1);
       setError('Please enter a valid primary phone number (6-20 digits).');
       return;
     }
     if (!whatsappSame && !validatePhone(whatsappNumber)) {
+      setStep(1);
       setError('Please enter a valid WhatsApp phone number.');
       return;
     }
@@ -403,6 +435,8 @@ export function CustomerRegistrationModal({
       for (let i = 0; i < extraApplicants.length; i++) {
         const a = extraApplicants[i];
         if (!a.firstName.trim() || !a.lastName.trim()) {
+          setStep(3);
+          setActiveApplicantTab(i + 1);
           setError(`Applicant ${String(i + 2).padStart(2, '0')} requires First Name and Last Name.`);
           return;
         }
@@ -475,6 +509,9 @@ export function CustomerRegistrationModal({
           emergencyContactPhone: emergencyPhone.trim() || undefined,
           emergencyContactRelation: emergencyRelation,
           presentAddress: presentAddress.trim() || undefined,
+          permanentAddress: (
+            permanentSameAsPresent ? presentAddress : permanentAddress
+          ).trim() || undefined,
           forceCreate,
           applicationMode,
           createOrder: true,
@@ -547,38 +584,6 @@ export function CustomerRegistrationModal({
     setSubmitting(true);
     try {
       const applicantIds = [...existingSelectedIds];
-      for (const a of existingNewApplicants) {
-        const appFull = `${a.firstName.trim()} ${a.lastName.trim()}`.trim();
-        if (!appFull) continue;
-        const appRes = await fetch(
-          `${API_BASE}/operations/customers/${selectedExisting.id}/applicants`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({
-              title: a.title,
-              firstName: a.firstName.trim(),
-              lastName: a.lastName.trim(),
-              fullName: appFull,
-              relationship: a.relationship,
-              dateOfBirth: a.dateOfBirth || undefined,
-              gender: a.gender,
-              nationality: a.nationality,
-              passportNumber: a.passportNumber.trim() || undefined,
-              passportExpiry: a.passportExpiry || undefined,
-              countryCode: a.countryCode,
-              phone: a.phone.trim() || undefined,
-              email: a.email.trim() || undefined,
-            }),
-          },
-        );
-        if (appRes.ok) {
-          const createdApp = await appRes.json();
-          applicantIds.push(createdApp.id);
-        }
-      }
-
       const caseRes = await fetch(`${API_BASE}/operations/cases`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -622,33 +627,46 @@ export function CustomerRegistrationModal({
     onAddCustomDoc: (docName: string, file: File | undefined) => void,
     onRemoveCustomDoc: (id: string) => void,
   ) => (
-    <div className="mt-3 space-y-2 border-t border-slate-200 pt-3">
+    <div className="mt-4 space-y-3 border-t border-slate-200/80 pt-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-[11px] font-bold text-slate-700">
-          Country-Based Documents ({orderDestination} • Max 2 MB each)
+        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
+          <Globe2 className="h-3.5 w-3.5 text-[#E2136E]" />
+          {orderDestination} Checklist ({Object.keys(docsMap).length}/{countryDocsList.length} uploaded • Max 2 MB)
         </span>
       </div>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
         {countryDocsList.map((tpl) => {
           const uploaded = docsMap[tpl.name];
           return (
             <label
               key={tpl.id}
-              className={`flex cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] transition ${
+              className={`group flex cursor-pointer items-center justify-between gap-2.5 rounded-xl border p-3 text-xs transition ${
                 uploaded
-                  ? 'border-emerald-300 bg-emerald-50 text-emerald-900'
-                  : 'border-slate-200 bg-white text-slate-700 hover:border-[#E2136E]'
+                  ? 'border-emerald-300 bg-emerald-50/80 text-emerald-950 shadow-xs'
+                  : 'border-slate-200 bg-white text-slate-700 hover:border-[#E2136E]/60 hover:bg-pink-50/20'
               }`}
             >
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="truncate font-semibold">
-                  {tpl.name} {tpl.isRequired && <span className="text-rose-600">*</span>}
+                  {tpl.name} {tpl.isRequired && <span className="text-rose-500">*</span>}
                 </div>
-                <div className="truncate text-[10px] opacity-75">
-                  {uploaded ? uploaded.fileName : 'Click to upload (≤2MB)'}
+                <div className="mt-0.5 truncate text-[11px] text-slate-500">
+                  {uploaded ? (
+                    <span className="font-medium text-emerald-700">✓ {uploaded.fileName}</span>
+                  ) : (
+                    'Drop or click to upload (≤2MB)'
+                  )}
                 </div>
               </div>
-              <FileUp className="h-3.5 w-3.5 shrink-0 text-[#E2136E]" />
+              <div
+                className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition ${
+                  uploaded
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : 'bg-pink-50 text-[#E2136E] group-hover:bg-[#E2136E] group-hover:text-white'
+                }`}
+              >
+                {uploaded ? <Check className="h-4 w-4" /> : <FileUp className="h-4 w-4" />}
+              </div>
               <input
                 type="file"
                 accept=".pdf,.jpg,.jpeg,.png"
@@ -661,21 +679,18 @@ export function CustomerRegistrationModal({
       </div>
 
       {/* Custom Document Uploader */}
-      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50 p-2.5">
+      <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/80 p-3">
         <div className="flex flex-wrap items-center gap-2">
           <input
             value={customDocNameMap[boxKey] ?? ''}
             onChange={(e) =>
-              setCustomDocNameMap((prev) => ({
-                ...prev,
-                [boxKey]: e.target.value,
-              }))
+              setCustomDocNameMap((prev) => ({ ...prev, [boxKey]: e.target.value }))
             }
-            placeholder="Custom document name (e.g. Police Clearance)..."
-            className="h-8 min-w-[180px] flex-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px]"
+            placeholder="Custom document name (e.g. Police Clearance, Invitation Letter)..."
+            className="h-9 min-w-[200px] flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs focus:border-[#E2136E] focus:outline-none"
           />
-          <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-slate-900 px-3 text-[11px] font-semibold text-white hover:bg-slate-800">
-            <Plus className="h-3 w-3" /> Upload Custom Doc
+          <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-semibold text-white transition hover:bg-slate-800">
+            <Plus className="h-3.5 w-3.5" /> Upload Custom Doc
             <input
               type="file"
               accept=".pdf,.jpg,.jpeg,.png"
@@ -690,7 +705,7 @@ export function CustomerRegistrationModal({
           </label>
         </div>
         {customList.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
+          <div className="mt-2.5 flex flex-wrap gap-1.5">
             {customList.map((cd) => (
               <span
                 key={cd.id}
@@ -700,7 +715,7 @@ export function CustomerRegistrationModal({
                 <button
                   type="button"
                   onClick={() => onRemoveCustomDoc(cd.id)}
-                  className="text-rose-600"
+                  className="text-rose-600 hover:text-rose-800"
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -712,90 +727,130 @@ export function CustomerRegistrationModal({
     </div>
   );
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 sm:p-6">
-      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
-        {/* Header */}
-        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
-          <div>
-            <h2 className="text-lg font-extrabold text-slate-900">
-              Customer &amp; Applicant Registration
-            </h2>
-            <p className="text-xs text-slate-500">
-              Register a customer, choose Single or Multiple Apply (with individual applicant document boxes), or select an existing customer.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl p-2 text-slate-500 hover:bg-slate-100"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
+  const steps = [
+    { num: 1 as const, label: 'Customer & Contact', icon: User },
+    { num: 2 as const, label: 'Sector, Country & Mode', icon: Globe2 },
+    { num: 3 as const, label: 'Applicants & 2MB Docs', icon: Users },
+    { num: 4 as const, label: 'Review & Save', icon: ShieldCheck },
+  ];
 
-        {/* Mode Switcher */}
-        <div className="border-b border-slate-100 bg-slate-50 px-6 py-3">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-3 backdrop-blur-xs sm:p-6">
+      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-2xl">
+        {/* Opaque Sticky Header */}
+        <div className="shrink-0 border-b border-slate-200 bg-white px-6 py-4">
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-[#E2136E] to-[#ff4d94] text-white shadow-sm">
+                <UserPlus className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-extrabold tracking-tight text-slate-900 sm:text-lg">
+                  Customer &amp; Applicant Registration
+                </h2>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl p-2 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              aria-label="Close"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
+
+          {/* Mode Toggle Pills */}
+          <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <button
               type="button"
               onClick={() => setEntryMode('NEW')}
-              className={`flex items-center gap-2 rounded-xl border px-4 py-2.5 text-left text-xs font-semibold transition ${
+              className={`flex items-center gap-3 rounded-2xl border px-4 py-2.5 text-left transition ${
                 entryMode === 'NEW'
-                  ? 'border-[#E2136E] bg-[#E2136E]/10 text-[#E2136E]'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  ? 'border-[#E2136E] bg-pink-50/70 text-[#E2136E] shadow-xs'
+                  : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100/70'
               }`}
             >
               <UserPlus className="h-4 w-4 shrink-0" />
-              <div>
-                <div>Option B — New Customer</div>
-                <div className="text-[11px] font-normal opacity-80">
-                  Generate unique Customer ID, Order ID &amp; Barcode + Upload Country Docs
+              <div className="min-w-0">
+                <div className="text-xs font-bold">Option B — New Customer</div>
+                <div className="truncate text-[11px] opacity-80">
+                  Generate Customer ID, Order ID, Barcode &amp; Upload Docs
                 </div>
               </div>
             </button>
             <button
               type="button"
               onClick={() => setEntryMode('EXISTING')}
-              className={`flex items-center gap-2 rounded-xl border px-4 py-2.5 text-left text-xs font-semibold transition ${
+              className={`flex items-center gap-3 rounded-2xl border px-4 py-2.5 text-left transition ${
                 entryMode === 'EXISTING'
-                  ? 'border-[#E2136E] bg-[#E2136E]/10 text-[#E2136E]'
-                  : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                  ? 'border-[#E2136E] bg-pink-50/70 text-[#E2136E] shadow-xs'
+                  : 'border-slate-200 bg-slate-50/60 text-slate-700 hover:bg-slate-100/70'
               }`}
             >
               <UserCheck className="h-4 w-4 shrink-0" />
-              <div>
-                <div>Option A — Existing Customer</div>
-                <div className="text-[11px] font-normal opacity-80">
-                  Search &amp; select saved profile without duplicating
+              <div className="min-w-0">
+                <div className="text-xs font-bold">Option A — Existing Customer</div>
+                <div className="truncate text-[11px] opacity-80">
+                  Search saved profile &amp; add new order without duplicates
                 </div>
               </div>
             </button>
           </div>
+
+          {/* 4-Step Progress Bar (New Customer mode) */}
+          {entryMode === 'NEW' && (
+            <div className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {steps.map((s) => {
+                const Icon = s.icon;
+                const active = step === s.num;
+                const done = step > s.num;
+                return (
+                  <button
+                    key={s.num}
+                    type="button"
+                    onClick={() => setStep(s.num)}
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left text-[11px] font-semibold transition ${
+                      active
+                        ? 'border-[#E2136E] bg-[#E2136E] text-white shadow-xs'
+                        : done
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">
+                      {s.num}. {s.label}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {/* Body */}
-        <div className="flex-1 space-y-6 overflow-y-auto px-6 py-5">
+        {/* Scrollable Body */}
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto bg-slate-50/50 px-6 py-5">
           {error && (
-            <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
+            <div className="flex items-center gap-2 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-semibold text-rose-800">
               <AlertTriangle className="h-4 w-4 shrink-0" />
               {error}
             </div>
           )}
 
           {entryMode === 'EXISTING' ? (
-            <div className="space-y-5">
+            <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
               <div>
-                <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                <label className={labelCls}>
                   Search Existing Customer (Name, Phone, Customer ID, or Order ID)
                 </label>
                 <div className="relative">
-                  <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <Search className="absolute left-3.5 top-3 h-4 w-4 text-slate-400" />
                   <input
                     value={existingQuery}
                     onChange={(e) => setExistingQuery(e.target.value)}
                     placeholder="e.g. FF-CUS-..., FF-ORD-..., 017..., or Customer Name"
-                    className="h-10 w-full rounded-xl border border-slate-200 pl-9 pr-3 text-xs focus:border-[#E2136E] focus:outline-none"
+                    className={`${inputCls} pl-10`}
                   />
                 </div>
               </div>
@@ -804,23 +859,23 @@ export function CustomerRegistrationModal({
                 <p className="text-xs text-slate-500">Searching database...</p>
               )}
 
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {existingResults.map((hit) => (
                   <button
                     key={hit.id}
                     type="button"
                     onClick={() => selectExistingCustomer(hit)}
-                    className={`rounded-xl border p-3 text-left transition ${
+                    className={`rounded-2xl border p-3.5 text-left transition ${
                       selectedExisting?.id === hit.id
-                        ? 'border-[#E2136E] bg-[#E2136E]/5'
-                        : 'border-slate-200 hover:border-slate-300'
+                        ? 'border-[#E2136E] bg-pink-50/40 ring-2 ring-[#E2136E]/15'
+                        : 'border-slate-200 bg-white hover:border-slate-300'
                     }`}
                   >
                     <div className="flex items-center justify-between">
                       <span className="font-mono text-[11px] font-bold text-[#E2136E]">
                         {hit.customerCode}
                       </span>
-                      <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                      <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-semibold text-slate-600">
                         {hit.applicants?.length ?? 0} Applicants
                       </span>
                     </div>
@@ -840,7 +895,7 @@ export function CustomerRegistrationModal({
                     <h3 className="text-sm font-extrabold text-slate-900">
                       {selectedExisting.fullName} ({selectedExisting.customerCode})
                     </h3>
-                    <span className="rounded-full bg-emerald-100 px-2.5 py-1 text-[11px] font-bold text-emerald-800">
+                    <span className="rounded-full bg-emerald-100 px-3 py-1 text-[11px] font-bold text-emerald-800">
                       No Duplicate Will Be Created
                     </span>
                   </div>
@@ -851,7 +906,7 @@ export function CustomerRegistrationModal({
                       onChange={(e) =>
                         setExistingAppMode(e.target.value as 'SINGLE' | 'MULTIPLE')
                       }
-                      className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs"
+                      className={inputCls}
                     >
                       <option value="SINGLE">Single-Person</option>
                       <option value="MULTIPLE">Multiple-Person</option>
@@ -859,7 +914,7 @@ export function CustomerRegistrationModal({
                     <select
                       value={existingCategory}
                       onChange={(e) => setExistingCategory(e.target.value)}
-                      className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs"
+                      className={inputCls}
                     >
                       <option value="TOURIST_VISA">Tourist Visa</option>
                       <option value="FAMILY_VISA">Family Visa</option>
@@ -871,7 +926,7 @@ export function CustomerRegistrationModal({
                       value={existingDestination}
                       onChange={(e) => setExistingDestination(e.target.value)}
                       placeholder="Application Country"
-                      className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs"
+                      className={inputCls}
                     />
                   </div>
 
@@ -907,7 +962,7 @@ export function CustomerRegistrationModal({
               )}
             </div>
           ) : (
-            <div className="space-y-6">
+            <>
               {duplicateMatches.length > 0 && (
                 <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-xs text-amber-950">
                   <div className="flex items-center gap-2 font-bold">
@@ -949,706 +1004,753 @@ export function CustomerRegistrationModal({
                 </div>
               )}
 
-              {/* Section 1: Customer Type */}
-              <section className="rounded-2xl border border-slate-200 p-4">
-                <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                  Section 1 — Customer Type
-                </h3>
-                <div className="flex flex-wrap gap-3">
-                  {(['NEW', 'EXISTING'] as const).map((t) => (
-                    <label
-                      key={t}
-                      className={`flex cursor-pointer items-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold ${
-                        customerType === t
-                          ? 'border-[#E2136E] bg-[#E2136E]/10 text-[#E2136E]'
-                          : 'border-slate-200 text-slate-700'
-                      }`}
-                    >
-                      <input
-                        type="radio"
-                        checked={customerType === t}
-                        onChange={() => setCustomerType(t)}
-                      />
-                      {t === 'NEW' ? 'New Customer' : 'Existing / Walk-in Repeat'}
-                    </label>
-                  ))}
-                </div>
-              </section>
-
-              {/* Section 2: Personal Information */}
-              <section className="rounded-2xl border border-slate-200 p-4">
-                <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                  Section 2 — Customer Personal Information
-                </h3>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Title *
-                    </label>
-                    <select
-                      value={title}
-                      onChange={(e) => {
-                        const v = e.target.value as 'Mr.' | 'Ms.' | 'Miss.';
-                        setTitle(v);
-                        setGender(v === 'Mr.' ? 'Male' : 'Female');
-                      }}
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    >
-                      <option value="Mr.">Mr.</option>
-                      <option value="Ms.">Ms.</option>
-                      <option value="Miss.">Miss.</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      First Name *
-                    </label>
-                    <input
-                      value={firstName}
-                      onChange={(e) => setFirstName(e.target.value)}
-                      placeholder="First Name"
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Last Name *
-                    </label>
-                    <input
-                      value={lastName}
-                      onChange={(e) => setLastName(e.target.value)}
-                      placeholder="Last Name"
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Full Name (Auto)
-                    </label>
-                    <input
-                      value={fullName}
-                      readOnly
-                      placeholder="Auto-generated"
-                      className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-800"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Gender
-                    </label>
-                    <select
-                      value={gender}
-                      onChange={(e) => setGender(e.target.value)}
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    >
-                      <option value="Male">Male</option>
-                      <option value="Female">Female</option>
-                      <option value="Other">Other</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Date of Birth
-                    </label>
-                    <input
-                      type="date"
-                      value={dateOfBirth}
-                      onChange={(e) => setDateOfBirth(e.target.value)}
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Nationality
-                    </label>
-                    <input
-                      value={nationality}
-                      onChange={(e) => setNationality(e.target.value)}
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Passport Number
-                    </label>
-                    <input
-                      value={passportNumber}
-                      onChange={(e) => setPassportNumber(e.target.value)}
-                      placeholder="Optional"
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* Section 3: Contact & Address */}
-              <section className="rounded-2xl border border-slate-200 p-4">
-                <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                  Section 3 — Contact Information &amp; Address
-                </h3>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Primary Phone Number *
-                    </label>
-                    <div className="flex gap-1.5">
-                      <select
-                        value={countryCode}
-                        onChange={(e) => setCountryCode(e.target.value)}
-                        className="h-9 w-28 shrink-0 rounded-xl border border-slate-200 px-2 text-xs"
-                      >
-                        {COUNTRY_CODES.map((c) => (
-                          <option key={c.code} value={c.code}>
-                            {c.flag} {c.code}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="01XXXXXXXXX"
-                        className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Do you have the same WhatsApp number?
-                    </label>
-                    <div className="flex h-9 items-center gap-4">
-                      <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold">
-                        <input
-                          type="radio"
-                          checked={whatsappSame}
-                          onChange={() => setWhatsappSame(true)}
-                        />
-                        Yes
-                      </label>
-                      <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold">
-                        <input
-                          type="radio"
-                          checked={!whatsappSame}
-                          onChange={() => setWhatsappSame(false)}
-                        />
-                        No
-                      </label>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      WhatsApp Number
-                    </label>
-                    <div className="flex gap-1.5">
-                      <select
-                        disabled={whatsappSame}
-                        value={whatsappCountryCode}
-                        onChange={(e) => setWhatsappCountryCode(e.target.value)}
-                        className="h-9 w-28 shrink-0 rounded-xl border border-slate-200 px-2 text-xs disabled:bg-slate-50"
-                      >
-                        {COUNTRY_CODES.map((c) => (
-                          <option key={c.code} value={c.code}>
-                            {c.flag} {c.code}
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        disabled={whatsappSame}
-                        value={whatsappNumber}
-                        onChange={(e) => setWhatsappNumber(e.target.value)}
-                        placeholder="WhatsApp number"
-                        className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs disabled:bg-slate-50"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Email Address
-                    </label>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="customer@email.com"
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Country
-                    </label>
-                    <input
-                      value={country}
-                      onChange={(e) => setCountry(e.target.value)}
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      City / District
-                    </label>
-                    <input
-                      value={city}
-                      onChange={(e) => setCity(e.target.value)}
-                      placeholder="e.g. Dhaka"
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    />
-                  </div>
-                  <div className="sm:col-span-3">
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Full Address
-                    </label>
-                    <input
-                      value={presentAddress}
-                      onChange={(e) => setPresentAddress(e.target.value)}
-                      placeholder="House, Road, Area..."
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    />
-                  </div>
-                </div>
-              </section>
-
-              {/* Section 4: Emergency Contact */}
-              <section className="rounded-2xl border border-slate-200 p-4">
-                <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                  Section 4 — Emergency Contact
-                </h3>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                  <input
-                    value={emergencyName}
-                    onChange={(e) => setEmergencyName(e.target.value)}
-                    placeholder="Emergency Contact Name"
-                    className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
-                  />
-                  <input
-                    value={emergencyPerson}
-                    onChange={(e) => setEmergencyPerson(e.target.value)}
-                    placeholder="Contact Person"
-                    className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
-                  />
-                  <div className="flex gap-1.5">
-                    <select
-                      value={emergencyCountryCode}
-                      onChange={(e) => setEmergencyCountryCode(e.target.value)}
-                      className="h-9 w-24 shrink-0 rounded-xl border border-slate-200 px-1.5 text-xs"
-                    >
-                      {COUNTRY_CODES.map((c) => (
-                        <option key={c.code} value={c.code}>
-                          {c.flag} {c.code}
-                        </option>
-                      ))}
-                    </select>
-                    <input
-                      value={emergencyPhone}
-                      onChange={(e) => setEmergencyPhone(e.target.value)}
-                      placeholder="Phone"
-                      className="h-9 w-full rounded-xl border border-slate-200 px-2.5 text-xs"
-                    />
-                  </div>
-                  <select
-                    value={emergencyRelation}
-                    onChange={(e) => setEmergencyRelation(e.target.value)}
-                    className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
-                  >
-                    {activeRelationships.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </section>
-
-              {/* Section 5: Staff-Only Circular Customer Photo */}
-              {canCapturePhoto && (
-                <section className="rounded-2xl border border-slate-200 p-4">
-                  <h3 className="mb-1 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                    Section 5 — Customer Photo (Round • Authorized Staff Only)
-                  </h3>
-                  <p className="mb-3 text-[11px] text-slate-500">
-                    Only office staff can view this photo; excluded from standard invoices.
-                  </p>
-                  <CustomerPhotoCapture
-                    currentPhotoUrl={photoDataUrl}
-                    onPhotoChange={setPhotoDataUrl}
-                    canEdit={true}
-                  />
-                </section>
-              )}
-
-              {/* Section 6: Application Mode, Applicant Count, Category & Country */}
-              <section className="rounded-2xl border border-slate-200 p-4">
-                <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                  Section 6 — Single / Multiple Apply, Country &amp; Category
-                </h3>
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Application Mode
-                    </label>
-                    <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setApplicationMode('SINGLE')}
-                        className={`flex-1 rounded-xl border px-3 py-2 text-xs font-semibold ${
-                          applicationMode === 'SINGLE'
-                            ? 'border-[#E2136E] bg-[#E2136E]/10 text-[#E2136E]'
-                            : 'border-slate-200 text-slate-700'
-                        }`}
-                      >
-                        Single
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setApplicationMode('MULTIPLE');
-                          handleApplicantCountChange(applicantCount < 2 ? 2 : applicantCount);
-                        }}
-                        className={`flex-1 rounded-xl border px-3 py-2 text-xs font-semibold ${
-                          applicationMode === 'MULTIPLE'
-                            ? 'border-[#E2136E] bg-[#E2136E]/10 text-[#E2136E]'
-                            : 'border-slate-200 text-slate-700'
-                        }`}
-                      >
-                        Multiple
-                      </button>
-                    </div>
-                  </div>
-
-                  {applicationMode === 'MULTIPLE' && (
-                    <div>
-                      <label className="mb-1 block text-[11px] font-semibold text-[#E2136E]">
-                        How Many Applicants?
-                      </label>
-                      <input
-                        type="number"
-                        min={2}
-                        max={20}
-                        value={applicantCount}
-                        onChange={(e) =>
-                          handleApplicantCountChange(Number(e.target.value) || 2)
-                        }
-                        className="h-9 w-full rounded-xl border border-[#E2136E]/50 bg-pink-50/40 px-3 text-xs font-bold text-slate-900"
-                      />
-                    </div>
-                  )}
-
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Service Category
-                    </label>
-                    <select
-                      value={orderCategory}
-                      onChange={(e) => setOrderCategory(e.target.value)}
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    >
-                      {(categories.length > 0
-                        ? categories
-                        : [
-                            { code: 'TOURIST_VISA', name: 'Tourist Visa' },
-                            { code: 'FAMILY_VISA', name: 'Family Visa' },
-                            { code: 'INTERNATIONAL_STUDY', name: 'International Study' },
-                            { code: 'AIR_TICKET', name: 'Air Ticket' },
-                            { code: 'FOREIGN_MEDICAL', name: 'Foreign Medical' },
-                          ]
-                      ).map((cat) => (
-                        <option key={cat.code} value={cat.code}>
-                          {cat.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                      Application Country (Loads Country Docs)
-                    </label>
-                    <select
-                      value={orderDestination}
-                      onChange={(e) => setOrderDestination(e.target.value)}
-                      className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs"
-                    >
-                      {APPLICATION_COUNTRIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-              </section>
-
-              {/* Sections 7 & 8: Applicant Boxes with Per-Applicant Country & Custom Docs */}
-              <section className="rounded-2xl border border-slate-200 p-4">
-                <div className="mb-3 flex items-center justify-between">
-                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                    Sections 7 &amp; 8 — Applicant Boxes (
-                    {applicationMode === 'MULTIPLE' ? applicantCount : 1}) &amp; Documents
-                  </h3>
-                  {applicationMode === 'MULTIPLE' && (
-                    <button
-                      type="button"
-                      onClick={() => handleApplicantCountChange(applicantCount + 1)}
-                      className="inline-flex h-8 items-center gap-1 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white"
-                    >
-                      <Plus className="h-3.5 w-3.5" /> Add Box
-                    </button>
-                  )}
-                </div>
-
-                {/* Box 01 — Primary Applicant */}
-                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-xs font-extrabold text-slate-900">
-                      <Users className="h-4 w-4 text-[#E2136E]" />
-                      Applicant 01: {fullName || 'Primary Customer'}
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] font-semibold text-slate-500">
-                        Relationship:
-                      </span>
-                      <select
-                        value={primaryRelationship}
-                        onChange={(e) => setPrimaryRelationship(e.target.value)}
-                        className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold"
-                      >
-                        {activeRelationships.map((r) => (
-                          <option key={r} value={r}>
-                            {r}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
-
-                  {renderDocUploadGrid(
-                    'PRIMARY',
-                    primaryDocs,
-                    (docName, file) =>
-                      readFileUnder2Mb(file, (dataUrl, fileName) =>
-                        setPrimaryDocs((prev) => ({
-                          ...prev,
-                          [docName]: { docName, fileName, dataUrl },
-                        })),
-                      ),
-                    primaryCustomDocs,
-                    (docName, file) =>
-                      readFileUnder2Mb(file, (dataUrl, fileName) =>
-                        setPrimaryCustomDocs((prev) => [
-                          ...prev,
-                          { id: `${Date.now()}`, docName, fileName, dataUrl },
-                        ]),
-                      ),
-                    (id) =>
-                      setPrimaryCustomDocs((prev) =>
-                        prev.filter((item) => item.id !== id),
-                      ),
-                  )}
-                </div>
-
-                {/* Boxes 02..N — Additional Applicants in Multiple Apply */}
-                {applicationMode === 'MULTIPLE' && (
-                  <div className="mt-4 space-y-4">
-                    {extraApplicants.map((ap, idx) => (
-                      <div
-                        key={idx}
-                        className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
-                      >
-                        <div className="mb-3 flex items-center justify-between">
-                          <span className="text-xs font-extrabold text-[#E2136E]">
-                            Applicant {String(idx + 2).padStart(2, '0')}
-                          </span>
-                          {extraApplicants.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setExtraApplicants((prev) =>
-                                  prev.filter((_, i) => i !== idx),
-                                );
-                                setApplicantCount((c) => Math.max(2, c - 1));
-                              }}
-                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" /> Remove
-                            </button>
-                          )}
-                        </div>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-5">
-                          <select
-                            value={ap.title}
-                            onChange={(e) => {
-                              const copy = [...extraApplicants];
-                              copy[idx].title = e.target.value;
-                              setExtraApplicants(copy);
-                            }}
-                            className="h-8 rounded-lg border border-slate-200 px-2 text-xs"
+              {/* STEP 1: Personal, Contact, Emergency & Staff-Only Photo */}
+              {step === 1 && (
+                <div className="space-y-4">
+                  <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                        <User className="h-4 w-4 text-[#E2136E]" /> Personal Information
+                      </h3>
+                      <div className="flex gap-2">
+                        {(['NEW', 'EXISTING'] as const).map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => setCustomerType(t)}
+                            className={`rounded-lg px-3 py-1 text-[11px] font-semibold transition ${
+                              customerType === t
+                                ? 'bg-[#E2136E] text-white'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
                           >
-                            <option value="Mr.">Mr.</option>
-                            <option value="Ms.">Ms.</option>
-                            <option value="Miss.">Miss.</option>
-                          </select>
-                          <input
-                            value={ap.firstName}
-                            onChange={(e) => {
-                              const copy = [...extraApplicants];
-                              copy[idx].firstName = e.target.value;
-                              setExtraApplicants(copy);
-                            }}
-                            placeholder="First Name *"
-                            className="h-8 rounded-lg border border-slate-200 px-2.5 text-xs"
-                          />
-                          <input
-                            value={ap.lastName}
-                            onChange={(e) => {
-                              const copy = [...extraApplicants];
-                              copy[idx].lastName = e.target.value;
-                              setExtraApplicants(copy);
-                            }}
-                            placeholder="Last Name *"
-                            className="h-8 rounded-lg border border-slate-200 px-2.5 text-xs"
-                          />
+                            {t === 'NEW' ? 'New Customer' : 'Repeat Walk-In'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-4">
+                      <div>
+                        <label className={labelCls}>Title *</label>
+                        <select
+                          value={title}
+                          onChange={(e) => {
+                            const v = e.target.value as 'Mr.' | 'Ms.' | 'Miss.';
+                            setTitle(v);
+                            setGender(v === 'Mr.' ? 'Male' : 'Female');
+                          }}
+                          className={inputCls}
+                        >
+                          <option value="Mr.">Mr.</option>
+                          <option value="Ms.">Ms.</option>
+                          <option value="Miss.">Miss.</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className={labelCls}>First Name *</label>
+                        <input
+                          value={firstName}
+                          onChange={(e) => setFirstName(e.target.value)}
+                          placeholder="First Name"
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Last Name *</label>
+                        <input
+                          value={lastName}
+                          onChange={(e) => setLastName(e.target.value)}
+                          placeholder="Last Name"
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Full Name (Auto)</label>
+                        <input
+                          value={fullName}
+                          readOnly
+                          placeholder="Auto-generated"
+                          className={`${inputCls} bg-slate-50 font-semibold`}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Gender</label>
+                        <select
+                          value={gender}
+                          onChange={(e) => setGender(e.target.value)}
+                          className={inputCls}
+                        >
+                          <option value="Male">Male</option>
+                          <option value="Female">Female</option>
+                          <option value="Other">Other</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className={labelCls}>Date of Birth</label>
+                        <input
+                          type="date"
+                          value={dateOfBirth}
+                          onChange={(e) => setDateOfBirth(e.target.value)}
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Nationality</label>
+                        <input
+                          value={nationality}
+                          onChange={(e) => setNationality(e.target.value)}
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Passport Number</label>
+                        <input
+                          value={passportNumber}
+                          onChange={(e) => setPassportNumber(e.target.value)}
+                          placeholder="Optional"
+                          className={inputCls}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                    <h3 className="mb-4 flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                      <Phone className="h-4 w-4 text-[#E2136E]" /> Contact, WhatsApp &amp; Address
+                    </h3>
+                    <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
+                      <div>
+                        <label className={labelCls}>Primary Phone Number *</label>
+                        <div className="flex gap-1.5">
                           <select
-                            value={ap.relationship}
-                            onChange={(e) => {
-                              const copy = [...extraApplicants];
-                              copy[idx].relationship = e.target.value;
-                              setExtraApplicants(copy);
-                            }}
-                            className="h-8 rounded-lg border border-slate-200 px-2 text-xs font-semibold"
+                            value={countryCode}
+                            onChange={(e) => setCountryCode(e.target.value)}
+                            className="h-10 w-28 shrink-0 rounded-xl border border-slate-200 bg-white px-2 text-xs"
                           >
-                            {activeRelationships.map((r) => (
-                              <option key={r} value={r}>
-                                Rel: {r}
+                            {COUNTRY_CODES.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                {c.flag} {c.code}
                               </option>
                             ))}
                           </select>
                           <input
-                            value={ap.passportNumber}
-                            onChange={(e) => {
-                              const copy = [...extraApplicants];
-                              copy[idx].passportNumber = e.target.value;
-                              setExtraApplicants(copy);
-                            }}
-                            placeholder="Passport Number"
-                            className="h-8 rounded-lg border border-slate-200 px-2.5 text-xs"
+                            value={phone}
+                            onChange={(e) => setPhone(e.target.value)}
+                            placeholder="01XXXXXXXXX"
+                            className={inputCls}
                           />
                         </div>
-
-                        {renderDocUploadGrid(
-                          `EXTRA-${idx}`,
-                          ap.docs,
-                          (docName, file) =>
-                            readFileUnder2Mb(file, (dataUrl, fileName) =>
-                              setExtraApplicants((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx
-                                    ? {
-                                        ...item,
-                                        docs: {
-                                          ...item.docs,
-                                          [docName]: { docName, fileName, dataUrl },
-                                        },
-                                      }
-                                    : item,
-                                ),
-                              ),
-                            ),
-                          ap.customDocs,
-                          (docName, file) =>
-                            readFileUnder2Mb(file, (dataUrl, fileName) =>
-                              setExtraApplicants((prev) =>
-                                prev.map((item, i) =>
-                                  i === idx
-                                    ? {
-                                        ...item,
-                                        customDocs: [
-                                          ...item.customDocs,
-                                          {
-                                            id: `${Date.now()}`,
-                                            docName,
-                                            fileName,
-                                            dataUrl,
-                                          },
-                                        ],
-                                      }
-                                    : item,
-                                ),
-                              ),
-                            ),
-                          (docId) =>
-                            setExtraApplicants((prev) =>
-                              prev.map((item, i) =>
-                                i === idx
-                                  ? {
-                                      ...item,
-                                      customDocs: item.customDocs.filter(
-                                        (d) => d.id !== docId,
-                                      ),
-                                    }
-                                  : item,
-                              ),
-                            ),
-                        )}
                       </div>
-                    ))}
+                      <div>
+                        <label className={labelCls}>Same WhatsApp Number?</label>
+                        <div className="flex h-10 items-center gap-4 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5">
+                          <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold">
+                            <input
+                              type="radio"
+                              checked={whatsappSame}
+                              onChange={() => setWhatsappSame(true)}
+                            />
+                            Yes
+                          </label>
+                          <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold">
+                            <input
+                              type="radio"
+                              checked={!whatsappSame}
+                              onChange={() => setWhatsappSame(false)}
+                            />
+                            No
+                          </label>
+                        </div>
+                      </div>
+                      <div>
+                        <label className={labelCls}>WhatsApp Number</label>
+                        <div className="flex gap-1.5">
+                          <select
+                            disabled={whatsappSame}
+                            value={whatsappCountryCode}
+                            onChange={(e) => setWhatsappCountryCode(e.target.value)}
+                            className="h-10 w-28 shrink-0 rounded-xl border border-slate-200 bg-white px-2 text-xs disabled:bg-slate-100"
+                          >
+                            {COUNTRY_CODES.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                {c.flag} {c.code}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            disabled={whatsappSame}
+                            value={whatsappNumber}
+                            onChange={(e) => setWhatsappNumber(e.target.value)}
+                            placeholder="WhatsApp"
+                            className={`${inputCls} disabled:bg-slate-100`}
+                          />
+                        </div>
+                      </div>
+                      <div>
+                        <label className={labelCls}>Email Address</label>
+                        <input
+                          type="email"
+                          value={email}
+                          onChange={(e) => setEmail(e.target.value)}
+                          placeholder="customer@email.com"
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Country</label>
+                        <input
+                          value={country}
+                          onChange={(e) => setCountry(e.target.value)}
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>City / District</label>
+                        <input
+                          value={city}
+                          onChange={(e) => setCity(e.target.value)}
+                          placeholder="e.g. Dhaka"
+                          className={inputCls}
+                        />
+                      </div>
+                      <AddressPairFields
+                        presentAddress={presentAddress}
+                        onPresentAddressChange={setPresentAddress}
+                        permanentAddress={permanentAddress}
+                        onPermanentAddressChange={setPermanentAddress}
+                        sameAsPresent={permanentSameAsPresent}
+                        onSameAsPresentChange={setPermanentSameAsPresent}
+                        inputClassName={inputCls}
+                        labelClassName="text-[11px] font-semibold text-slate-600"
+                      />
+                    </div>
                   </div>
-                )}
-              </section>
 
-              {/* Section 9: Review */}
-              <section className="rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4">
-                <h3 className="mb-2 flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-800">
-                  <CheckCircle2 className="h-4 w-4" />
-                  Section 9 — Review &amp; Save
-                </h3>
-                <div className="grid grid-cols-1 gap-2 text-xs text-slate-700 sm:grid-cols-3">
-                  <div>
-                    <span className="font-semibold">Customer:</span>{' '}
-                    {title} {fullName || '—'}
-                  </div>
-                  <div>
-                    <span className="font-semibold">Country / Sector:</span>{' '}
-                    {orderDestination} ({orderCategory})
-                  </div>
-                  <div>
-                    <span className="font-semibold">Applicants:</span>{' '}
-                    {applicationMode === 'MULTIPLE' ? applicantCount : 1} (
-                    {applicationMode})
+                  <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                      <h3 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                        Emergency Contact
+                      </h3>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <input
+                          value={emergencyName}
+                          onChange={(e) => setEmergencyName(e.target.value)}
+                          placeholder="Emergency Contact Name"
+                          className={inputCls}
+                        />
+                        <input
+                          value={emergencyPerson}
+                          onChange={(e) => setEmergencyPerson(e.target.value)}
+                          placeholder="Contact Person"
+                          className={inputCls}
+                        />
+                        <div className="flex gap-1.5">
+                          <select
+                            value={emergencyCountryCode}
+                            onChange={(e) => setEmergencyCountryCode(e.target.value)}
+                            className="h-10 w-24 shrink-0 rounded-xl border border-slate-200 bg-white px-1.5 text-xs"
+                          >
+                            {COUNTRY_CODES.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                {c.flag} {c.code}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            value={emergencyPhone}
+                            onChange={(e) => setEmergencyPhone(e.target.value)}
+                            placeholder="Emergency Phone"
+                            className={inputCls}
+                          />
+                        </div>
+                        <select
+                          value={emergencyRelation}
+                          onChange={(e) => setEmergencyRelation(e.target.value)}
+                          className={inputCls}
+                        >
+                          {activeRelationships.map((r) => (
+                            <option key={r} value={r}>
+                              {r}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    {canCapturePhoto && (
+                      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                        <h3 className="mb-1 text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                          Customer Photo (Round • Staff Only)
+                        </h3>
+                        <p className="mb-3 text-[11px] text-slate-500">
+                          Visible only to authorized staff; excluded from standard invoices.
+                        </p>
+                        <CustomerPhotoCapture
+                          currentPhotoUrl={photoDataUrl}
+                          onPhotoChange={setPhotoDataUrl}
+                          canEdit={true}
+                        />
+                      </div>
+                    )}
                   </div>
                 </div>
-              </section>
-            </div>
+              )}
+
+              {/* STEP 2: Sector, Country & Application Mode */}
+              {step === 2 && (
+                <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                  <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                    Application Mode, Service Category &amp; Country
+                  </h3>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                      <label className={labelCls}>Application Mode</label>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setApplicationMode('SINGLE')}
+                          className={`h-11 rounded-xl border text-xs font-bold transition ${
+                            applicationMode === 'SINGLE'
+                              ? 'border-[#E2136E] bg-[#E2136E] text-white shadow-xs'
+                              : 'border-slate-200 bg-white text-slate-700'
+                          }`}
+                        >
+                          Single Apply (1)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setApplicationMode('MULTIPLE');
+                            handleApplicantCountChange(
+                              applicantCount < 2 ? 2 : applicantCount,
+                            );
+                          }}
+                          className={`h-11 rounded-xl border text-xs font-bold transition ${
+                            applicationMode === 'MULTIPLE'
+                              ? 'border-[#E2136E] bg-[#E2136E] text-white shadow-xs'
+                              : 'border-slate-200 bg-white text-slate-700'
+                          }`}
+                        >
+                          Multiple Apply (2+)
+                        </button>
+                      </div>
+
+                      {applicationMode === 'MULTIPLE' && (
+                        <div className="mt-3">
+                          <label className="mb-1 block text-[11px] font-bold text-[#E2136E]">
+                            How many applicants? (Opens separate boxes &amp; docs)
+                          </label>
+                          <div className="flex items-center gap-2">
+                            {[2, 3, 4, 5, 6].map((n) => (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() => handleApplicantCountChange(n)}
+                                className={`h-9 w-10 rounded-xl border text-xs font-bold ${
+                                  applicantCount === n
+                                    ? 'border-[#E2136E] bg-pink-50 text-[#E2136E]'
+                                    : 'border-slate-200 bg-white text-slate-700'
+                                }`}
+                              >
+                                {n}
+                              </button>
+                            ))}
+                            <input
+                              type="number"
+                              min={2}
+                              max={20}
+                              value={applicantCount}
+                              onChange={(e) =>
+                                handleApplicantCountChange(Number(e.target.value) || 2)
+                              }
+                              className="h-9 w-20 rounded-xl border border-slate-200 bg-white px-2.5 text-center text-xs font-bold"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                      <div>
+                        <label className={labelCls}>Service Sector *</label>
+                        <select
+                          value={orderCategory}
+                          onChange={(e) => setOrderCategory(e.target.value)}
+                          className={inputCls}
+                        >
+                          {(categories.length > 0
+                            ? categories
+                            : [
+                                { code: 'TOURIST_VISA', name: 'Tourist Visa' },
+                                { code: 'FAMILY_VISA', name: 'Family Visa' },
+                                { code: 'INTERNATIONAL_STUDY', name: 'International Study' },
+                                { code: 'AIR_TICKET', name: 'Air Ticket' },
+                                { code: 'FOREIGN_MEDICAL', name: 'Foreign Medical' },
+                              ]
+                          ).map((cat) => (
+                            <option key={cat.code} value={cat.code}>
+                              {cat.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className={labelCls}>
+                          Application Country (Loads Country-Specific Docs)
+                        </label>
+                        <select
+                          value={orderDestination}
+                          onChange={(e) => setOrderDestination(e.target.value)}
+                          className={inputCls}
+                        >
+                          {APPLICATION_COUNTRIES.map((c) => (
+                            <option key={c} value={c}>
+                              {c}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 3: Applicant Boxes + Country & Custom 2 MB Docs */}
+              {step === 3 && (
+                <div className="space-y-4">
+                  {/* Applicant Switcher Pills for Multiple Apply */}
+                  {applicationMode === 'MULTIPLE' && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-xs">
+                      <button
+                        type="button"
+                        onClick={() => setActiveApplicantTab(0)}
+                        className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                          activeApplicantTab === 0
+                            ? 'bg-[#E2136E] text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        Applicant 01 ({fullName || 'Primary'})
+                      </button>
+                      {extraApplicants.map((ap, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setActiveApplicantTab(idx + 1)}
+                          className={`rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+                            activeApplicantTab === idx + 1
+                              ? 'bg-[#E2136E] text-white'
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          Applicant {String(idx + 2).padStart(2, '0')} (
+                          {ap.firstName.trim() || ap.relationship})
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() => handleApplicantCountChange(applicantCount + 1)}
+                        className="ml-auto inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:border-[#E2136E]"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Add Box
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Active Applicant Box */}
+                  {activeApplicantTab === 0 || applicationMode === 'SINGLE' ? (
+                    <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
+                          <Users className="h-4 w-4 text-[#E2136E]" />
+                          Applicant 01: {fullName || 'Primary Customer'}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-slate-500">
+                            Relationship:
+                          </span>
+                          <select
+                            value={primaryRelationship}
+                            onChange={(e) => setPrimaryRelationship(e.target.value)}
+                            className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold"
+                          >
+                            {activeRelationships.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      {renderDocUploadGrid(
+                        'PRIMARY',
+                        primaryDocs,
+                        (docName, file) =>
+                          readFileUnder2Mb(file, (dataUrl, fileName) =>
+                            setPrimaryDocs((prev) => ({
+                              ...prev,
+                              [docName]: { docName, fileName, dataUrl },
+                            })),
+                          ),
+                        primaryCustomDocs,
+                        (docName, file) =>
+                          readFileUnder2Mb(file, (dataUrl, fileName) =>
+                            setPrimaryCustomDocs((prev) => [
+                              ...prev,
+                              { id: `${Date.now()}`, docName, fileName, dataUrl },
+                            ]),
+                          ),
+                        (id) =>
+                          setPrimaryCustomDocs((prev) =>
+                            prev.filter((item) => item.id !== id),
+                          ),
+                      )}
+                    </div>
+                  ) : (
+                    (() => {
+                      const idx = activeApplicantTab - 1;
+                      const ap = extraApplicants[idx];
+                      if (!ap) return null;
+                      return (
+                        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+                          <div className="mb-4 flex items-center justify-between">
+                            <span className="text-sm font-extrabold text-[#E2136E]">
+                              Applicant {String(idx + 2).padStart(2, '0')}
+                            </span>
+                            {extraApplicants.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setExtraApplicants((prev) =>
+                                    prev.filter((_, i) => i !== idx),
+                                  );
+                                  setApplicantCount((c) => Math.max(2, c - 1));
+                                  setActiveApplicantTab(Math.max(0, activeApplicantTab - 1));
+                                }}
+                                className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Remove Box
+                              </button>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
+                            <select
+                              value={ap.title}
+                              onChange={(e) => {
+                                const copy = [...extraApplicants];
+                                copy[idx].title = e.target.value;
+                                setExtraApplicants(copy);
+                              }}
+                              className={inputCls}
+                            >
+                              <option value="Mr.">Mr.</option>
+                              <option value="Ms.">Ms.</option>
+                              <option value="Miss.">Miss.</option>
+                            </select>
+                            <input
+                              value={ap.firstName}
+                              onChange={(e) => {
+                                const copy = [...extraApplicants];
+                                copy[idx].firstName = e.target.value;
+                                setExtraApplicants(copy);
+                              }}
+                              placeholder="First Name *"
+                              className={inputCls}
+                            />
+                            <input
+                              value={ap.lastName}
+                              onChange={(e) => {
+                                const copy = [...extraApplicants];
+                                copy[idx].lastName = e.target.value;
+                                setExtraApplicants(copy);
+                              }}
+                              placeholder="Last Name *"
+                              className={inputCls}
+                            />
+                            <select
+                              value={ap.relationship}
+                              onChange={(e) => {
+                                const copy = [...extraApplicants];
+                                copy[idx].relationship = e.target.value;
+                                setExtraApplicants(copy);
+                              }}
+                              className={`${inputCls} font-semibold`}
+                            >
+                              {activeRelationships.map((r) => (
+                                <option key={r} value={r}>
+                                  Rel: {r}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              value={ap.passportNumber}
+                              onChange={(e) => {
+                                const copy = [...extraApplicants];
+                                copy[idx].passportNumber = e.target.value;
+                                setExtraApplicants(copy);
+                              }}
+                              placeholder="Passport No."
+                              className={inputCls}
+                            />
+                          </div>
+
+                          {renderDocUploadGrid(
+                            `EXTRA-${idx}`,
+                            ap.docs,
+                            (docName, file) =>
+                              readFileUnder2Mb(file, (dataUrl, fileName) =>
+                                setExtraApplicants((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          docs: {
+                                            ...item.docs,
+                                            [docName]: { docName, fileName, dataUrl },
+                                          },
+                                        }
+                                      : item,
+                                  ),
+                                ),
+                              ),
+                            ap.customDocs,
+                            (docName, file) =>
+                              readFileUnder2Mb(file, (dataUrl, fileName) =>
+                                setExtraApplicants((prev) =>
+                                  prev.map((item, i) =>
+                                    i === idx
+                                      ? {
+                                          ...item,
+                                          customDocs: [
+                                            ...item.customDocs,
+                                            {
+                                              id: `${Date.now()}`,
+                                              docName,
+                                              fileName,
+                                              dataUrl,
+                                            },
+                                          ],
+                                        }
+                                      : item,
+                                  ),
+                                ),
+                              ),
+                            (docId) =>
+                              setExtraApplicants((prev) =>
+                                prev.map((item, i) =>
+                                  i === idx
+                                    ? {
+                                        ...item,
+                                        customDocs: item.customDocs.filter(
+                                          (d) => d.id !== docId,
+                                        ),
+                                      }
+                                    : item,
+                                ),
+                              ),
+                          )}
+                        </div>
+                      );
+                    })()
+                  )}
+                </div>
+              )}
+
+              {/* STEP 4: Review & Save */}
+              {step === 4 && (
+                <div className="space-y-4 rounded-2xl border border-emerald-200 bg-white p-6 shadow-xs">
+                  <div className="flex items-center gap-2 text-sm font-extrabold text-emerald-800">
+                    <CheckCircle2 className="h-5 w-5" />
+                    Final Review Before Saving
+                  </div>
+                  <div className="grid grid-cols-1 gap-3 rounded-2xl bg-slate-50 p-4 text-xs sm:grid-cols-2">
+                    <div>
+                      <span className="text-slate-500">Primary Customer:</span>{' '}
+                      <strong className="text-slate-900">
+                        {title} {fullName || '—'}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Phone / WhatsApp:</span>{' '}
+                      <strong className="text-slate-900">
+                        {countryCode} {phone || '—'} (
+                        {whatsappSame ? 'Same WA' : `${whatsappCountryCode} ${whatsappNumber}`})
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Sector &amp; Country:</span>{' '}
+                      <strong className="text-slate-900">
+                        {orderCategory} • {orderDestination}
+                      </strong>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Applicants &amp; Documents:</span>{' '}
+                      <strong className="text-[#E2136E]">
+                        {applicationMode === 'MULTIPLE' ? applicantCount : 1} Applicant(s) •{' '}
+                        {totalUploadedDocsCount} File(s) Ready
+                      </strong>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </div>
 
-        {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-6 py-3">
+        {/* Opaque Sticky Footer */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-slate-200 bg-white px-6 py-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="h-9 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            className="h-10 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
             Cancel
           </button>
+
           {entryMode === 'EXISTING' ? (
             <button
               type="button"
               disabled={!selectedExisting || submitting}
               onClick={handleSubmitExistingOrder}
-              className="h-9 rounded-xl bg-[#E2136E] px-5 text-xs font-semibold text-white hover:bg-[#c8105f] disabled:opacity-50"
+              className="h-10 rounded-xl bg-[#E2136E] px-5 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f] disabled:opacity-50"
             >
               {submitting ? 'Saving...' : 'Create Application for Existing Customer'}
             </button>
           ) : (
-            <button
-              type="button"
-              disabled={submitting}
-              onClick={() => handleSubmitNewCustomer(false)}
-              className="h-9 rounded-xl bg-[#E2136E] px-5 text-xs font-semibold text-white hover:bg-[#c8105f] disabled:opacity-50"
-            >
-              {submitting
-                ? 'Saving Customer & Documents...'
-                : 'Save Customer, Applicants & Documents'}
-            </button>
+            <div className="flex items-center gap-2">
+              {step > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setStep((s) => Math.max(1, s - 1) as 1 | 2 | 3 | 4)}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" /> Back
+                </button>
+              )}
+              {step < 4 ? (
+                <button
+                  type="button"
+                  onClick={() => setStep((s) => Math.min(4, s + 1) as 1 | 2 | 3 | 4)}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-slate-900 px-5 text-xs font-semibold text-white hover:bg-slate-800"
+                >
+                  Next Step <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleSubmitNewCustomer(false)}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#E2136E] px-5 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f] disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {submitting
+                    ? 'Saving Customer & Documents...'
+                    : 'Save Customer, Applicants & Documents'}
+                </button>
+              )}
+            </div>
           )}
         </div>
       </div>

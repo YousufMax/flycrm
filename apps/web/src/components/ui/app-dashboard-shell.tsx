@@ -124,6 +124,7 @@ export interface AppDashboardShellProps {
   locale?: string;
   theme?: AppBlockTheme;
   disableAnimation?: boolean;
+  analyticsSection?: ReactNode;
   className?: string;
 }
 
@@ -131,7 +132,7 @@ export const DASHBOARD_NAV: DashboardNavGroup[] = [
   {
     items: [
       { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-      { id: 'crm', label: 'CRM & Leads', icon: Briefcase, badge: '14' },
+      { id: 'crm', label: 'CRM & Leads', icon: Briefcase },
       { id: 'travel-ops', label: 'Visa & Travel Ops', icon: Plane },
       { id: 'finance', label: 'Finance & Payroll', icon: FileSpreadsheet },
       { id: 'reports', label: 'BI & Analytics', icon: ChartNoAxesCombined },
@@ -428,6 +429,7 @@ export function AppDashboardShell({
   currency = 'BDT',
   locale = 'en-US',
   theme = 'light',
+  analyticsSection,
   disableAnimation = false,
   className,
 }: AppDashboardShellProps) {
@@ -623,6 +625,8 @@ export function AppDashboardShell({
                 money={fmt.compact}
               />
             </div>
+
+            {analyticsSection}
 
             <OrdersTable
               orders={orders}

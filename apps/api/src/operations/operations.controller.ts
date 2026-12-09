@@ -19,6 +19,7 @@ import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
 import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
+import { resolveResourceScope } from '../rbac/scope.util';
 import { OperationsService } from './operations.service';
 
 @ApiTags('CRM & Travel Operations')
@@ -60,23 +61,47 @@ export class OperationsController {
     @Query('customerType') customerType?: string,
     @Query('applicationType') applicationType?: string,
     @Query('status') status?: string,
+    @Query('branchId') branchId?: string,
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
     @Query('sortBy') sortBy?: string,
     @Query('sortOrder') sortOrder?: string,
   ) {
-    return this.opsService.getCustomerDashboard(req.user.tenantId, {
-      page: page ? Number(page) : 1,
-      limit: limit ? Number(limit) : 15,
-      search,
-      customerType,
-      applicationType,
-      status,
-      dateFrom,
-      dateTo,
-      sortBy,
-      sortOrder,
-    });
+    return this.opsService.getCustomerDashboard(
+      req.user.tenantId,
+      {
+        page: page ? Number(page) : 1,
+        limit: limit ? Number(limit) : 15,
+        search,
+        customerType,
+        applicationType,
+        status,
+        branchId,
+        dateFrom,
+        dateTo,
+        sortBy,
+        sortOrder,
+      },
+      req.user,
+    );
+  }
+
+  @Post('customers/bulk-assign')
+  @RequirePermission('crm', PermissionAction.ASSIGN)
+  bulkAssignCustomers(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body()
+    body: {
+      customerIds: string[];
+      assignedEmployeeId?: string;
+      assignedBranchId?: string;
+    },
+  ) {
+    return this.opsService.bulkAssignCustomers(
+      req.user.tenantId,
+      req.user.userId,
+      body,
+    );
   }
 
   @Get('customers/barcode/:code')
@@ -128,6 +153,7 @@ export class OperationsController {
     );
     res.setHeader('Content-Type', mimeType);
     res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     return res.sendFile(filePath);
   }
 
@@ -152,7 +178,38 @@ export class OperationsController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
-    return this.opsService.getCustomerWorkspace(req.user.tenantId, id);
+    return this.opsService.getCustomerWorkspace(req.user.tenantId, id, req.user);
+  }
+
+  @Post('customers/:id/merge')
+  @RequirePermission('crm', PermissionAction.MANAGE)
+  mergeDuplicateCustomers(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { sourceDuplicateCustomerId: string; reason?: string },
+  ) {
+    return this.opsService.mergeDuplicateCustomers(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body.sourceDuplicateCustomerId,
+      body.reason,
+    );
+  }
+
+  @Post('customers/:id/communications')
+  @RequirePermission('crm', PermissionAction.EDIT)
+  addCustomerCommunication(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { channel: string; summary: string },
+  ) {
+    return this.opsService.addCommunicationLog(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body,
+    );
   }
 
   @Patch('customers/:id')
@@ -246,11 +303,19 @@ export class OperationsController {
       presentAddress?: string;
       permanentAddress?: string;
       internalNotes?: string;
+      assignedEmployeeId?: string;
       forceCreate?: boolean;
       applicationMode?: 'SINGLE' | 'MULTIPLE';
       createOrder?: boolean;
       orderCategory?: string;
       orderDestination?: string;
+      regularPrice?: string;
+      discount?: string;
+      sellingPrice?: string;
+      advancePayment?: string;
+      supplierCost?: string;
+      commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
+      commissionValue?: string;
       applicants?: Array<{
         title?: string;
         firstName?: string;
@@ -364,25 +429,93 @@ export class OperationsController {
 
   @Post('leads')
   @RequirePermission('crm', PermissionAction.CREATE)
-  createLead(
+  async createLead(
     @Req() req: Request & { user: AuthenticatedUser },
     @Body()
     body: {
-      companyId: string;
-      branchId: string;
+      companyId?: string;
+      branchId?: string;
       source: string;
       fullName: string;
       phone: string;
       email?: string;
       serviceInterest: string;
+      stage?: string;
+      followUpAt?: string;
+      lostReason?: string;
     },
   ) {
+    let companyId = body.companyId;
+    let branchId = body.branchId;
+    if (!companyId || !branchId) {
+      const branch = await this.prisma.branch.findFirst({
+        where: { tenantId: req.user.tenantId },
+      });
+      if (!branch) throw new Error('No branch found for tenant');
+      companyId = companyId ?? branch.companyId;
+      branchId = branchId ?? branch.id;
+    }
     return this.prisma.lead.create({
       data: {
         tenantId: req.user.tenantId,
-        ...body,
+        companyId,
+        branchId,
+        source: body.source || 'WALK_IN',
+        fullName: body.fullName.trim(),
+        phone: body.phone.trim(),
+        email: body.email?.trim() || undefined,
+        serviceInterest: body.serviceInterest || 'TOURIST_VISA',
+        stage: body.stage || 'NEW',
+        followUpAt: body.followUpAt ? new Date(body.followUpAt) : undefined,
+        lostReason: body.lostReason?.trim() || undefined,
       },
     });
+  }
+
+  @Patch('leads/:id')
+  @RequirePermission('crm', PermissionAction.EDIT)
+  async updateLead(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body()
+    body: {
+      stage?: string;
+      source?: string;
+      serviceInterest?: string;
+      followUpAt?: string | null;
+      lostReason?: string | null;
+      customerId?: string;
+    },
+  ) {
+    const existing = await this.prisma.lead.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+    });
+    if (!existing) throw new Error('Lead not found');
+    return this.prisma.lead.update({
+      where: { id: existing.id },
+      data: {
+        ...(body.stage ? { stage: body.stage } : {}),
+        ...(body.source ? { source: body.source } : {}),
+        ...(body.serviceInterest ? { serviceInterest: body.serviceInterest } : {}),
+        ...(body.followUpAt !== undefined
+          ? { followUpAt: body.followUpAt ? new Date(body.followUpAt) : null }
+          : {}),
+        ...(body.lostReason !== undefined ? { lostReason: body.lostReason } : {}),
+        ...(body.customerId ? { customerId: body.customerId } : {}),
+      },
+    });
+  }
+
+  @Delete('leads/:id')
+  @RequirePermission('crm', PermissionAction.DELETE)
+  async deleteLead(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    await this.prisma.lead.deleteMany({
+      where: { id, tenantId: req.user.tenantId },
+    });
+    return { ok: true, id };
   }
 
   @Get('cases')
@@ -390,11 +523,25 @@ export class OperationsController {
   listCases(
     @Req() req: Request & { user: AuthenticatedUser },
     @Query('category') category?: string,
+    @Query('branchId') branchId?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
   ) {
+    const scope = resolveResourceScope(req.user, 'travel_ops', branchId);
     return this.prisma.serviceCase.findMany({
       where: {
         tenantId: req.user.tenantId,
         ...(category ? { category } : {}),
+        ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+        ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
+        ...(dateFrom || dateTo
+          ? {
+              createdAt: {
+                ...(dateFrom ? { gte: new Date(dateFrom) } : {}),
+                ...(dateTo ? { lte: new Date(`${dateTo}T23:59:59.999Z`) } : {}),
+              },
+            }
+          : {}),
       },
       include: {
         customer: true,
@@ -430,7 +577,10 @@ export class OperationsController {
       advancePayment?: string;
       currency?: string;
       assignedStaffId?: string;
+      assignedEmployeeId?: string;
       assignedAgentId?: string;
+      commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
+      commissionValue?: string;
       applicantIds?: string[];
       internalNotes?: string;
       details?: Record<string, unknown>;
@@ -439,6 +589,31 @@ export class OperationsController {
     return this.opsService.createServiceCase(
       req.user.tenantId,
       req.user.userId,
+      body,
+    );
+  }
+
+  @Patch('cases/:id/pricing')
+  @RequirePermission('travel_ops', PermissionAction.EDIT)
+  updateCasePricing(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body()
+    body: {
+      regularPrice?: string;
+      discount?: string;
+      sellingPrice: string;
+      advancePayment?: string;
+      supplierCost?: string;
+      assignedEmployeeId?: string;
+      commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
+      commissionValue?: string;
+    },
+  ) {
+    return this.opsService.updateCasePricing(
+      req.user.tenantId,
+      req.user.userId,
+      id,
       body,
     );
   }
@@ -508,7 +683,17 @@ export class OperationsController {
       req.user.tenantId,
       fileName,
     );
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     return res.sendFile(filePath);
+  }
+
+  @Delete('cases/:id')
+  @RequirePermission('travel_ops', PermissionAction.DELETE)
+  deleteCase(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.opsService.deleteCase(req.user.tenantId, req.user.userId, id);
   }
 
   @Get('cases/:id/documents')
@@ -525,13 +710,71 @@ export class OperationsController {
   uploadCaseDocument(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
-    @Body() body: { documentType: string; fileName: string; dataUrl: string },
+    @Body()
+    body: {
+      documentType: string;
+      fileName: string;
+      dataUrl: string;
+      applicantId?: string;
+      changeReason?: string;
+      expiresAt?: string;
+      maxSizeMb?: number;
+    },
   ) {
     return this.opsService.uploadCaseDocument(
       req.user.tenantId,
       req.user.userId,
       id,
       body,
+    );
+  }
+
+  @Get('cases/:id/tasks')
+  @RequirePermission('travel_ops', PermissionAction.VIEW)
+  listCaseTasks(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.opsService.listCaseTasks(req.user.tenantId, id);
+  }
+
+  @Post('cases/:id/tasks')
+  @RequirePermission('travel_ops', PermissionAction.EDIT)
+  createCaseTask(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { title: string; assignedEmployeeId?: string; dueDate?: string },
+  ) {
+    return this.opsService.createCaseTask(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body,
+    );
+  }
+
+  @Patch('cases/:id/tasks/:taskId')
+  @RequirePermission('travel_ops', PermissionAction.EDIT)
+  toggleCaseTask(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Param('taskId') taskId: string,
+  ) {
+    return this.opsService.toggleCaseTask(req.user.tenantId, id, taskId);
+  }
+
+  @Delete('cases/:id/documents/:docId')
+  @RequirePermission('documents', PermissionAction.DELETE)
+  deleteCaseDocument(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Param('docId') docId: string,
+  ) {
+    return this.opsService.deleteCaseDocument(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      docId,
     );
   }
 
@@ -544,5 +787,16 @@ export class OperationsController {
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
+  }
+}
+
+@ApiTags('Public Client Application Tracker')
+@Controller('operations/public-track')
+export class PublicOperationsTrackController {
+  constructor(private readonly opsService: OperationsService) {}
+
+  @Get()
+  track(@Query('code') code: string, @Query('phone') phone?: string) {
+    return this.opsService.publicTrackCase(code, phone);
   }
 }

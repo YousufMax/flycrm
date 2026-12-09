@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { PermissionAction } from '@fly-foreign/shared';
@@ -11,21 +11,58 @@ import type { RelationshipOptionItem } from '@/components/crm/CustomerRegistrati
 import { usePermissions } from '@/lib/permissions';
 import {
   ArrowLeft,
+  CheckCircle2,
+  Clock,
   CreditCard,
+  Download,
   Edit3,
   FileText,
   FolderLock,
+  GitMerge,
   History,
+  MessageSquare,
   Plane,
   Plus,
   Printer,
+  QrCode,
+  StickyNote,
   Trash2,
+  UserCheck,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+
+const DOC_STATUSES = [
+  'UPLOADED',
+  'UNDER_REVIEW',
+  'VERIFIED',
+  'REJECTED',
+  'EXPIRED',
+  'REUPLOAD_REQUIRED',
+  'NOT_APPLICABLE',
+];
+
+const WORKSPACE_TABS = [
+  { id: 'overview', label: '1. Overview' },
+  { id: 'personal', label: '2. Personal Info' },
+  { id: 'applicants', label: '3. Family / Applicants' },
+  { id: 'applications', label: '4. Applications' },
+  { id: 'documents', label: '5. Documents' },
+  { id: 'invoices', label: '6. Invoices' },
+  { id: 'payments', label: '7. Payments' },
+  { id: 'dues', label: '8. Outstanding Dues' },
+  { id: 'assignment', label: '9. Staff & Merge' },
+  { id: 'comms', label: '10. Communications' },
+  { id: 'notes', label: '11. Notes' },
+  { id: 'timeline', label: '12. Activity Timeline' },
+  { id: 'print', label: '13. Print & Downloads' },
+] as const;
+
+type WorkspaceTabId = (typeof WORKSPACE_TABS)[number]['id'];
 
 interface WorkspaceApplicant {
   id: string;
@@ -43,6 +80,24 @@ interface WorkspaceApplicant {
   _count?: { applications: number };
 }
 
+interface WorkspaceInvoice {
+  id: string;
+  invoiceNumber: string;
+  invoiceType: string;
+  totalAmount: string;
+  paidAmount: string;
+  status: string;
+  qrVerifyToken: string;
+  createdAt: string;
+  payments?: Array<{
+    id: string;
+    method: string;
+    amount: string;
+    referenceNo?: string | null;
+    receivedAt: string;
+  }>;
+}
+
 interface WorkspaceCase {
   id: string;
   caseCode: string;
@@ -52,20 +107,41 @@ interface WorkspaceCase {
   destination?: string | null;
   status: string;
   sellingPrice: string;
+  advancePayment?: string;
   createdAt: string;
-  invoices?: Array<{
-    id: string;
-    invoiceNumber: string;
-    totalAmount: string;
-    dueAmount: string;
-    status: string;
-  }>;
+  invoices?: WorkspaceInvoice[];
   statusHistory?: Array<{
     id: string;
     newStatus: string;
     description?: string | null;
     createdAt: string;
   }>;
+}
+
+interface WorkspaceDoc {
+  id: string;
+  documentType: string;
+  fileName: string;
+  fileSizeBytes: number;
+  version: number;
+  reviewStatus?: string;
+  isCurrentVersion?: boolean;
+  changeReason?: string | null;
+  createdAt: string;
+}
+
+interface CommLogItem {
+  id: string;
+  channel: string;
+  summary: string;
+  createdAt: string;
+}
+
+interface AuditLogItem {
+  id: string;
+  action: string;
+  entityType: string;
+  createdAt: string;
 }
 
 interface CustomerProfile {
@@ -97,11 +173,23 @@ interface CustomerProfile {
   emergencyContactRelation?: string | null;
   presentAddress?: string | null;
   permanentAddress?: string | null;
+  internalNotes?: string | null;
   photoUrl?: string | null;
+  assignedBranchId?: string | null;
+  assignedEmployeeId?: string | null;
   assignedEmployeeName?: string | null;
+  branchName?: string | null;
   createdAt: string;
   applicants: WorkspaceApplicant[];
   serviceCases: WorkspaceCase[];
+  documents?: WorkspaceDoc[];
+  communications?: CommLogItem[];
+  auditTimeline?: AuditLogItem[];
+  financialSummary?: {
+    totalInvoiced: number;
+    totalPaid: number;
+    outstandingDue: number;
+  };
 }
 
 export default function CustomerProfilePage() {
@@ -114,11 +202,28 @@ export default function CustomerProfilePage() {
   const canDelete = can('crm', PermissionAction.DELETE);
   const canPrint = can('crm', PermissionAction.PRINT) || isStaff;
 
+  const [activeTab, setActiveTab] = useState<WorkspaceTabId>('overview');
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
+  const [photoTick, setPhotoTick] = useState<number>(1);
   const [relationships, setRelationships] = useState<RelationshipOptionItem[]>([]);
+  const [employees, setEmployees] = useState<Array<{ id: string; fullName: string }>>([]);
+  const [branches, setBranches] = useState<Array<{ id: string; name: string }>>([]);
+  const [otherCustomers, setOtherCustomers] = useState<
+    Array<{ id: string; customerCode: string; fullName: string; phone: string }>
+  >([]);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Personal Info edit state
+  const [editPhone, setEditPhone] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editCity, setEditCity] = useState('');
+  const [editPresentAddr, setEditPresentAddr] = useState('');
+  const [editPermAddr, setEditPermAddr] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editEmpId, setEditEmpId] = useState('');
+  const [editBranchId, setEditBranchId] = useState('');
 
   // Add/Edit Applicant State
   const [showAddApp, setShowAddApp] = useState(false);
@@ -126,31 +231,67 @@ export default function CustomerProfilePage() {
   const [appFirst, setAppFirst] = useState('');
   const [appLast, setAppLast] = useState('');
   const [appRel, setAppRel] = useState('Father');
+  const [appCustomRel, setAppCustomRel] = useState('');
   const [appPassport, setAppPassport] = useState('');
   const [appPhone, setAppPhone] = useState('');
 
-  // Photo-enabled print mode
+  // Communication Log form
+  const [commChannel, setCommChannel] = useState('CALL');
+  const [commSummary, setCommSummary] = useState('');
+
+  // Duplicate Merge form
+  const [mergeSourceId, setMergeSourceId] = useState('');
+  const [mergeReason, setMergeReason] = useState('');
+
+  // Print modals
   const [photoPrintOpen, setPhotoPrintOpen] = useState(
     searchParams?.get('print') === 'photo',
   );
+  const [twoCopyPrintOpen, setTwoCopyPrintOpen] = useState(false);
 
   const loadProfile = useCallback(async () => {
     if (!customerId) return;
     setLoading(true);
     try {
-      const [wsRes, relRes] = await Promise.all([
+      const [wsRes, relRes, empRes, kpiRes, custListRes] = await Promise.all([
         fetch(`${API_BASE}/operations/customers/${customerId}`, {
           credentials: 'include',
         }),
         fetch(`${API_BASE}/operations/relationships`, {
           credentials: 'include',
         }),
+        fetch(`${API_BASE}/employees`, { credentials: 'include' }),
+        fetch(`${API_BASE}/reports/kpis`, { credentials: 'include' }),
+        fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }),
       ]);
       if (wsRes.ok) {
-        setProfile(await wsRes.json());
+        const p: CustomerProfile = await wsRes.json();
+        setProfile(p);
+        setEditPhone(p.phone ?? '');
+        setEditEmail(p.email ?? '');
+        setEditCity(p.city ?? '');
+        setEditPresentAddr(p.presentAddress ?? '');
+        setEditPermAddr(p.permanentAddress ?? '');
+        setEditNotes(p.internalNotes ?? '');
+        setEditEmpId(p.assignedEmployeeId ?? '');
+        setEditBranchId(p.assignedBranchId ?? '');
       }
-      if (relRes.ok) {
-        setRelationships(await relRes.json());
+      if (relRes.ok) setRelationships(await relRes.json());
+      if (empRes.ok) setEmployees(await empRes.json());
+      if (kpiRes.ok) {
+        const kd = await kpiRes.json();
+        if (Array.isArray(kd.branches)) setBranches(kd.branches);
+      }
+      if (custListRes.ok) {
+        const cl = await custListRes.json();
+        if (Array.isArray(cl)) {
+          setOtherCustomers(
+            cl.filter(
+              (x: { id: string; status: string }) =>
+                x.id !== customerId && x.status !== 'MERGED_ARCHIVED',
+            ),
+          );
+        }
       }
     } finally {
       setLoading(false);
@@ -160,6 +301,27 @@ export default function CustomerProfilePage() {
   useEffect(() => {
     loadProfile();
   }, [loadProfile]);
+
+  const allInvoices = useMemo(() => {
+    if (!profile) return [];
+    return profile.serviceCases.flatMap((sc) =>
+      (sc.invoices ?? []).map((inv) => ({
+        ...inv,
+        caseCode: sc.caseCode,
+        category: sc.category,
+      })),
+    );
+  }, [profile]);
+
+  const allPayments = useMemo(() => {
+    return allInvoices.flatMap((inv) =>
+      (inv.payments ?? []).map((pay) => ({
+        ...pay,
+        invoiceNumber: inv.invoiceNumber,
+        caseCode: inv.caseCode,
+      })),
+    );
+  }, [allInvoices]);
 
   const handlePhotoUpload = async (dataUrl: string | null) => {
     if (!profile || !dataUrl) return;
@@ -174,10 +336,35 @@ export default function CustomerProfilePage() {
       },
     );
     if (res.ok) {
-      setNotice('Customer photo updated securely (staff-only access).');
+      setPhotoTick(Date.now());
+      setNotice('Customer photo updated.');
       await loadProfile();
     } else {
       setError('Failed to upload customer photo.');
+    }
+  };
+
+  const saveCustomerFields = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    const res = await fetch(`${API_BASE}/operations/customers/${profile.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        phone: editPhone,
+        email: editEmail || undefined,
+        city: editCity || undefined,
+        presentAddress: editPresentAddr || undefined,
+        permanentAddress: editPermAddr || undefined,
+        internalNotes: editNotes,
+        assignedEmployeeId: editEmpId || undefined,
+        assignedBranchId: editBranchId || undefined,
+      }),
+    });
+    if (res.ok) {
+      setNotice('Customer workspace updated (immutable Customer ID preserved).');
+      await loadProfile();
     }
   };
 
@@ -190,6 +377,8 @@ export default function CustomerProfilePage() {
       setError('Applicant name is required.');
       return;
     }
+    const resolvedRel =
+      appRel === '__CUSTOM__' ? appCustomRel.trim() || 'Relative' : appRel;
 
     const url = editingApp
       ? `${API_BASE}/operations/customers/${profile.id}/applicants/${editingApp.id}`
@@ -204,7 +393,7 @@ export default function CustomerProfilePage() {
         firstName: appFirst.trim(),
         lastName: appLast.trim(),
         fullName,
-        relationship: appRel,
+        relationship: resolvedRel,
         passportNumber: appPassport.trim() || undefined,
         phone: appPhone.trim() || undefined,
       }),
@@ -215,6 +404,7 @@ export default function CustomerProfilePage() {
       setEditingApp(null);
       setAppFirst('');
       setAppLast('');
+      setAppCustomRel('');
       setAppPassport('');
       setAppPhone('');
       setNotice(editingApp ? 'Applicant updated.' : 'Applicant added.');
@@ -230,7 +420,6 @@ export default function CustomerProfilePage() {
     if (!window.confirm(`Remove applicant ${ap.fullName} (${ap.applicantCode})?`)) {
       return;
     }
-    setError(null);
     const res = await fetch(
       `${API_BASE}/operations/customers/${profile.id}/applicants/${ap.id}`,
       { method: 'DELETE', credentials: 'include' },
@@ -244,11 +433,90 @@ export default function CustomerProfilePage() {
     }
   };
 
+  const updateDocStatus = async (docId: string, reviewStatus: string) => {
+    const res = await fetch(`${API_BASE}/documents/${docId}/review-status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ reviewStatus }),
+    });
+    if (res.ok) {
+      setNotice(`Document marked as ${reviewStatus}.`);
+      await loadProfile();
+    }
+  };
+
+  const submitCommunication = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !commSummary.trim()) return;
+    const res = await fetch(
+      `${API_BASE}/operations/customers/${profile.id}/communications`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ channel: commChannel, summary: commSummary.trim() }),
+      },
+    );
+    if (res.ok) {
+      setCommSummary('');
+      setNotice('Communication log recorded.');
+      await loadProfile();
+    }
+  };
+
+  const submitDuplicateMerge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !mergeSourceId) return;
+    if (
+      !window.confirm(
+        'Confirm controlled duplicate merge? All applications, documents, and logs from the selected duplicate will move into this customer profile.',
+      )
+    ) {
+      return;
+    }
+    const res = await fetch(`${API_BASE}/operations/customers/${profile.id}/merge`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        sourceDuplicateCustomerId: mergeSourceId,
+        reason: mergeReason || 'Authorized duplicate customer merge',
+      }),
+    });
+    if (res.ok) {
+      setMergeSourceId('');
+      setMergeReason('');
+      setNotice('Duplicate customer merged and archived into audit log.');
+      await loadProfile();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      setError(err?.message || 'Duplicate merge failed.');
+    }
+  };
+
+  const triggerLoggedPrint = async (copyLabel: string) => {
+    if (profile) {
+      await fetch(`${API_BASE}/finance/print-log`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          entityType: 'Customer',
+          entityId: profile.id,
+          documentNumber: profile.customerCode,
+          copyLabel,
+        }),
+      }).catch(() => {});
+    }
+    window.print();
+  };
+
   if (loading) {
     return (
-      <AppShell title="Customer Profile">
+      <AppShell title="Customer Workspace">
         <div className="p-8 text-center text-sm text-slate-500">
-          Loading customer profile...
+          Loading customer workspace...
         </div>
       </AppShell>
     );
@@ -274,35 +542,30 @@ export default function CustomerProfilePage() {
 
   const resolvedPhotoUrl =
     isStaff && profile.photoUrl
-      ? `${API_BASE.replace('/api/v1', '')}${profile.photoUrl}?t=${Date.now()}`
+      ? `${API_BASE.replace('/api/v1', '')}${profile.photoUrl}?v=${photoTick}`
       : null;
 
   const relOptions =
     relationships.length > 0
       ? relationships.filter((r) => r.isActive).map((r) => r.name)
-      : [
-          'Self',
-          'Father',
-          'Mother',
-          'Husband',
-          'Wife',
-          'Son',
-          'Daughter',
-          'Brother',
-          'Sister',
-          'Other',
-        ];
+      : ['Self', 'Father', 'Mother', 'Husband', 'Wife', 'Son', 'Daughter', 'Brother', 'Sister', 'Other'];
+
+  const fin = profile.financialSummary ?? {
+    totalInvoiced: 0,
+    totalPaid: 0,
+    outstandingDue: 0,
+  };
 
   return (
     <AppShell title={`Customer • ${profile.customerCode}`}>
-      {/* Top Bar */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-3 print:hidden">
+      {/* Header */}
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex items-center gap-3">
           <Link
             href="/crm"
             className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
           >
-            <ArrowLeft className="h-3.5 w-3.5" /> Customers
+            <ArrowLeft className="h-3.5 w-3.5" /> CRM
           </Link>
           <div>
             <h1 className="text-xl font-extrabold text-slate-900">
@@ -311,400 +574,965 @@ export default function CustomerProfilePage() {
             </h1>
             <p className="font-mono text-xs font-semibold text-[#E2136E]">
               {profile.customerCode} • {profile.customerType} • {profile.status}
+              {profile.branchName ? ` • ${profile.branchName}` : ''}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Link
-            href="/travel-ops"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            href={`/crm/new?mode=EXISTING`}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-3.5 text-xs font-semibold text-white hover:bg-[#c8105f]"
           >
-            <Plane className="h-3.5 w-3.5" /> Applications
-          </Link>
-          <Link
-            href="/documents"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <FolderLock className="h-3.5 w-3.5" /> Documents
-          </Link>
-          <Link
-            href="/finance"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-          >
-            <CreditCard className="h-3.5 w-3.5" /> Invoices &amp; Payments
+            <Plus className="h-3.5 w-3.5" /> New Order
           </Link>
           {canPrint && (
             <button
               type="button"
-              onClick={() => setPhotoPrintOpen(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 text-xs font-semibold text-white hover:bg-slate-800"
+              onClick={() => setTwoCopyPrintOpen(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
             >
-              <Printer className="h-3.5 w-3.5" /> Photo-Enabled Print
+              <Printer className="h-3.5 w-3.5" /> 2-Copy Print
+            </button>
+          )}
+          {canPrint && (
+            <button
+              type="button"
+              onClick={() => setPhotoPrintOpen(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#E2136E]/35 bg-pink-50/70 px-3.5 text-xs font-semibold text-[#E2136E] transition hover:bg-pink-100"
+            >
+              <Printer className="h-3.5 w-3.5" /> Photo Print
             </button>
           )}
         </div>
       </div>
 
       {notice && (
-        <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 print:hidden">
-          {notice}
+        <div className="mb-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 print:hidden">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)}>
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
       {error && (
-        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800 print:hidden">
-          {error}
+        <div className="mb-4 flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800 print:hidden">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)}>
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
 
-      {/* 10 Profile Sections */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-3 print:hidden">
-        {/* Section 1, 5, 8, 9, 10: Overview, Photo, IDs & Barcode */}
-        <div className="space-y-4">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h2 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-              Customer Overview &amp; Staff-Only Photo
-            </h2>
-            {isStaff ? (
-              <CustomerPhotoCapture
-                currentPhotoUrl={resolvedPhotoUrl}
-                onPhotoChange={handlePhotoUpload}
-                canEdit={canEdit}
-                size="lg"
-              />
-            ) : (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
-                Customer photo is restricted to authorized office staff.
-              </div>
-            )}
-
-            <div className="mt-4 space-y-1.5 border-t border-slate-100 pt-3 text-xs">
-              <div>
-                <span className="font-semibold text-slate-500">Customer ID:</span>{' '}
-                <span className="font-mono font-bold text-[#E2136E]">
-                  {profile.customerCode}
-                </span>
-              </div>
-              <div>
-                <span className="font-semibold text-slate-500">Order IDs:</span>{' '}
-                <span className="font-mono font-semibold text-slate-800">
-                  {profile.serviceCases
-                    .map((s) => s.orderCode ?? s.caseCode)
-                    .join(', ') || 'No orders yet'}
-                </span>
-              </div>
-              <div>
-                <span className="font-semibold text-slate-500">Assigned Staff:</span>{' '}
-                {profile.assignedEmployeeName ?? 'Unassigned'}
-              </div>
-              <div>
-                <span className="font-semibold text-slate-500">Registered:</span>{' '}
-                {new Date(profile.createdAt).toLocaleString()}
-              </div>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 text-center shadow-sm">
-            <h2 className="mb-3 text-left text-xs font-extrabold uppercase tracking-wider text-slate-500">
-              Unique Scannable Barcode
-            </h2>
-            <BarcodeSvg
-              value={profile.barcodeCode ?? profile.customerCode}
-              height={56}
-            />
-            <p className="mt-2 text-[11px] text-slate-400">
-              Scannable identifier linked to {profile.customerCode} (no confidential PII encoded).
-            </p>
-          </div>
-        </div>
-
-        {/* Sections 2, 3, 4: Personal, Contact, Emergency */}
-        <div className="space-y-4 lg:col-span-2">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                Personal Information
-              </h2>
-              <dl className="space-y-2 text-xs">
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">Title / Name</dt>
-                  <dd className="font-bold text-slate-900">
-                    {profile.title} {profile.fullName}
-                  </dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">Gender</dt>
-                  <dd className="font-semibold">{profile.gender ?? '—'}</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">Nationality</dt>
-                  <dd className="font-semibold">{profile.nationality ?? '—'}</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">Passport No.</dt>
-                  <dd className="font-mono font-semibold">
-                    {profile.passportNumber ?? '—'}
-                  </dd>
-                </div>
-              </dl>
-            </div>
-
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-              <h2 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                Contact &amp; Address
-              </h2>
-              <dl className="space-y-2 text-xs">
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">Phone</dt>
-                  <dd className="font-bold text-slate-900">
-                    {profile.countryCode} {profile.phone}
-                  </dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">WhatsApp</dt>
-                  <dd className="font-semibold text-emerald-700">
-                    {profile.whatsappCountryCode ?? profile.countryCode}{' '}
-                    {profile.whatsappNumber ?? profile.phone}
-                  </dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">Email</dt>
-                  <dd className="font-semibold">{profile.email ?? '—'}</dd>
-                </div>
-                <div className="flex justify-between">
-                  <dt className="text-slate-500">Location</dt>
-                  <dd className="font-semibold">
-                    {[profile.city, profile.country].filter(Boolean).join(', ') ||
-                      '—'}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-slate-500">Address</dt>
-                  <dd className="mt-0.5 font-medium text-slate-800">
-                    {profile.presentAddress ?? '—'}
-                  </dd>
-                </div>
-              </dl>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h2 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-              Emergency Contact
-            </h2>
-            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-4">
-              <div>
-                <div className="text-slate-500">Name</div>
-                <div className="font-bold text-slate-900">
-                  {profile.emergencyContactName ?? '—'}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Contact Person</div>
-                <div className="font-semibold">
-                  {profile.emergencyContactPerson ?? '—'}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Phone</div>
-                <div className="font-semibold">
-                  {profile.emergencyContactPhone
-                    ? `${profile.emergencyCountryCode ?? ''} ${profile.emergencyContactPhone}`
-                    : '—'}
-                </div>
-              </div>
-              <div>
-                <div className="text-slate-500">Relationship</div>
-                <div className="font-semibold">
-                  {profile.emergencyContactRelation ?? '—'}
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* Sections 6 & 7: Applicants & Relationships */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                <Users className="h-4 w-4 text-[#E2136E]" />
-                Applicants &amp; Relationships ({profile.applicants.length})
-              </h2>
-              {canEdit && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingApp(null);
-                    setAppFirst('');
-                    setAppLast('');
-                    setAppRel('Father');
-                    setAppPassport('');
-                    setAppPhone('');
-                    setShowAddApp(true);
-                  }}
-                  className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#E2136E] px-3 text-xs font-semibold text-white"
-                >
-                  <Plus className="h-3.5 w-3.5" /> Add Applicant
-                </button>
-              )}
-            </div>
-
-            {showAddApp && (
-              <form
-                onSubmit={handleSaveApplicant}
-                className="mb-4 grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-5"
-              >
-                <input
-                  value={appFirst}
-                  onChange={(e) => setAppFirst(e.target.value)}
-                  placeholder="First Name *"
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
-                />
-                <input
-                  value={appLast}
-                  onChange={(e) => setAppLast(e.target.value)}
-                  placeholder="Last Name *"
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
-                />
-                <select
-                  value={appRel}
-                  onChange={(e) => setAppRel(e.target.value)}
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold"
-                >
-                  {relOptions.map((r) => (
-                    <option key={r} value={r}>
-                      {r}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  value={appPassport}
-                  onChange={(e) => setAppPassport(e.target.value)}
-                  placeholder="Passport No."
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
-                />
-                <div className="flex gap-1">
-                  <button
-                    type="submit"
-                    className="h-8 flex-1 rounded-lg bg-slate-900 text-xs font-semibold text-white"
-                  >
-                    Save
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowAddApp(false)}
-                    className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              </form>
-            )}
-
-            <div className="space-y-2">
-              {profile.applicants.map((ap) => (
-                <div
-                  key={ap.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs"
-                >
-                  <div>
-                    <div className="font-bold text-slate-900">
-                      {ap.fullName}{' '}
-                      <span className="ml-1 rounded-full bg-[#E2136E]/10 px-2 py-0.5 text-[10px] font-bold text-[#E2136E]">
-                        {ap.relationship}
-                      </span>
-                    </div>
-                    <div className="font-mono text-[11px] text-slate-500">
-                      {ap.applicantCode}
-                      {ap.passportNumber ? ` • Passport: ${ap.passportNumber}` : ''}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {canEdit && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingApp(ap);
-                          setAppFirst(
-                            ap.firstName ?? ap.fullName.split(' ')[0] ?? '',
-                          );
-                          setAppLast(
-                            ap.lastName ??
-                              ap.fullName.split(' ').slice(1).join(' ') ??
-                              '',
-                          );
-                          setAppRel(ap.relationship);
-                          setAppPassport(ap.passportNumber ?? '');
-                          setAppPhone(ap.phone ?? '');
-                          setShowAddApp(true);
-                        }}
-                        className="rounded-lg p-1.5 text-slate-600 hover:bg-white"
-                        title="Edit Applicant"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                      </button>
-                    )}
-                    {canDelete &&
-                      ap.relationship.toLowerCase() !== 'self' &&
-                      (ap._count?.applications ?? 0) === 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteApplicant(ap)}
-                          className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
-                          title="Remove Applicant"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-
-          {/* Customer History & Orders */}
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <h2 className="mb-3 flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-              <History className="h-4 w-4 text-[#E2136E]" />
-              Applications &amp; Customer History ({profile.serviceCases.length})
-            </h2>
-            <div className="space-y-2">
-              {profile.serviceCases.map((sc) => (
-                <div
-                  key={sc.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 p-3 text-xs"
-                >
-                  <div>
-                    <div className="font-mono font-bold text-slate-900">
-                      {sc.orderCode ?? sc.caseCode}{' '}
-                      <span className="ml-1 font-sans text-[11px] font-semibold text-[#E2136E]">
-                        ({sc.applicationType})
-                      </span>
-                    </div>
-                    <div className="text-[11px] text-slate-500">
-                      {sc.category}
-                      {sc.destination ? ` • ${sc.destination}` : ''} • Status:{' '}
-                      <strong>{sc.status}</strong>
-                    </div>
-                  </div>
-                  <Link
-                    href="/travel-ops"
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
-                  >
-                    <FileText className="h-3 w-3" /> Open in Travel Ops
-                  </Link>
-                </div>
-              ))}
-              {profile.serviceCases.length === 0 && (
-                <p className="text-xs text-slate-400">
-                  No applications recorded for this customer yet.
-                </p>
-              )}
-            </div>
-          </div>
-        </div>
+      {/* 13 Workspace Tabs Strip (Apple Scrollbar-Free Rail) */}
+      <div className="sidebar-scroll mb-5 flex gap-1.5 overflow-x-auto rounded-2xl border border-slate-200/90 bg-white/90 p-1.5 shadow-sm print:hidden">
+        {WORKSPACE_TABS.map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setActiveTab(t.id)}
+            className={`shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === t.id
+                ? 'bg-[#E2136E] text-white shadow-xs'
+                : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
       </div>
 
-      {/* Optional Photo-Enabled Print Sheet */}
+      {/* TAB 1: OVERVIEW */}
+      {activeTab === 'overview' && (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3 print:hidden">
+          <div className="space-y-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+              <h2 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
+                Staff-Only Circular Photograph
+              </h2>
+              {isStaff ? (
+                <CustomerPhotoCapture
+                  currentPhotoUrl={resolvedPhotoUrl}
+                  onPhotoChange={handlePhotoUpload}
+                  canEdit={canEdit}
+                  size="lg"
+                />
+              ) : (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-500">
+                  Restricted to authorized office staff.
+                </div>
+              )}
+              <div className="mt-4 space-y-1.5 border-t border-slate-100 pt-3 text-xs">
+                <div>
+                  <span className="text-slate-500">Immutable Customer ID:</span>{' '}
+                  <span className="font-mono font-bold text-[#E2136E]">
+                    {profile.customerCode}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Branch:</span>{' '}
+                  <strong>{profile.branchName ?? 'Head Office'}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Assigned Staff:</span>{' '}
+                  <strong>{profile.assignedEmployeeName ?? 'Unassigned'}</strong>
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 text-center shadow-sm">
+              <BarcodeSvg
+                value={profile.barcodeCode ?? profile.customerCode}
+                height={52}
+              />
+              <p className="mt-2 text-[11px] text-slate-400">
+                Scannable ID ({profile.barcodeCode ?? profile.customerCode})
+              </p>
+            </div>
+          </div>
+
+          <div className="space-y-4 lg:col-span-2">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="text-[11px] font-semibold text-slate-500">Total Billed</div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums text-slate-900">
+                  ৳{fin.totalInvoiced.toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-sm">
+                <div className="text-[11px] font-semibold text-emerald-700">Confirmed Paid</div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums text-emerald-800">
+                  ৳{fin.totalPaid.toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-2xl border border-rose-200 bg-rose-50/40 p-4 shadow-sm">
+                <div className="text-[11px] font-semibold text-rose-700">Outstanding Due</div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums text-rose-800">
+                  ৳{fin.outstandingDue.toLocaleString()}
+                </div>
+              </div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+                <div className="text-[11px] font-semibold text-slate-500">Applications</div>
+                <div className="mt-1 text-xl font-extrabold tabular-nums text-[#E2136E]">
+                  {profile.serviceCases.length}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs">
+              <h3 className="mb-3 font-extrabold text-slate-900">Recent Applications</h3>
+              <div className="space-y-2">
+                {profile.serviceCases.slice(0, 5).map((sc) => (
+                  <div
+                    key={sc.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/60 px-3.5 py-2.5"
+                  >
+                    <div>
+                      <span className="font-mono font-bold text-[#E2136E]">{sc.caseCode}</span>{' '}
+                      • <strong>{sc.category.replace(/_/g, ' ')}</strong>{' '}
+                      {sc.destination ? `(${sc.destination})` : ''}
+                    </div>
+                    <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-700 border border-slate-200">
+                      {sc.status}
+                    </span>
+                  </div>
+                ))}
+                {profile.serviceCases.length === 0 && (
+                  <p className="text-slate-400">No applications yet.</p>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: PERSONAL INFORMATION */}
+      {activeTab === 'personal' && (
+        <form
+          onSubmit={saveCustomerFields}
+          className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm text-xs print:hidden"
+        >
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-extrabold text-slate-900">
+              Personal, Contact &amp; Emergency Details
+            </h2>
+            <span className="font-mono text-[11px] text-slate-400">
+              Immutable ID: {profile.customerCode}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">Full Name</label>
+              <input
+                disabled
+                value={`${profile.title ?? ''} ${profile.fullName}`.trim()}
+                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-bold"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">Primary Phone</label>
+              <input
+                disabled={!canEdit}
+                value={editPhone}
+                onChange={(e) => setEditPhone(e.target.value)}
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">Email</label>
+              <input
+                disabled={!canEdit}
+                value={editEmail}
+                onChange={(e) => setEditEmail(e.target.value)}
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">City</label>
+              <input
+                disabled={!canEdit}
+                value={editCity}
+                onChange={(e) => setEditCity(e.target.value)}
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">Present Address</label>
+              <input
+                disabled={!canEdit}
+                value={editPresentAddr}
+                onChange={(e) => setEditPresentAddr(e.target.value)}
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">Permanent Address</label>
+              <input
+                disabled={!canEdit}
+                value={editPermAddr}
+                onChange={(e) => setEditPermAddr(e.target.value)}
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              />
+            </div>
+          </div>
+          {canEdit && (
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                className="h-9 rounded-xl bg-[#E2136E] px-5 font-semibold text-white hover:bg-[#c8105f]"
+              >
+                Save Personal Info
+              </button>
+            </div>
+          )}
+        </form>
+      )}
+
+      {/* TAB 3: FAMILY MEMBERS / APPLICANTS */}
+      {activeTab === 'applicants' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm print:hidden">
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+              <Users className="h-4 w-4 text-[#E2136E]" />
+              Family Members &amp; Applicants ({profile.applicants.length})
+            </h2>
+            {canEdit && (
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingApp(null);
+                  setAppFirst('');
+                  setAppLast('');
+                  setAppRel('Father');
+                  setAppCustomRel('');
+                  setAppPassport('');
+                  setAppPhone('');
+                  setShowAddApp(true);
+                }}
+                className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#E2136E] px-3 text-xs font-semibold text-white"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add Applicant
+              </button>
+            )}
+          </div>
+
+          {showAddApp && (
+            <form
+              onSubmit={handleSaveApplicant}
+              className="mb-4 grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-6"
+            >
+              <input
+                required
+                value={appFirst}
+                onChange={(e) => setAppFirst(e.target.value)}
+                placeholder="First Name *"
+                className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+              />
+              <input
+                value={appLast}
+                onChange={(e) => setAppLast(e.target.value)}
+                placeholder="Last Name"
+                className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+              />
+              <select
+                value={appRel}
+                onChange={(e) => setAppRel(e.target.value)}
+                className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold"
+              >
+                {relOptions.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+                <option value="__CUSTOM__">+ Custom Relationship...</option>
+              </select>
+              {appRel === '__CUSTOM__' && (
+                <input
+                  required
+                  value={appCustomRel}
+                  onChange={(e) => setAppCustomRel(e.target.value)}
+                  placeholder="Custom relation..."
+                  className="h-8 rounded-lg border border-[#E2136E] bg-white px-2.5 text-xs"
+                />
+              )}
+              <input
+                value={appPassport}
+                onChange={(e) => setAppPassport(e.target.value)}
+                placeholder="Passport No."
+                className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+              />
+              <div className="flex gap-1">
+                <button
+                  type="submit"
+                  className="h-8 flex-1 rounded-lg bg-slate-900 text-xs font-semibold text-white"
+                >
+                  Save
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddApp(false)}
+                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="space-y-2">
+            {profile.applicants.map((ap) => (
+              <div
+                key={ap.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5 text-xs"
+              >
+                <div>
+                  <div className="font-bold text-slate-900">
+                    {ap.fullName}{' '}
+                    <span className="ml-1 rounded-full bg-[#E2136E]/10 px-2 py-0.5 text-[10px] font-bold text-[#E2136E]">
+                      {ap.relationship}
+                    </span>
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-500">
+                    {ap.applicantCode}
+                    {ap.passportNumber ? ` • Passport: ${ap.passportNumber}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingApp(ap);
+                        setAppFirst(ap.firstName ?? ap.fullName.split(' ')[0] ?? '');
+                        setAppLast(
+                          ap.lastName ?? ap.fullName.split(' ').slice(1).join(' ') ?? '',
+                        );
+                        setAppRel(ap.relationship);
+                        setAppPassport(ap.passportNumber ?? '');
+                        setAppPhone(ap.phone ?? '');
+                        setShowAddApp(true);
+                      }}
+                      className="rounded-lg p-1.5 text-slate-600 hover:bg-white"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                  {canDelete &&
+                    ap.relationship.toLowerCase() !== 'self' &&
+                    (ap._count?.applications ?? 0) === 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteApplicant(ap)}
+                        className="rounded-lg p-1.5 text-rose-600 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: APPLICATIONS */}
+      {activeTab === 'applications' && (
+        <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-extrabold text-slate-900">
+              Service Applications &amp; Orders ({profile.serviceCases.length})
+            </h2>
+            <Link
+              href="/travel-ops"
+              className="rounded-xl border border-slate-200 px-3 py-1.5 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+            >
+              Open Travel Ops →
+            </Link>
+          </div>
+          {profile.serviceCases.map((sc) => (
+            <div
+              key={sc.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
+            >
+              <div>
+                <div className="font-mono font-bold text-slate-900">
+                  {sc.caseCode} {sc.orderCode ? `• ${sc.orderCode}` : ''}{' '}
+                  <span className="rounded bg-pink-100 px-1.5 py-0.5 font-sans text-[10px] font-bold text-[#E2136E]">
+                    {sc.applicationType}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-slate-600">
+                  {sc.category.replace(/_/g, ' ')} {sc.destination ? `• ${sc.destination}` : ''} •
+                  Selling: <strong>৳{Number(sc.sellingPrice || 0).toLocaleString()}</strong>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-bold text-slate-800">
+                  {sc.status}
+                </span>
+                <Link
+                  href={`/track?code=${encodeURIComponent(sc.caseCode)}`}
+                  className="rounded-lg bg-[#E2136E] px-2.5 py-1 font-semibold text-white"
+                >
+                  Live Track
+                </Link>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* TAB 5: DOCUMENTS (WITH VERSION BADGES & 8 REVIEW STATUSES) */}
+      {activeTab === 'documents' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
+          <div className="mb-3 flex items-center justify-between">
+            <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+              <FolderLock className="h-4 w-4 text-[#E2136E]" />
+              Documents &amp; Version History ({(profile.documents ?? []).length})
+            </h2>
+            <Link href="/documents" className="font-bold text-[#E2136E] hover:underline">
+              Central Vault →
+            </Link>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
+                <tr>
+                  <th className="px-3 py-2.5 font-semibold">Document Type</th>
+                  <th className="px-3 py-2.5 font-semibold">File</th>
+                  <th className="px-3 py-2.5 font-semibold">Version</th>
+                  <th className="px-3 py-2.5 font-semibold">Verification Status</th>
+                  <th className="px-3 py-2.5 text-right font-semibold">Download</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {(profile.documents ?? []).map((d) => (
+                  <tr key={d.id}>
+                    <td className="px-3 py-2.5 font-bold text-slate-900">{d.documentType}</td>
+                    <td className="px-3 py-2.5 text-slate-600">
+                      {d.fileName} ({(d.fileSizeBytes / 1024).toFixed(0)} KB)
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono font-bold text-slate-700">
+                        v{d.version}
+                      </span>{' '}
+                      {d.isCurrentVersion === false && (
+                        <span className="text-[10px] text-amber-600">(Archived ver)</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <select
+                        value={d.reviewStatus ?? 'UPLOADED'}
+                        onChange={(e) => updateDocStatus(d.id, e.target.value)}
+                        className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-bold"
+                      >
+                        {DOC_STATUSES.map((st) => (
+                          <option key={st} value={st}>
+                            {st}
+                          </option>
+                        ))}
+                      </select>
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <a
+                        href={`${API_BASE}/documents/${d.id}/file`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                      >
+                        <Download className="h-3 w-3" /> Open
+                      </a>
+                    </td>
+                  </tr>
+                ))}
+                {(profile.documents ?? []).length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-6 text-center text-slate-400">
+                      No uploaded documents yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: INVOICES */}
+      {activeTab === 'invoices' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
+          <h2 className="mb-3 text-sm font-extrabold text-slate-900">
+            Official Invoices ({allInvoices.length})
+          </h2>
+          <div className="space-y-2">
+            {allInvoices.map((inv) => {
+              const due = Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
+              return (
+                <div
+                  key={inv.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3"
+                >
+                  <div>
+                    <span className="font-mono font-bold text-slate-900">
+                      {inv.invoiceNumber}
+                    </span>{' '}
+                    <span className="text-slate-500">({inv.caseCode})</span>
+                    <div className="mt-0.5 tabular-nums text-slate-600">
+                      Total: ৳{Number(inv.totalAmount).toLocaleString()} • Paid: ৳
+                      {Number(inv.paidAmount).toLocaleString()} • Due:{' '}
+                      <strong className="text-rose-600">৳{due.toLocaleString()}</strong>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-white px-2.5 py-0.5 font-bold border border-slate-200">
+                      {inv.status}
+                    </span>
+                    <Link
+                      href={`/verify/${inv.qrVerifyToken}`}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold hover:border-[#E2136E]"
+                    >
+                      <QrCode className="h-3 w-3" /> QR Verify
+                    </Link>
+                  </div>
+                </div>
+              );
+            })}
+            {allInvoices.length === 0 && (
+              <p className="text-slate-400">No invoices generated yet.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 7: PAYMENTS */}
+      {activeTab === 'payments' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
+          <h2 className="mb-3 text-sm font-extrabold text-slate-900">
+            Confirmed Payment Transactions ({allPayments.length})
+          </h2>
+          <div className="space-y-2">
+            {allPayments.map((p) => (
+              <div
+                key={p.id}
+                className="flex items-center justify-between rounded-xl border border-slate-100 bg-emerald-50/40 px-3.5 py-2.5"
+              >
+                <div>
+                  <span className="font-bold text-emerald-800">
+                    ৳{Number(p.amount).toLocaleString()}
+                  </span>{' '}
+                  via <strong>{p.method}</strong> • {p.invoiceNumber}
+                  {p.referenceNo ? ` (Ref: ${p.referenceNo})` : ''}
+                </div>
+                <span className="text-[11px] text-slate-500">
+                  {new Date(p.receivedAt).toLocaleString('en-GB')}
+                </span>
+              </div>
+            ))}
+            {allPayments.length === 0 && (
+              <p className="text-slate-400">No separate payment entries recorded yet.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 8: OUTSTANDING DUES */}
+      {activeTab === 'dues' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
+          <div className="mb-4 flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-extrabold text-slate-900">
+                Outstanding Receivables Breakdown
+              </h2>
+              <p className="text-slate-500">
+                Total Unpaid Balance:{' '}
+                <strong className="text-rose-600">
+                  ৳{fin.outstandingDue.toLocaleString()}
+                </strong>
+              </p>
+            </div>
+            <Link
+              href="/finance"
+              className="rounded-xl bg-[#E2136E] px-3.5 py-2 font-semibold text-white"
+            >
+              Record Payment in Finance →
+            </Link>
+          </div>
+          {allInvoices
+            .filter((i) => Number(i.totalAmount) - Number(i.paidAmount) > 0)
+            .map((inv) => (
+              <div
+                key={inv.id}
+                className="mb-2 flex items-center justify-between rounded-xl border border-rose-100 bg-rose-50/50 px-4 py-3"
+              >
+                <div>
+                  <span className="font-mono font-bold text-slate-900">
+                    {inv.invoiceNumber}
+                  </span>{' '}
+                  • {inv.category}
+                </div>
+                <span className="font-extrabold tabular-nums text-rose-700">
+                  Due ৳
+                  {(Number(inv.totalAmount) - Number(inv.paidAmount)).toLocaleString()}
+                </span>
+              </div>
+            ))}
+        </div>
+      )}
+
+      {/* TAB 9: EMPLOYEE ASSIGNMENT & DUPLICATE MERGE */}
+      {activeTab === 'assignment' && (
+        <div className="grid gap-4 md:grid-cols-2 text-xs print:hidden">
+          <form
+            onSubmit={saveCustomerFields}
+            className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+          >
+            <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+              <UserCheck className="h-4 w-4 text-[#E2136E]" />
+              Branch &amp; Employee Assignment
+            </h2>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">
+                Assigned Branch
+              </label>
+              <select
+                value={editBranchId}
+                onChange={(e) => setEditBranchId(e.target.value)}
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              >
+                <option value="">Default Head Office</option>
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">
+                Assigned Consultant / Staff
+              </label>
+              <select
+                value={editEmpId}
+                onChange={(e) => setEditEmpId(e.target.value)}
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              >
+                <option value="">Select Employee...</option>
+                {employees.map((em) => (
+                  <option key={em.id} value={em.id}>
+                    {em.fullName}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="submit"
+              className="h-9 rounded-xl bg-[#E2136E] px-4 font-semibold text-white"
+            >
+              Update Assignment
+            </button>
+          </form>
+
+          <form
+            onSubmit={submitDuplicateMerge}
+            className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50/40 p-5 shadow-sm"
+          >
+            <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+              <GitMerge className="h-4 w-4 text-amber-600" />
+              Review &amp; Merge Duplicate Record
+            </h2>
+            <p className="text-[11px] text-slate-600">
+              Moves all orders, family applicants, documents, and logs from a duplicate record into{' '}
+              <strong>{profile.customerCode}</strong> without losing history.
+            </p>
+            <select
+              required
+              value={mergeSourceId}
+              onChange={(e) => setMergeSourceId(e.target.value)}
+              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+            >
+              <option value="">Select Duplicate Customer to Merge...</option>
+              {otherCustomers.map((oc) => (
+                <option key={oc.id} value={oc.id}>
+                  {oc.customerCode} — {oc.fullName} ({oc.phone})
+                </option>
+              ))}
+            </select>
+            <input
+              value={mergeReason}
+              onChange={(e) => setMergeReason(e.target.value)}
+              placeholder="Audit reason for merge..."
+              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+            />
+            <button
+              type="submit"
+              className="h-9 rounded-xl bg-slate-900 px-4 font-semibold text-white hover:bg-slate-800"
+            >
+              Merge into {profile.customerCode}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* TAB 10: COMMUNICATION HISTORY */}
+      {activeTab === 'comms' && (
+        <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
+          <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+            <MessageSquare className="h-4 w-4 text-[#E2136E]" />
+            Customer Communication History
+          </h2>
+          {canEdit && (
+            <form onSubmit={submitCommunication} className="flex flex-wrap gap-2">
+              <select
+                value={commChannel}
+                onChange={(e) => setCommChannel(e.target.value)}
+                className="h-9 rounded-xl border border-slate-200 px-3 font-semibold"
+              >
+                <option value="CALL">Phone Call</option>
+                <option value="WHATSAPP">WhatsApp</option>
+                <option value="OFFICE_VISIT">Office Visit</option>
+                <option value="EMAIL">Email</option>
+              </select>
+              <input
+                required
+                value={commSummary}
+                onChange={(e) => setCommSummary(e.target.value)}
+                placeholder="Log discussion summary, follow-up outcome, or client instruction..."
+                className="h-9 flex-1 rounded-xl border border-slate-200 px-3"
+              />
+              <button
+                type="submit"
+                className="h-9 rounded-xl bg-[#E2136E] px-4 font-semibold text-white"
+              >
+                Add Entry
+              </button>
+            </form>
+          )}
+          <div className="space-y-2">
+            {(profile.communications ?? []).map((c) => (
+              <div
+                key={c.id}
+                className="flex items-start justify-between rounded-xl border border-slate-100 bg-slate-50 p-3"
+              >
+                <div>
+                  <span className="rounded bg-pink-100 px-2 py-0.5 text-[10px] font-bold text-[#E2136E]">
+                    {c.channel}
+                  </span>
+                  <p className="mt-1 font-medium text-slate-800">{c.summary}</p>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {new Date(c.createdAt).toLocaleString('en-GB')}
+                </span>
+              </div>
+            ))}
+            {(profile.communications ?? []).length === 0 && (
+              <p className="text-slate-400">No communication entries logged yet.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 11: INTERNAL NOTES */}
+      {activeTab === 'notes' && (
+        <form
+          onSubmit={saveCustomerFields}
+          className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden"
+        >
+          <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+            <StickyNote className="h-4 w-4 text-[#E2136E]" />
+            Staff-Only Internal Notes
+          </h2>
+          <textarea
+            rows={5}
+            disabled={!canEdit}
+            value={editNotes}
+            onChange={(e) => setEditNotes(e.target.value)}
+            placeholder="Confidential staff remarks (never printed on customer-facing invoices)..."
+            className="w-full rounded-xl border border-slate-200 p-3"
+          />
+          {canEdit && (
+            <button
+              type="submit"
+              className="h-9 rounded-xl bg-[#E2136E] px-5 font-semibold text-white"
+            >
+              Save Notes
+            </button>
+          )}
+        </form>
+      )}
+
+      {/* TAB 12: ACTIVITY TIMELINE */}
+      {activeTab === 'timeline' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
+          <h2 className="mb-3 flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+            <Clock className="h-4 w-4 text-[#E2136E]" />
+            Immutable Change &amp; Audit Timeline
+          </h2>
+          <div className="space-y-2">
+            {(profile.auditTimeline ?? []).map((a) => (
+              <div
+                key={a.id}
+                className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5"
+              >
+                <div>
+                  <span className="font-bold text-slate-900">{a.action}</span>{' '}
+                  <span className="text-slate-500">({a.entityType})</span>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {new Date(a.createdAt).toLocaleString('en-GB')}
+                </span>
+              </div>
+            ))}
+            {(profile.auditTimeline ?? []).length === 0 && (
+              <p className="text-slate-400">No audit events recorded yet.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 13: PRINT & DOWNLOADS */}
+      {activeTab === 'print' && (
+        <div className="grid gap-4 sm:grid-cols-2 text-xs print:hidden">
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h3 className="text-sm font-extrabold text-slate-900">
+              2-Copy Official Customer Statement (Photo-Free)
+            </h3>
+            <p className="mt-1 text-slate-500">
+              Generates Original Copy (1 of 2) &amp; Duplicate Copy (2 of 2) with scannable barcode and audit print tracking.
+            </p>
+            <button
+              type="button"
+              onClick={() => setTwoCopyPrintOpen(true)}
+              className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 font-semibold text-white"
+            >
+              <Printer className="h-3.5 w-3.5" /> Open 2-Copy Statement
+            </button>
+          </div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+            <h3 className="text-sm font-extrabold text-slate-900">
+              Staff Photo-Enabled Identification Sheet
+            </h3>
+            <p className="mt-1 text-slate-500">
+              Separate authorized printout displaying circular customer photograph, family applicants, and barcode.
+            </p>
+            <button
+              type="button"
+              onClick={() => setPhotoPrintOpen(true)}
+              className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl bg-slate-900 px-4 font-semibold text-white"
+            >
+              <Printer className="h-3.5 w-3.5" /> Open Photo Identification Sheet
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 2-Copy Photo-Free Customer Statement Modal */}
+      {twoCopyPrintOpen && (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 p-4 print:static print:bg-white print:p-0">
+          <div className="mx-auto max-w-3xl space-y-6 rounded-2xl bg-white p-6 shadow-2xl print:space-y-0 print:p-0 print:shadow-none">
+            <div className="flex justify-end gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={() => setTwoCopyPrintOpen(false)}
+                className="h-9 rounded-xl border border-slate-200 px-4 text-xs font-semibold"
+              >
+                Close
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerLoggedPrint('ORIGINAL_AND_DUPLICATE_2_COPY')}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white"
+              >
+                <Printer className="h-3.5 w-3.5" /> Print 2 Copies / Save PDF
+              </button>
+            </div>
+            {['ORIGINAL COPY (Copy 1 of 2)', 'DUPLICATE COPY (Copy 2 of 2)'].map(
+              (copyLabel, idx) => (
+                <div
+                  key={copyLabel}
+                  className={`rounded-xl border border-slate-300 p-6 text-xs ${
+                    idx === 1 ? 'print:break-before-page' : ''
+                  }`}
+                >
+                  <div className="mb-4 flex items-start justify-between border-b border-slate-200 pb-3">
+                    <div>
+                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
+                        Fly Foreign International • {copyLabel}
+                      </div>
+                      <h2 className="text-lg font-extrabold text-slate-900">
+                        CUSTOMER PROFILE &amp; STATEMENT — {profile.customerCode}
+                      </h2>
+                      <div className="text-[11px] text-slate-500">
+                        Printed: {new Date().toLocaleString('en-GB')}
+                      </div>
+                    </div>
+                    <BarcodeSvg
+                      value={profile.barcodeCode ?? profile.customerCode}
+                      height={38}
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <strong>Customer:</strong> {profile.title} {profile.fullName}
+                    </div>
+                    <div>
+                      <strong>Phone:</strong> {profile.countryCode} {profile.phone}
+                    </div>
+                    <div>
+                      <strong>Total Billed:</strong> ৳{fin.totalInvoiced.toLocaleString()}
+                    </div>
+                    <div>
+                      <strong>Confirmed Paid / Due:</strong> ৳{fin.totalPaid.toLocaleString()} / Due ৳
+                      {fin.outstandingDue.toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+              ),
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Photo-Enabled Print Sheet */}
       {photoPrintOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 print:static print:bg-white print:p-0">
           <div className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-8 shadow-2xl print:border-0 print:shadow-none">
@@ -714,6 +1542,7 @@ export default function CustomerProfilePage() {
                   <img
                     src={resolvedPhotoUrl}
                     alt={profile.fullName}
+                    crossOrigin="use-credentials"
                     className="h-20 w-20 rounded-full border-2 border-[#E2136E] object-cover"
                   />
                 ) : (
@@ -747,46 +1576,8 @@ export default function CustomerProfilePage() {
                 </strong>
               </div>
               <div>
-                <span className="text-slate-500">WhatsApp:</span>{' '}
-                <strong>
-                  {profile.whatsappCountryCode ?? profile.countryCode}{' '}
-                  {profile.whatsappNumber ?? profile.phone}
-                </strong>
-              </div>
-              <div>
-                <span className="text-slate-500">Email:</span>{' '}
-                <strong>{profile.email ?? '—'}</strong>
-              </div>
-              <div>
                 <span className="text-slate-500">Passport:</span>{' '}
                 <strong>{profile.passportNumber ?? '—'}</strong>
-              </div>
-              <div className="col-span-2">
-                <span className="text-slate-500">Address:</span>{' '}
-                <strong>
-                  {[profile.presentAddress, profile.city, profile.country]
-                    .filter(Boolean)
-                    .join(', ') || '—'}
-                </strong>
-              </div>
-            </div>
-
-            <div className="mt-5 border-t border-slate-200 pt-4">
-              <div className="mb-2 text-xs font-bold uppercase text-slate-500">
-                Registered Applicants ({profile.applicants.length})
-              </div>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                {profile.applicants.map((a) => (
-                  <div
-                    key={a.id}
-                    className="rounded-lg border border-slate-200 px-3 py-1.5"
-                  >
-                    <strong>{a.fullName}</strong> ({a.relationship}) —{' '}
-                    <span className="font-mono text-[11px]">
-                      {a.applicantCode}
-                    </span>
-                  </div>
-                ))}
               </div>
             </div>
 
@@ -800,7 +1591,7 @@ export default function CustomerProfilePage() {
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() => triggerLoggedPrint('PHOTO_ENABLED_SHEET')}
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white"
               >
                 <Printer className="h-3.5 w-3.5" /> Print Customer Sheet

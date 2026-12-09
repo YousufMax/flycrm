@@ -44,7 +44,7 @@ export class EmployeesService {
   }
 
   async listEmployees(tenantId: string) {
-    const [employees, branches, contractTypes, photos] = await Promise.all([
+    const [employees, branches, contractTypes, photos, commissionSums] = await Promise.all([
       this.prisma.employeeProfile.findMany({
         where: { tenantId },
         orderBy: { createdAt: 'desc' },
@@ -59,11 +59,19 @@ export class EmployeesService {
         where: { tenantId, ownerType: 'EMPLOYEE', documentType: 'PERSONAL_PHOTO', isTrashed: false },
         select: { id: true, ownerId: true },
       }),
+      this.prisma.commissionSnapshot.groupBy({
+        by: ['beneficiaryId'],
+        where: { tenantId, status: { in: ['PENDING', 'APPROVED', 'SETTLED'] } },
+        _sum: { commissionAmt: true },
+      }),
     ]);
 
     const branchMap = new Map(branches.map((b) => [b.id, b]));
     const contractTypeMap = new Map(contractTypes.map((c) => [c.id, c]));
     const photoMap = new Map(photos.map((p) => [p.ownerId, p.id]));
+    const commMap = new Map(
+      commissionSums.map((c) => [c.beneficiaryId, Number(c._sum.commissionAmt ?? 0)]),
+    );
     const now = Date.now();
 
     return employees.map((emp) => {
@@ -77,6 +85,7 @@ export class EmployeesService {
         contractType: emp.contractTypeId ? contractTypeMap.get(emp.contractTypeId) ?? null : null,
         daysUntilExpiry,
         expiringSoon: daysUntilExpiry !== null && daysUntilExpiry <= 30,
+        commissionBalance: commMap.get(emp.id) ?? 0,
       };
     });
   }
@@ -114,7 +123,7 @@ export class EmployeesService {
       throw new ForbiddenException('You can only view your own employee profile');
     }
 
-    const [branch, contractType, onboarding, roleAssignments, documents] = await Promise.all([
+    const [branch, contractType, onboarding, roleAssignments, documents, commissions] = await Promise.all([
       this.prisma.branch.findFirst({ where: { id: emp.branchId, tenantId } }),
       emp.contractTypeId
         ? this.prisma.contractType.findFirst({ where: { id: emp.contractTypeId, tenantId } })
@@ -141,7 +150,27 @@ export class EmployeesService {
         where: { tenantId, ownerId: emp.id, isTrashed: false },
         orderBy: { createdAt: 'desc' },
       }),
+      this.prisma.commissionSnapshot.findMany({
+        where: { tenantId, beneficiaryId: emp.id },
+        include: {
+          serviceCase: {
+            select: { caseCode: true, category: true, destination: true, sellingPrice: true },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
     ]);
+
+    const commissionSummary = commissions.reduce(
+      (acc, c) => {
+        const amt = Number(c.commissionAmt);
+        if (c.status !== 'REVERSED') acc.totalEarned += amt;
+        if (c.status === 'APPROVED' || c.status === 'PENDING') acc.availableBalance += amt;
+        if (c.status === 'SETTLED') acc.settledBalance += amt;
+        return acc;
+      },
+      { totalEarned: 0, availableBalance: 0, settledBalance: 0 },
+    );
 
     return {
       ...emp,
@@ -150,6 +179,8 @@ export class EmployeesService {
       onboarding,
       roles: roleAssignments.map((ra) => ra.role),
       documents,
+      commissions,
+      commissionSummary,
     };
   }
 

@@ -309,7 +309,7 @@ export default function RolesPermissionsPage() {
                 Roles &amp; Permissions
               </h1>
               <p className="text-xs text-slate-500">
-                {roles.length} roles • {users.length} users • Granular RBAC &amp; Scope Control
+                {roles.length} roles • {users.length} users
               </p>
             </div>
           </div>

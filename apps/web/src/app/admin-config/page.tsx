@@ -3,6 +3,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
 import {
+  BackupRecoveryPanel,
+  PartnersManagementPanel,
+  SystemSettingsPanel,
+} from '@/components/admin/AdminConfigExtrasTabs';
+import {
   CheckCircle2,
   FileText,
   Layers,
@@ -56,9 +61,9 @@ interface BusinessCategory {
 export default function AdminConfigPage() {
   const [categories, setCategories] = useState<BusinessCategory[]>([]);
   const [selectedCatId, setSelectedCatId] = useState<string>('');
-  const [tab, setTab] = useState<'categories' | 'fields' | 'templates'>(
-    'categories',
-  );
+  const [tab, setTab] = useState<
+    'categories' | 'fields' | 'templates' | 'partners' | 'settings' | 'backup'
+  >('categories');
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -227,9 +232,6 @@ export default function AdminConfigPage() {
             <Settings className="h-6 w-6 text-[#E2136E]" />
             Admin Configuration Center
           </h1>
-          <p className="text-xs text-slate-500">
-            Configure Fly Foreign business categories, dynamic custom fields, and country-specific document checklists without code edits.
-          </p>
         </div>
         <button
           type="button"
@@ -285,7 +287,44 @@ export default function AdminConfigPage() {
           <FileText className="h-3.5 w-3.5" />
           Document Checklists
         </button>
+        <button
+          type="button"
+          onClick={() => setTab('partners')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+            tab === 'partners'
+              ? 'bg-[#E2136E] text-white shadow-sm'
+              : 'border border-slate-200 bg-white text-slate-600'
+          }`}
+        >
+          Partners &amp; Agencies
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('settings')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+            tab === 'settings'
+              ? 'bg-[#E2136E] text-white shadow-sm'
+              : 'border border-slate-200 bg-white text-slate-600'
+          }`}
+        >
+          Countries, Statuses &amp; Rules
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('backup')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+            tab === 'backup'
+              ? 'bg-[#E2136E] text-white shadow-sm'
+              : 'border border-slate-200 bg-white text-slate-600'
+          }`}
+        >
+          Backup &amp; Recovery
+        </button>
       </div>
+
+      {tab === 'partners' && <PartnersManagementPanel onNotice={setNotice} />}
+      {tab === 'settings' && <SystemSettingsPanel onNotice={setNotice} />}
+      {tab === 'backup' && <BackupRecoveryPanel onNotice={setNotice} />}
 
       {tab === 'categories' && (
         <div className="space-y-6">

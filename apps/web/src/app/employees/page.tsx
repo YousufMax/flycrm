@@ -22,6 +22,7 @@ import { AppShell } from '@/components/AppShell';
 import { DocumentLightboxModal, formatDocLabel } from '@/components/ui/auth-document-viewer';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
 import { Label } from '@/components/ui/label';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
@@ -115,6 +116,23 @@ interface EmployeeDetail extends EmployeeSummary {
     effectiveFrom: string;
     notes?: string;
   }>;
+  commissionSummary?: {
+    totalEarned: number;
+    availableBalance: number;
+    settledBalance: number;
+  };
+  commissions?: Array<{
+    id: string;
+    commissionAmt: string;
+    baseAmount: string;
+    status: string;
+    createdAt: string;
+    serviceCase?: {
+      caseCode: string;
+      category: string;
+      destination?: string | null;
+    };
+  }>;
   allowances: Array<{
     id: string;
     kind: string;
@@ -180,6 +198,13 @@ export default function EmployeesAdminPage() {
   const [companies, setCompanies] = useState<Array<{ id: string; brandName: string }>>([]);
   const [contractTypes, setContractTypes] = useState<ContractType[]>([]);
   const [expiring, setExpiring] = useState<EmployeeSummary[]>([]);
+  const [expiringOpen, setExpiringOpen] = useState(false);
+
+  const fmtEmpEnum = (v?: string | null) =>
+    (v ?? '')
+      .replace(/_/g, ' ')
+      .toLowerCase()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
 
   // Admin action form states
   const [salaryAmt, setSalaryAmt] = useState('');
@@ -258,6 +283,12 @@ export default function EmployeesAdminPage() {
 
   useEffect(() => {
     loadAll();
+    if (typeof window !== 'undefined') {
+      const empId = new URLSearchParams(window.location.search).get('employeeId');
+      if (empId) {
+        loadEmployeeDetail(empId);
+      }
+    }
   }, [loadAll]);
 
   const loadEmployeeDetail = async (id: string) => {
@@ -340,12 +371,14 @@ export default function EmployeesAdminPage() {
               <Users className="h-6 w-6 text-[#E2136E]" />
               Employee Registration &amp; HR Admin Panel
             </h1>
-            <p className="text-xs text-slate-500">
-              Manage onboarding approvals, nominee verification, salaries, commissions, allowances, branches, contracts &amp; 15-day benefit claims.
-            </p>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="outline" onClick={loadAll} disabled={loading} className="gap-1.5 text-xs">
+            <Button
+              variant="outline"
+              onClick={loadAll}
+              disabled={loading}
+              className="gap-1.5 border-slate-200 bg-white text-xs text-slate-700 hover:bg-slate-50"
+            >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
             </Button>
@@ -359,13 +392,38 @@ export default function EmployeesAdminPage() {
         </div>
 
         {expiring.length > 0 && (
-          <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-            <div>
-              <span className="font-bold">Contract Expiration Alert:</span>{' '}
-              {expiring.length} employee contract(s) expiring within 30 days:{' '}
-              {expiring.map((e) => `${e.fullName} (${e.contractEndDate?.slice(0, 10)})`).join(', ')}
+          <div className="rounded-2xl border border-amber-200/90 bg-amber-50/80 px-4 py-3 text-xs text-amber-900">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                <span className="font-bold">Contract Expiration Alert:</span>
+                <span>{expiring.length} contract(s) expiring within 30 days</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setExpiringOpen((v) => !v)}
+                className="rounded-lg border border-amber-300 bg-white px-2.5 py-1 text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100"
+              >
+                {expiringOpen ? 'Hide List' : 'View List'}
+              </button>
             </div>
+            {expiringOpen && (
+              <div className="mt-2.5 grid gap-1.5 border-t border-amber-200/80 pt-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {expiring.map((e) => (
+                  <button
+                    key={e.id}
+                    type="button"
+                    onClick={() => loadEmployeeDetail(e.id)}
+                    className="flex items-center justify-between rounded-xl bg-white/80 px-2.5 py-1.5 text-left text-[11px] font-medium hover:bg-white"
+                  >
+                    <span className="truncate font-semibold text-slate-800">{e.fullName}</span>
+                    <span className="shrink-0 tabular-nums text-amber-700">
+                      {e.contractEndDate?.slice(0, 10)}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -438,13 +496,13 @@ export default function EmployeesAdminPage() {
                         </p>
                       </div>
                       <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10px] font-bold text-slate-700">
-                        {emp.employmentLevel} ({emp.contractMonths}m)
+                        {fmtEmpEnum(emp.employmentLevel)} ({emp.contractMonths}m)
                       </span>
                     </div>
                     <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-slate-600">
                       <span>Branch: {emp.branch?.name ?? 'Unassigned'}</span>
                       <span>• Salary: {emp.currency} {Number(emp.basicSalary).toLocaleString()}</span>
-                      <span>• Nominee: {emp.nomineeVerificationStatus}</span>
+                      <span>• Nominee: {fmtEmpEnum(emp.nomineeVerificationStatus)}</span>
                     </div>
                   </button>
                 ))
@@ -622,8 +680,63 @@ export default function EmployeesAdminPage() {
                       >
                         Save Sales Commission
                       </Button>
+
+                      <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs">
+                        <div className="font-bold text-emerald-900">
+                          Commission Wallet Balance: ৳
+                          {(selectedEmp.commissionSummary?.availableBalance ?? 0).toLocaleString()}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-emerald-700">
+                          Total Earned: ৳{(selectedEmp.commissionSummary?.totalEarned ?? 0).toLocaleString()} • Settled: ৳
+                          {(selectedEmp.commissionSummary?.settledBalance ?? 0).toLocaleString()}
+                        </div>
+                        {selectedEmp.commissions && selectedEmp.commissions.length > 0 && (
+                          <div className="mt-2 max-h-28 space-y-1 overflow-y-auto border-t border-emerald-200/70 pt-2">
+                            {selectedEmp.commissions.slice(0, 6).map((cm) => (
+                              <div key={cm.id} className="flex items-center justify-between text-[11px]">
+                                <span className="truncate font-medium text-slate-700">
+                                  {cm.serviceCase?.caseCode ?? 'Case'} ({cm.status})
+                                </span>
+                                <span className="font-bold text-emerald-700">
+                                  +৳{Number(cm.commissionAmt).toLocaleString()}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
+
+                  {/* Interactive Employee Balance & Compensation Donut Chart */}
+                  <InteractiveDonutCard
+                    title="Employee Balance & Compensation Overview"
+                    totalLabel="Total Package"
+                    size={195}
+                    strokeWidth={24}
+                    data={[
+                      {
+                        label: 'Commission Balance',
+                        value: selectedEmp.commissionSummary?.availableBalance ?? 0,
+                        color: '#E2136E',
+                      },
+                      {
+                        label: 'Settled Commissions',
+                        value: selectedEmp.commissionSummary?.settledBalance ?? 0,
+                        color: '#10b981',
+                      },
+                      {
+                        label: 'Basic Salary',
+                        value: Number(selectedEmp.basicSalary || 0),
+                        color: '#2563eb',
+                      },
+                      {
+                        label: 'Allowances',
+                        value: Number(selectedEmp.allowancesTotal || 0),
+                        color: '#f59e0b',
+                      },
+                    ]}
+                  />
 
                   {/* Allowances & Other Benefits */}
                   <div className="space-y-3 rounded-xl border border-slate-200 p-4">
