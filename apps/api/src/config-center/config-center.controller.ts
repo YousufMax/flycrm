@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
@@ -181,6 +182,15 @@ export class ConfigCenterController {
     );
   }
 
+  @Delete('fields/:fieldId')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  deleteCustomField(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('fieldId') fieldId: string,
+  ) {
+    return this.configService.deleteCustomField(req.user.tenantId, req.user.userId, fieldId);
+  }
+
   @Get('partners')
   @RequirePermission('organization', PermissionAction.VIEW)
   listPartners(@Req() req: Request & { user: AuthenticatedUser }) {
@@ -225,6 +235,33 @@ export class ConfigCenterController {
       id,
       body.isActive,
     );
+  }
+
+  @Patch('partners/:id')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  updatePartner(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body()
+    body: {
+      name?: string;
+      companyName?: string;
+      country?: string;
+      phone?: string;
+      partnerCategory?: string;
+      commissionAgreement?: string;
+    },
+  ) {
+    return this.configService.updatePartner(req.user.tenantId, req.user.userId, id, body);
+  }
+
+  @Delete('partners/:id')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  deletePartner(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.configService.deletePartner(req.user.tenantId, req.user.userId, id);
   }
 
   @Get('settings')

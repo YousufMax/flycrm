@@ -12,6 +12,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { PermissionAction } from '@fly-foreign/shared';
+import { usePermissions } from '@/lib/permissions';
 import {
   NotificationsMenu,
   type BusinessNotification,
@@ -31,6 +33,7 @@ interface QuickHit {
 
 const STATIC_PAGES: QuickHit[] = [
   { id: 'p-1', kind: 'PAGE', title: 'Management Dashboard', sub: 'Executive overview & charts', href: '/' },
+  { id: 'p-org', kind: 'PAGE', title: 'Branch & Organization Management', sub: 'Branches, feature customization, shifts & departments', href: '/organization' },
   { id: 'p-2', kind: 'PAGE', title: 'CRM & Leads Pipeline', sub: 'Customers, inquiries & applicants', href: '/crm' },
   { id: 'p-3', kind: 'PAGE', title: 'Add New Customer', sub: '4-step customer registration', href: '/crm/new' },
   { id: 'p-4', kind: 'PAGE', title: 'All Service Files', sub: 'Visa, tour & ticket operations', href: '/travel-ops' },
@@ -60,6 +63,7 @@ function relativeTimeLabel(dateIso?: string | null): string {
 export function GlobalHeaderExtras() {
   const { t } = useI18n();
   const router = useRouter();
+  const { ctx, canAny } = usePermissions();
   const [searchOpen, setSearchOpen] = useState(false);
   const [bellOpen, setBellOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -108,19 +112,107 @@ export function GlobalHeaderExtras() {
     if (loaded) return;
     setLoaded(true);
     try {
-      const [custR, caseR, invR, empR, expR, commR] = await Promise.all([
-        fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }),
-        fetch(`${API_BASE}/operations/cases`, { credentials: 'include' }),
-        fetch(`${API_BASE}/finance/invoices`, { credentials: 'include' }),
-        fetch(`${API_BASE}/employees`, { credentials: 'include' }),
-        fetch(`${API_BASE}/employees/contracts/expiring?days=30`, { credentials: 'include' }),
-        fetch(`${API_BASE}/finance/commissions`, { credentials: 'include' }),
+      const okEmpty = Promise.resolve({ ok: false, json: async () => [] } as unknown as Response);
+      const canCrm = Boolean(ctx?.isOwnership) || canAny(['crm', 'customers'], PermissionAction.VIEW);
+      const canCases = Boolean(ctx?.isOwnership) || canAny(['travel_ops', 'crm'], PermissionAction.VIEW);
+      const canInv = Boolean(ctx?.isOwnership) || canAny(['finance', 'invoices', 'accounts'], PermissionAction.VIEW);
+      const canEmp = Boolean(ctx?.isOwnership) || canAny(['onboarding', 'employees', 'hr'], PermissionAction.VIEW);
+      const canComm = Boolean(ctx?.isOwnership) || canAny(['commissions', 'finance'], PermissionAction.VIEW);
+
+      const [custR, caseR, invR, empR, expR, commR, myDashR, leavesR] = await Promise.all([
+        canCrm ? fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }) : okEmpty,
+        canCases ? fetch(`${API_BASE}/operations/cases`, { credentials: 'include' }) : okEmpty,
+        canInv ? fetch(`${API_BASE}/finance/invoices`, { credentials: 'include' }) : okEmpty,
+        canEmp ? fetch(`${API_BASE}/employees`, { credentials: 'include' }) : okEmpty,
+        canEmp ? fetch(`${API_BASE}/employees/contracts/expiring?days=30`, { credentials: 'include' }) : okEmpty,
+        canComm ? fetch(`${API_BASE}/finance/commissions`, { credentials: 'include' }) : okEmpty,
+        fetch(`${API_BASE}/employees/my-dashboard`, { credentials: 'include' }),
+        fetch(`${API_BASE}/attendance/leaves`, { credentials: 'include' }),
       ]);
 
       const hits: QuickHit[] = [];
       const financeAlerts: BusinessNotification[] = [];
       const opsAlerts: BusinessNotification[] = [];
       const hrAlerts: BusinessNotification[] = [];
+
+      // Personal Salary Payout & Commission Alerts (for all employees)
+      if (myDashR.ok) {
+        const myDash = await myDashR.json();
+        const myHist = Array.isArray(myDash?.history) ? myDash.history : [];
+        for (const h of myHist.slice(0, 6)) {
+          if (h.type === 'SALARY' && h.status === 'PAID') {
+            financeAlerts.push({
+              id: `al-mysal-${h.id}`,
+              category: 'finance',
+              user: { name: 'Fly Foreign Payroll', fallback: 'FP' },
+              action: 'disbursed your',
+              target: `${h.title} (৳${Number(h.amount || 0).toLocaleString()})`,
+              content: h.source || 'Salary paid — open Dashboard to download your Corporate Payslip PDF.',
+              timestamp: new Date(h.paidAt || h.earnedAt || Date.now()).toLocaleDateString('en-GB', {
+                weekday: 'short',
+                month: 'short',
+                day: 'numeric',
+              }),
+              timeAgo: relativeTimeLabel(h.paidAt || h.earnedAt),
+              isRead: false,
+              primaryActionLabel: 'Download Payslip',
+              primaryActionHref: '/',
+              href: '/',
+            });
+          } else if (h.type === 'COMMISSION') {
+            financeAlerts.push({
+              id: `al-mycomm-${h.id}`,
+              category: 'finance',
+              user: { name: 'Commission Engine', fallback: 'CE' },
+              action: h.status === 'SETTLED' || h.status === 'PAID' ? 'settled your commission' : 'credited commission',
+              target: `৳${Number(h.amount || 0).toLocaleString()}`,
+              content: `${h.title} • ${h.source}`,
+              timestamp: new Date(h.earnedAt || Date.now()).toLocaleDateString('en-GB', {
+                weekday: 'short',
+                month: 'short',
+                day: 'numeric',
+              }),
+              timeAgo: relativeTimeLabel(h.earnedAt),
+              isRead: false,
+              primaryActionLabel: 'View History',
+              primaryActionHref: '/',
+              href: '/',
+            });
+          }
+        }
+      }
+
+      // Leave Approval / Rejection / Pending Alerts (scoped automatically by backend)
+      if (leavesR.ok) {
+        const lvList = await leavesR.json();
+        for (const lv of Array.isArray(lvList) ? lvList.slice(0, 6) : []) {
+          const empName = lv.employee?.fullName || 'Staff Member';
+          const statusLabel = String(lv.status || 'PENDING').toUpperCase();
+          hrAlerts.push({
+            id: `al-lv-${lv.id}-${statusLabel}`,
+            category: 'hr',
+            user: { name: empName, fallback: makeInitials(empName) },
+            action:
+              statusLabel === 'APPROVED'
+                ? 'leave request APPROVED for'
+                : statusLabel === 'REJECTED'
+                  ? 'leave request REJECTED for'
+                  : 'requested leave for',
+            target: `${String(lv.leaveType || 'Leave').replace(/_/g, ' ')} (${Number(lv.daysCount || 1)}d)`,
+            content: `${new Date(lv.startDate).toLocaleDateString()} – ${new Date(lv.endDate).toLocaleDateString()}${lv.reason ? ` • ${lv.reason}` : ''}`,
+            timestamp: new Date(lv.createdAt || lv.startDate || Date.now()).toLocaleDateString('en-GB', {
+              weekday: 'short',
+              month: 'short',
+              day: 'numeric',
+            }),
+            timeAgo: relativeTimeLabel(lv.createdAt || lv.startDate),
+            isRead: false,
+            primaryActionLabel: 'Open Attendance',
+            primaryActionHref: '/attendance',
+            href: '/attendance',
+          });
+        }
+      }
 
       if (custR.ok) {
         const custs = await custR.json();

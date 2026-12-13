@@ -27,8 +27,10 @@ import {
 import { Request } from 'express';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { PrismaService } from '../prisma/prisma.service';
 import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
+import { resolveResourceScope } from '../rbac/scope.util';
 import { EmployeesService } from './employees.service';
 
 @ApiTags('Employees')
@@ -36,7 +38,10 @@ import { EmployeesService } from './employees.service';
 @UseGuards(JwtAuthGuard, RbacGuard)
 @Controller('employees')
 export class EmployeesController {
-  constructor(private readonly employeesService: EmployeesService) {}
+  constructor(
+    private readonly employeesService: EmployeesService,
+    private readonly prisma: PrismaService,
+  ) {}
 
   @Get()
   @RequirePermission('onboarding', PermissionAction.VIEW)
@@ -47,6 +52,363 @@ export class EmployeesController {
   @Get('me')
   me(@Req() req: Request & { user: AuthenticatedUser }) {
     return this.employeesService.getMyProfile(req.user.tenantId, req.user);
+  }
+
+  @Get('team-performance')
+  @RequirePermission('reports', PermissionAction.VIEW)
+  async teamPerformance(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Query('branchId') branchId?: string,
+  ) {
+    const tenantId = req.user.tenantId;
+    const cleanBranch = branchId && branchId !== 'ALL' ? branchId : undefined;
+    const scope = resolveResourceScope(req.user, 'reports', cleanBranch);
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayDate = new Date(`${todayStr}T00:00:00.000Z`);
+    const monthStart = new Date(
+      Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1),
+    );
+
+    const [employees, branches, monthAtt, commissions] = await Promise.all([
+      this.prisma.employeeProfile.findMany({
+        where: {
+          tenantId,
+          isActive: true,
+          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+        },
+        orderBy: { fullName: 'asc' },
+        take: 100,
+      }),
+      this.prisma.branch.findMany({
+        where: { tenantId },
+        select: { id: true, name: true, code: true },
+      }),
+      this.prisma.attendanceRecord.findMany({
+        where: { tenantId, workDate: { gte: monthStart } },
+        orderBy: { workDate: 'desc' },
+      }),
+      this.prisma.commissionSnapshot.findMany({
+        where: { tenantId },
+        include: { serviceCase: { select: { status: true } } },
+      }),
+    ]);
+
+    const branchMap = new Map(branches.map((b) => [b.id, `${b.name} (${b.code})`]));
+    const calcMins = (a: { checkInAt?: Date | null; checkOutAt?: Date | null; breakMinutes?: number | null }) => {
+      if (!a.checkInAt) return 0;
+      const end = a.checkOutAt ? a.checkOutAt.getTime() : Date.now();
+      return Math.max(0, Math.floor((end - a.checkInAt.getTime()) / 60000) - Number(a.breakMinutes ?? 0));
+    };
+
+    const rows = employees.map((emp) => {
+      const empAtt = monthAtt.filter((a) => a.employeeId === emp.id);
+      const todayRec = empAtt.find((a) => a.workDate >= todayDate);
+      const presentDays = empAtt.filter((a) => a.status !== 'ABSENT').length;
+      const lateDays = empAtt.filter((a) => a.status === 'LATE').length;
+      const totalWorkHours =
+        Math.round((empAtt.reduce((s, a) => s + calcMins(a), 0) / 60) * 10) / 10;
+      const punctualityPct =
+        presentDays > 0 ? Math.round(((presentDays - lateDays) / presentDays) * 100) : 100;
+
+      const empComms = commissions.filter(
+        (c) => c.beneficiaryId === emp.id || c.beneficiaryId === emp.userId,
+      );
+      const totalCases = empComms.length;
+      const completedCases = empComms.filter((c) =>
+        ['APPROVED', 'COMPLETED', 'DELIVERED'].includes(c.serviceCase?.status ?? ''),
+      ).length;
+      const totalCommissionEarned = empComms.reduce(
+        (s, c) => s + Number(c.commissionAmt ?? 0),
+        0,
+      );
+      const casePct = totalCases > 0 ? Math.round((completedCases / totalCases) * 100) : 85;
+      const scorePct = Math.min(100, Math.round(punctualityPct * 0.55 + casePct * 0.45));
+      const grade =
+        scorePct >= 90 ? 'A+' : scorePct >= 80 ? 'A' : scorePct >= 70 ? 'B+' : 'B';
+
+      const todayStatus = !todayRec
+        ? 'NOT_CHECKED_IN'
+        : todayRec.checkOutAt
+          ? 'COMPLETED'
+          : todayRec.status === 'LATE'
+            ? 'LATE'
+            : 'ON_DUTY';
+
+      return {
+        employeeId: emp.id,
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        position: emp.position,
+        branchName: branchMap.get(emp.branchId) ?? 'Head Office',
+        todayStatus,
+        todayCheckInAt: todayRec?.checkInAt ? todayRec.checkInAt.toISOString() : null,
+        todayCheckOutAt: todayRec?.checkOutAt ? todayRec.checkOutAt.toISOString() : null,
+        presentDays,
+        lateDays,
+        punctualityPct,
+        totalWorkHours,
+        totalCases,
+        completedCases,
+        totalCommissionEarned,
+        scorePct,
+        grade,
+      };
+    });
+
+    rows.sort((a, b) => b.scorePct - a.scorePct || b.totalCommissionEarned - a.totalCommissionEarned);
+    return {
+      totalStaff: rows.length,
+      checkedInToday: rows.filter((r) => r.todayStatus !== 'NOT_CHECKED_IN').length,
+      onDutyNow: rows.filter((r) => r.todayStatus === 'ON_DUTY' || r.todayStatus === 'LATE').length,
+      avgPerformancePct:
+        rows.length > 0
+          ? Math.round(rows.reduce((s, r) => s + r.scorePct, 0) / rows.length)
+          : 0,
+      rows,
+    };
+  }
+
+  @Get('my-dashboard')
+  async myDashboard(@Req() req: Request & { user: AuthenticatedUser }) {
+    const tenantId = req.user.tenantId;
+    const userId = req.user.userId;
+
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { tenantId, userId },
+    });
+
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayDate = new Date(`${todayStr}T00:00:00.000Z`);
+    const monthStart = new Date(
+      Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1),
+    );
+
+    const [
+      branch,
+      todayAttendance,
+      monthAttendance,
+      policy,
+      commissions,
+      payrollItems,
+    ] = await Promise.all([
+      emp?.branchId
+        ? this.prisma.branch.findUnique({
+            where: { id: emp.branchId },
+            select: { id: true, name: true, code: true, city: true },
+          })
+        : null,
+      emp
+        ? this.prisma.attendanceRecord.findFirst({
+            where: {
+              tenantId,
+              employeeId: emp.id,
+              workDate: { gte: todayDate },
+            },
+            orderBy: { checkInAt: 'desc' },
+          })
+        : null,
+      emp
+        ? this.prisma.attendanceRecord.findMany({
+            where: {
+              tenantId,
+              employeeId: emp.id,
+              workDate: { gte: monthStart },
+            },
+            orderBy: { workDate: 'desc' },
+          })
+        : [],
+      emp?.branchId
+        ? this.prisma.attendancePolicy.findFirst({
+            where: { tenantId, branchId: emp.branchId },
+          })
+        : null,
+      this.prisma.commissionSnapshot.findMany({
+        where: {
+          tenantId,
+          OR: [
+            ...(emp ? [{ beneficiaryId: emp.id }] : []),
+            { beneficiaryId: userId },
+          ],
+        },
+        include: {
+          serviceCase: {
+            include: {
+              customer: { select: { fullName: true, customerCode: true } },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      emp
+        ? this.prisma.payrollItem.findMany({
+            where: { employeeId: emp.id },
+            include: {
+              payrollRun: {
+                select: { periodMonth: true, status: true, approvedAt: true, createdAt: true },
+              },
+            },
+            orderBy: { payrollRun: { periodMonth: 'desc' } },
+            take: 24,
+          })
+        : [],
+    ]);
+
+    const myCases = commissions
+      .map((c) => c.serviceCase)
+      .filter((sc): sc is NonNullable<typeof sc> => Boolean(sc));
+
+    const baseSalary = Number(
+      (emp as unknown as { basicSalary?: unknown; monthlySalary?: unknown })?.basicSalary ??
+        (emp as unknown as { monthlySalary?: unknown })?.monthlySalary ??
+        payrollItems[0]?.basicSalary ??
+        0,
+    );
+    const totalCommissionEarned = commissions.reduce((s, c) => s + Number(c.commissionAmt ?? 0), 0);
+    const paidCommission = commissions
+      .filter((c) => c.status === 'PAID' || c.status === 'SETTLED')
+      .reduce((s, c) => s + Number(c.commissionAmt ?? 0), 0);
+    const pendingCommission = Math.max(0, totalCommissionEarned - paidCommission);
+    const totalSalaryPaid = payrollItems
+      .filter((i) => i.payrollRun?.status === 'APPROVED' || i.payrollRun?.status === 'PAID')
+      .reduce((s, i) => s + Number(i.netPayable ?? 0), 0);
+
+    const presentDays = monthAttendance.filter((a) => a.status !== 'ABSENT').length;
+    const lateDays = monthAttendance.filter((a) => a.status === 'LATE').length;
+    const calcMins = (a: { checkInAt?: Date | null; checkOutAt?: Date | null; breakMinutes?: number | null }) => {
+      if (!a.checkInAt) return 0;
+      const end = a.checkOutAt ? a.checkOutAt.getTime() : Date.now();
+      return Math.max(0, Math.floor((end - a.checkInAt.getTime()) / 60000) - Number(a.breakMinutes ?? 0));
+    };
+    const totalWorkMinutes = monthAttendance.reduce((s, a) => s + calcMins(a), 0);
+    const punctualityPct =
+      presentDays > 0 ? Math.round(((presentDays - lateDays) / presentDays) * 100) : 100;
+
+    const completedCases = myCases.filter((c) =>
+      ['APPROVED', 'COMPLETED', 'DELIVERED'].includes(c.status),
+    ).length;
+    const caseCompletionPct =
+      myCases.length > 0 ? Math.round((completedCases / myCases.length) * 100) : 85;
+    const scorePct = Math.min(
+      100,
+      Math.round(punctualityPct * 0.55 + caseCompletionPct * 0.45),
+    );
+    const grade =
+      scorePct >= 90 ? 'A+ Outstanding' : scorePct >= 80 ? 'A Excellent' : scorePct >= 70 ? 'B+ Good' : 'B Needs Focus';
+
+    const tips: string[] = [];
+    if (lateDays > 0) {
+      tips.push(`You had ${lateDays} late check-in(s) this month — arriving before ${policy?.officeStartTime ?? '10:00'} boosts your score.`);
+    } else {
+      tips.push('Perfect on-time attendance this month! Keep up the consistency.');
+    }
+    if (myCases.length > completedCases) {
+      tips.push(`You have ${myCases.length - completedCases} active file(s) in progress — closing them unlocks more commission.`);
+    }
+    if (pendingCommission > 0) {
+      tips.push(`৳${pendingCommission.toLocaleString()} commission is pending payout approval.`);
+    }
+
+    const history = [
+      ...commissions.map((c) => ({
+        id: `comm-${c.id}`,
+        type: 'COMMISSION' as const,
+        title: `Commission • ${c.serviceCase?.category?.replace(/_/g, ' ') ?? 'Service File'}`,
+        source: c.serviceCase
+          ? `${c.serviceCase.caseCode} — ${c.serviceCase.customer?.fullName ?? 'Client'}`
+          : 'Referral / Bonus',
+        amount: Number(c.commissionAmt ?? 0),
+        status: c.status,
+        earnedAt: c.createdAt.toISOString(),
+        paidAt: c.status === 'PAID' || c.status === 'SETTLED' ? c.createdAt.toISOString() : null,
+      })),
+      ...payrollItems.map((p) => {
+        const snap = (p.policySnapshot ?? {}) as Record<string, unknown>;
+        const isPaidOut = snap.payoutStatus === 'PAID';
+        const effectiveStatus = isPaidOut ? 'PAID' : (p.payrollRun?.status ?? 'DRAFT');
+        return {
+          id: `pay-${p.id}`,
+          type: 'SALARY' as const,
+          title: `Monthly Salary • ${p.payrollRun?.periodMonth ?? ''}`,
+          source: isPaidOut
+            ? `Paid via ${String(snap.paymentMethod ?? 'BANK').replace(/_/g, ' ')} • Ref: ${String(snap.referenceNo ?? '—')}`
+            : `Payroll Run (${p.payrollRun?.status ?? 'DRAFT'})`,
+          amount: Number(p.netPayable ?? 0),
+          status: effectiveStatus,
+          earnedAt: (p.payrollRun?.createdAt ?? new Date()).toISOString(),
+          paidAt:
+            typeof snap.paidAt === 'string'
+              ? snap.paidAt
+              : p.payrollRun?.approvedAt
+                ? p.payrollRun.approvedAt.toISOString()
+                : null,
+          payslip: {
+            itemId: p.id,
+            periodMonth: p.payrollRun?.periodMonth ?? '',
+            employeeName: emp?.fullName ?? req.user.username ?? 'Employee',
+            employeeCode: emp?.employeeCode ?? 'STAFF',
+            position: emp?.position ?? 'Employee',
+            branchName: branch ? `${branch.name} (${branch.code})` : 'Head Office',
+            basicSalary: Number(p.basicSalary ?? 0),
+            performanceAllowance: Number(p.performanceAllowance ?? 0),
+            advanceDeduction: Number(p.advanceDeduction ?? 0),
+            customBonus: Number(snap.customBonus ?? 0),
+            customBonusTitle: typeof snap.customBonusTitle === 'string' ? snap.customBonusTitle : null,
+            customDeduction: Number(snap.customDeduction ?? 0),
+            customDeductionTitle: typeof snap.customDeductionTitle === 'string' ? snap.customDeductionTitle : null,
+            netPayable: Number(p.netPayable ?? 0),
+            status: effectiveStatus,
+            paymentMethod: typeof snap.paymentMethod === 'string' ? snap.paymentMethod : null,
+            referenceNo: typeof snap.referenceNo === 'string' ? snap.referenceNo : null,
+            paidAt:
+              typeof snap.paidAt === 'string'
+                ? snap.paidAt
+                : p.payrollRun?.approvedAt
+                  ? p.payrollRun.approvedAt.toISOString()
+                  : null,
+            paidBy: typeof snap.paidBy === 'string' ? snap.paidBy : null,
+          },
+        };
+      }),
+    ].sort((a, b) => new Date(b.earnedAt).getTime() - new Date(a.earnedAt).getTime());
+
+    return {
+      profile: {
+        fullName: emp?.fullName ?? req.user.username ?? 'Team Member',
+        employeeCode: emp?.employeeCode ?? 'STAFF',
+        position: emp?.position ?? req.user.category?.replace(/_/g, ' ') ?? 'Employee',
+        department: (emp as unknown as { departmentName?: string })?.departmentName ?? 'Operations',
+        branchName: branch ? `${branch.name} (${branch.code})` : 'Head Office',
+        baseSalary,
+      },
+      todayDuty: {
+        checkInAt: todayAttendance?.checkInAt ? todayAttendance.checkInAt.toISOString() : null,
+        checkOutAt: todayAttendance?.checkOutAt ? todayAttendance.checkOutAt.toISOString() : null,
+        status: todayAttendance?.status ?? 'NOT_CHECKED_IN',
+        workedMinutes: todayAttendance ? calcMins(todayAttendance) : 0,
+        shiftStart: policy?.officeStartTime ?? '10:00',
+        shiftEnd: policy?.officeEndTime ?? '19:00',
+      },
+      performance: {
+        scorePct,
+        grade,
+        punctualityPct,
+        presentDays,
+        lateDays,
+        completedCases,
+        activeCases: myCases.length,
+        totalWorkHours: Math.round((totalWorkMinutes / 60) * 10) / 10,
+        tips,
+      },
+      earnings: {
+        monthlySalary: baseSalary,
+        totalCommissionEarned,
+        paidCommission,
+        pendingCommission,
+        totalSalaryPaid,
+      },
+      history,
+    };
   }
 
   @Get('managers')

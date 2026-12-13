@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { AddressPairFields } from './AddressPairFields';
+import { ApplicantCountSelector } from './ApplicantCountSelector';
 import { CustomerPhotoCapture } from './CustomerPhotoCapture';
 
 const API_BASE =
@@ -110,9 +111,11 @@ interface UploadedDocDraft {
 
 interface DraftApplicant {
   title: string;
+  customTitle: string;
   firstName: string;
   lastName: string;
   relationship: string;
+  customRelationship: string;
   gender: string;
   dateOfBirth: string;
   nationality: string;
@@ -127,9 +130,11 @@ interface DraftApplicant {
 
 const emptyApplicant = (rel = 'Father'): DraftApplicant => ({
   title: 'Mr.',
+  customTitle: '',
   firstName: '',
   lastName: '',
   relationship: rel,
+  customRelationship: '',
   gender: 'Male',
   dateOfBirth: '',
   nationality: 'Bangladeshi',
@@ -165,6 +170,8 @@ export function CustomerRegistrationModal({
   const [entryMode, setEntryMode] = useState<'NEW' | 'EXISTING'>(initialMode);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [categories, setCategories] = useState<ConfigCategory[]>([]);
+  const [branches, setBranches] = useState<Array<{ id: string; code: string; name: string; city: string; isActive?: boolean }>>([]);
+  const [assignedBranchId, setAssignedBranchId] = useState<string>('');
 
   // Existing customer search state
   const [existingQuery, setExistingQuery] = useState('');
@@ -184,10 +191,12 @@ export function CustomerRegistrationModal({
 
   // New customer fields
   const [customerType, setCustomerType] = useState<'NEW' | 'EXISTING'>('NEW');
-  const [title, setTitle] = useState<'Mr.' | 'Ms.' | 'Miss.'>('Mr.');
+  const [title, setTitle] = useState<string>('Mr.');
+  const [customTitle, setCustomTitle] = useState('');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [gender, setGender] = useState('Male');
+  const [customGender, setCustomGender] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [nationality, setNationality] = useState('Bangladeshi');
   const [passportNumber, setPassportNumber] = useState('');
@@ -209,6 +218,7 @@ export function CustomerRegistrationModal({
   const [emergencyCountryCode, setEmergencyCountryCode] = useState('+880');
   const [emergencyPhone, setEmergencyPhone] = useState('');
   const [emergencyRelation, setEmergencyRelation] = useState('Father');
+  const [emergencyCustomRelation, setEmergencyCustomRelation] = useState('');
 
   const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
 
@@ -219,6 +229,7 @@ export function CustomerRegistrationModal({
   const [orderCategory, setOrderCategory] = useState('TOURIST_VISA');
   const [orderDestination, setOrderDestination] = useState('UAE / Dubai');
   const [primaryRelationship, setPrimaryRelationship] = useState('Self');
+  const [primaryCustomRel, setPrimaryCustomRel] = useState('');
   const [primaryDocs, setPrimaryDocs] = useState<Record<string, UploadedDocDraft>>({});
   const [primaryCustomDocs, setPrimaryCustomDocs] = useState<
     Array<{ id: string; docName: string; fileName: string; dataUrl: string }>
@@ -243,6 +254,14 @@ export function CustomerRegistrationModal({
     fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : []))
       .then((data: ConfigCategory[]) => setCategories(data.filter((c) => c.isEnabled)))
+      .catch(() => {});
+    fetch(`${API_BASE}/organization/branches`, { credentials: 'include' })
+      .then((r) => (r.ok ? r.json() : []))
+      .then((data: Array<{ id: string; code: string; name: string; city: string; isActive?: boolean }>) => {
+        const active = Array.isArray(data) ? data.filter((b) => b.isActive !== false) : [];
+        setBranches(active);
+        if (active.length > 0) setAssignedBranchId((prev) => prev || active[0].id);
+      })
       .catch(() => {});
   }, [open]);
 
@@ -445,15 +464,38 @@ export function CustomerRegistrationModal({
 
     setSubmitting(true);
     try {
+      const resolvedTitle =
+        title === '__CUSTOM__' ? customTitle.trim() || 'Mr.' : title;
+      const resolvedGender =
+        (gender === 'Other' || gender === '__CUSTOM__') && customGender.trim()
+          ? customGender.trim()
+          : gender === '__CUSTOM__'
+            ? 'Other'
+            : gender;
+      const resolvedEmergencyRel =
+        (emergencyRelation === 'Other' || emergencyRelation === '__CUSTOM__') &&
+        emergencyCustomRelation.trim()
+          ? emergencyCustomRelation.trim()
+          : emergencyRelation === '__CUSTOM__'
+            ? 'Other'
+            : emergencyRelation;
+      const resolvedPrimaryRel =
+        (primaryRelationship === 'Other' || primaryRelationship === '__CUSTOM__') &&
+        primaryCustomRel.trim()
+          ? primaryCustomRel.trim()
+          : primaryRelationship === '__CUSTOM__'
+            ? 'Other'
+            : primaryRelationship || 'Self';
+
       const applicantsPayload = [
         {
-          title,
+          title: resolvedTitle,
           firstName: firstName.trim(),
           lastName: lastName.trim(),
           fullName,
-          relationship: primaryRelationship || 'Self',
+          relationship: resolvedPrimaryRel,
           dateOfBirth: dateOfBirth || undefined,
-          gender,
+          gender: resolvedGender,
           nationality,
           passportNumber: passportNumber.trim() || undefined,
           countryCode,
@@ -462,11 +504,18 @@ export function CustomerRegistrationModal({
         },
         ...(applicationMode === 'MULTIPLE'
           ? extraApplicants.map((a) => ({
-              title: a.title,
+              title:
+                a.title === '__CUSTOM__' ? a.customTitle.trim() || 'Mr.' : a.title,
               firstName: a.firstName.trim(),
               lastName: a.lastName.trim(),
               fullName: `${a.firstName.trim()} ${a.lastName.trim()}`.trim(),
-              relationship: a.relationship,
+              relationship:
+                (a.relationship === 'Other' || a.relationship === '__CUSTOM__') &&
+                a.customRelationship.trim()
+                  ? a.customRelationship.trim()
+                  : a.relationship === '__CUSTOM__'
+                    ? 'Other'
+                    : a.relationship,
               dateOfBirth: a.dateOfBirth || undefined,
               gender: a.gender,
               nationality: a.nationality,
@@ -485,11 +534,11 @@ export function CustomerRegistrationModal({
         credentials: 'include',
         body: JSON.stringify({
           customerType,
-          title,
+          title: resolvedTitle,
           firstName: firstName.trim(),
           lastName: lastName.trim(),
           fullName,
-          gender,
+          gender: resolvedGender,
           dateOfBirth: dateOfBirth || undefined,
           nationality,
           country: country.trim() || undefined,
@@ -507,11 +556,12 @@ export function CustomerRegistrationModal({
           emergencyContactPerson: emergencyPerson.trim() || undefined,
           emergencyCountryCode,
           emergencyContactPhone: emergencyPhone.trim() || undefined,
-          emergencyContactRelation: emergencyRelation,
+          emergencyContactRelation: resolvedEmergencyRel,
           presentAddress: presentAddress.trim() || undefined,
           permanentAddress: (
             permanentSameAsPresent ? presentAddress : permanentAddress
           ).trim() || undefined,
+          assignedBranchId: assignedBranchId || undefined,
           forceCreate,
           applicationMode,
           createOrder: true,
@@ -590,6 +640,7 @@ export function CustomerRegistrationModal({
         credentials: 'include',
         body: JSON.stringify({
           customerId: selectedExisting.id,
+          branchId: assignedBranchId || undefined,
           category: existingCategory,
           applicationType:
             existingAppMode === 'MULTIPLE' || applicantIds.length > 1
@@ -761,7 +812,25 @@ export function CustomerRegistrationModal({
           </div>
 
           {/* Mode Toggle Pills */}
-          <div className="mt-4 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          {branches.length > 0 && (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-pink-100 bg-pink-50/40 px-3.5 py-2">
+              <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
+                Registration Branch *
+              </span>
+              <select
+                value={assignedBranchId}
+                onChange={(e) => setAssignedBranchId(e.target.value)}
+                className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-bold text-slate-900 outline-none focus:border-[#E2136E]"
+              >
+                {branches.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <button
               type="button"
               onClick={() => setEntryMode('NEW')}
@@ -1036,16 +1105,29 @@ export function CustomerRegistrationModal({
                         <select
                           value={title}
                           onChange={(e) => {
-                            const v = e.target.value as 'Mr.' | 'Ms.' | 'Miss.';
+                            const v = e.target.value;
                             setTitle(v);
-                            setGender(v === 'Mr.' ? 'Male' : 'Female');
+                            if (v === 'Mr.') setGender('Male');
+                            else if (v === 'Ms.' || v === 'Mrs.' || v === 'Miss.')
+                              setGender('Female');
                           }}
                           className={inputCls}
                         >
                           <option value="Mr.">Mr.</option>
                           <option value="Ms.">Ms.</option>
+                          <option value="Mrs.">Mrs.</option>
                           <option value="Miss.">Miss.</option>
+                          <option value="Dr.">Dr.</option>
+                          <option value="__CUSTOM__">+ Custom Title...</option>
                         </select>
+                        {title === '__CUSTOM__' && (
+                          <input
+                            value={customTitle}
+                            onChange={(e) => setCustomTitle(e.target.value)}
+                            placeholder="Custom title (e.g. Prof., Engr.)..."
+                            className={`${inputCls} mt-1.5 border-[#E2136E]/60`}
+                          />
+                        )}
                       </div>
                       <div>
                         <label className={labelCls}>First Name *</label>
@@ -1084,7 +1166,16 @@ export function CustomerRegistrationModal({
                           <option value="Male">Male</option>
                           <option value="Female">Female</option>
                           <option value="Other">Other</option>
+                          <option value="__CUSTOM__">+ Custom Gender...</option>
                         </select>
+                        {(gender === 'Other' || gender === '__CUSTOM__') && (
+                          <input
+                            value={customGender}
+                            onChange={(e) => setCustomGender(e.target.value)}
+                            placeholder="Specify custom gender..."
+                            className={`${inputCls} mt-1.5 border-[#E2136E]/60`}
+                          />
+                        )}
                       </div>
                       <div>
                         <label className={labelCls}>Date of Birth</label>
@@ -1265,6 +1356,7 @@ export function CustomerRegistrationModal({
                           />
                         </div>
                         <select
+                          aria-label="Emergency Contact Relationship"
                           value={emergencyRelation}
                           onChange={(e) => setEmergencyRelation(e.target.value)}
                           className={inputCls}
@@ -1274,7 +1366,17 @@ export function CustomerRegistrationModal({
                               {r}
                             </option>
                           ))}
+                          <option value="__CUSTOM__">+ Custom Relationship...</option>
                         </select>
+                        {(emergencyRelation === 'Other' ||
+                          emergencyRelation === '__CUSTOM__') && (
+                          <input
+                            value={emergencyCustomRelation}
+                            onChange={(e) => setEmergencyCustomRelation(e.target.value)}
+                            placeholder="Type custom relationship (e.g. Uncle, Friend)..."
+                            className={`${inputCls} sm:col-span-2 border-[#E2136E]/60`}
+                          />
+                        )}
                       </div>
                     </div>
 
@@ -1341,32 +1443,11 @@ export function CustomerRegistrationModal({
                           <label className="mb-1 block text-[11px] font-bold text-[#E2136E]">
                             How many applicants? (Opens separate boxes &amp; docs)
                           </label>
-                          <div className="flex items-center gap-2">
-                            {[2, 3, 4, 5, 6].map((n) => (
-                              <button
-                                key={n}
-                                type="button"
-                                onClick={() => handleApplicantCountChange(n)}
-                                className={`h-9 w-10 rounded-xl border text-xs font-bold ${
-                                  applicantCount === n
-                                    ? 'border-[#E2136E] bg-pink-50 text-[#E2136E]'
-                                    : 'border-slate-200 bg-white text-slate-700'
-                                }`}
-                              >
-                                {n}
-                              </button>
-                            ))}
-                            <input
-                              type="number"
-                              min={2}
-                              max={20}
-                              value={applicantCount}
-                              onChange={(e) =>
-                                handleApplicantCountChange(Number(e.target.value) || 2)
-                              }
-                              className="h-9 w-20 rounded-xl border border-slate-200 bg-white px-2.5 text-center text-xs font-bold"
-                            />
-                          </div>
+                          <ApplicantCountSelector
+                            value={applicantCount}
+                            onChange={handleApplicantCountChange}
+                            compact
+                          />
                         </div>
                       )}
                     </div>
@@ -1466,7 +1547,7 @@ export function CustomerRegistrationModal({
                           <Users className="h-4 w-4 text-[#E2136E]" />
                           Applicant 01: {fullName || 'Primary Customer'}
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span className="text-xs font-semibold text-slate-500">
                             Relationship:
                           </span>
@@ -1480,7 +1561,17 @@ export function CustomerRegistrationModal({
                                 {r}
                               </option>
                             ))}
+                            <option value="__CUSTOM__">+ Custom Relationship...</option>
                           </select>
+                          {(primaryRelationship === 'Other' ||
+                            primaryRelationship === '__CUSTOM__') && (
+                            <input
+                              value={primaryCustomRel}
+                              onChange={(e) => setPrimaryCustomRel(e.target.value)}
+                              placeholder="Type custom relationship..."
+                              className="h-9 w-52 rounded-xl border border-[#E2136E]/60 bg-white px-3 text-xs outline-none focus:border-[#E2136E]"
+                            />
+                          )}
                         </div>
                       </div>
 
@@ -1547,7 +1638,10 @@ export function CustomerRegistrationModal({
                             >
                               <option value="Mr.">Mr.</option>
                               <option value="Ms.">Ms.</option>
+                              <option value="Mrs.">Mrs.</option>
                               <option value="Miss.">Miss.</option>
+                              <option value="Dr.">Dr.</option>
+                              <option value="__CUSTOM__">+ Custom Title...</option>
                             </select>
                             <input
                               value={ap.firstName}
@@ -1583,6 +1677,7 @@ export function CustomerRegistrationModal({
                                   Rel: {r}
                                 </option>
                               ))}
+                              <option value="__CUSTOM__">+ Custom Relationship...</option>
                             </select>
                             <input
                               value={ap.passportNumber}
@@ -1595,6 +1690,37 @@ export function CustomerRegistrationModal({
                               className={inputCls}
                             />
                           </div>
+                          {(ap.title === '__CUSTOM__' ||
+                            ap.relationship === 'Other' ||
+                            ap.relationship === '__CUSTOM__') && (
+                            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                              {ap.title === '__CUSTOM__' && (
+                                <input
+                                  value={ap.customTitle}
+                                  onChange={(e) => {
+                                    const copy = [...extraApplicants];
+                                    copy[idx].customTitle = e.target.value;
+                                    setExtraApplicants(copy);
+                                  }}
+                                  placeholder="Type custom title (e.g. Prof., Engr.)..."
+                                  className={`${inputCls} border-[#E2136E]/60`}
+                                />
+                              )}
+                              {(ap.relationship === 'Other' ||
+                                ap.relationship === '__CUSTOM__') && (
+                                <input
+                                  value={ap.customRelationship}
+                                  onChange={(e) => {
+                                    const copy = [...extraApplicants];
+                                    copy[idx].customRelationship = e.target.value;
+                                    setExtraApplicants(copy);
+                                  }}
+                                  placeholder="Type custom relationship (e.g. Uncle, Friend, Business Partner)..."
+                                  className={`${inputCls} border-[#E2136E]/60`}
+                                />
+                              )}
+                            </div>
+                          )}
 
                           {renderDocUploadGrid(
                             `EXTRA-${idx}`,

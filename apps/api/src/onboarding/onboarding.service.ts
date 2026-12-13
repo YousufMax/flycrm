@@ -31,10 +31,11 @@ export class OnboardingService {
   async registerPublic(input: OnboardingSubmitInput) {
     const defaultBranch = await this.prisma.branch.findFirst({
       where: {
-        ...(input.branchId ? { id: input.branchId } : {}),
+        ...(input.branchId ? { id: input.branchId } : { isActive: true }),
         ...(input.companyId ? { companyId: input.companyId } : {}),
         deletedAt: null,
       },
+      orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
       include: { company: true },
     });
 

@@ -89,6 +89,143 @@ const ACTION_LABELS: Record<PermissionAction, string> = {
   [PermissionAction.CONFIGURE]: 'Config',
 };
 
+const ROLE_PRESETS: Array<{
+  id: string;
+  label: string;
+  subtitle: string;
+  badgeColor: string;
+  perms: Array<{ resource: string; actions: PermissionAction[]; scope: DataScope }>;
+}> = [
+  {
+    id: 'peon',
+    label: 'Office Assistant / Peon',
+    subtitle: 'Add New Customer + View Expenses + Own Attendance • No Leads/Payroll',
+    badgeColor: 'border-slate-200 bg-slate-50 text-slate-700',
+    perms: [
+      { resource: 'customers', actions: [PermissionAction.CREATE], scope: DataScope.OWN },
+      { resource: 'income_expenses', actions: [PermissionAction.VIEW], scope: DataScope.BRANCH },
+      { resource: 'attendance', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.OWN },
+      { resource: 'leave_management', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.OWN },
+    ],
+  },
+  {
+    id: 'employee',
+    label: 'General Employee / Intern',
+    subtitle: 'Add New Customer + View Expenses + Own Portal/Attendance • No Leads/Payroll',
+    badgeColor: 'border-blue-200 bg-blue-50 text-blue-700',
+    perms: [
+      { resource: 'dashboard', actions: [PermissionAction.VIEW], scope: DataScope.OWN },
+      { resource: 'customers', actions: [PermissionAction.CREATE], scope: DataScope.OWN },
+      { resource: 'income_expenses', actions: [PermissionAction.VIEW], scope: DataScope.BRANCH },
+      { resource: 'attendance', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.OWN },
+      { resource: 'leave_management', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.OWN },
+      { resource: 'documents', actions: [PermissionAction.VIEW], scope: DataScope.OWN },
+    ],
+  },
+  {
+    id: 'receptionist',
+    label: 'Receptionist / Front Desk',
+    subtitle: 'Add Walk-in Clients, View Expenses & Leads • No Payroll/HR Admin',
+    badgeColor: 'border-cyan-200 bg-cyan-50 text-cyan-700',
+    perms: [
+      { resource: 'dashboard', actions: [PermissionAction.VIEW], scope: DataScope.BRANCH },
+      { resource: 'crm', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.BRANCH },
+      { resource: 'leads', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.BRANCH },
+      { resource: 'customers', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.BRANCH },
+      { resource: 'income_expenses', actions: [PermissionAction.VIEW], scope: DataScope.BRANCH },
+      { resource: 'attendance', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.OWN },
+      { resource: 'leave_management', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.OWN },
+    ],
+  },
+  {
+    id: 'sales',
+    label: 'Sales / Visa Consultant',
+    subtitle: 'Assigned Leads & Service Files + Expense View + Own Commission',
+    badgeColor: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+    perms: [
+      { resource: 'dashboard', actions: [PermissionAction.VIEW], scope: DataScope.ASSIGNED },
+      { resource: 'crm', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT], scope: DataScope.ASSIGNED },
+      { resource: 'leads', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT], scope: DataScope.ASSIGNED },
+      { resource: 'customers', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT], scope: DataScope.ASSIGNED },
+      { resource: 'sales', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT], scope: DataScope.ASSIGNED },
+      { resource: 'documents', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.DOWNLOAD], scope: DataScope.ASSIGNED },
+      { resource: 'income_expenses', actions: [PermissionAction.VIEW], scope: DataScope.BRANCH },
+      { resource: 'commission', actions: [PermissionAction.VIEW], scope: DataScope.OWN },
+      { resource: 'attendance', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.OWN },
+      { resource: 'leave_management', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.OWN },
+    ],
+  },
+  {
+    id: 'accountant',
+    label: 'Accountant / Finance',
+    subtitle: 'Add Customer, Invoices, GL, Payroll & Reports • No Admin Config',
+    badgeColor: 'border-amber-200 bg-amber-50 text-amber-800',
+    perms: [
+      { resource: 'dashboard', actions: [PermissionAction.VIEW], scope: DataScope.ALL_BRANCHES },
+      { resource: 'customers', actions: [PermissionAction.CREATE], scope: DataScope.ALL_BRANCHES },
+      { resource: 'finance', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT, PermissionAction.EXPORT, PermissionAction.PRINT], scope: DataScope.ALL_BRANCHES },
+      { resource: 'accounts', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT], scope: DataScope.ALL_BRANCHES },
+      { resource: 'accounting', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT], scope: DataScope.ALL_BRANCHES },
+      { resource: 'income_expenses', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT, PermissionAction.EXPORT], scope: DataScope.ALL_BRANCHES },
+      { resource: 'payroll', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT], scope: DataScope.ALL_BRANCHES },
+      { resource: 'commission', actions: [PermissionAction.VIEW, PermissionAction.APPROVE], scope: DataScope.ALL_BRANCHES },
+      { resource: 'reports', actions: [PermissionAction.VIEW, PermissionAction.EXPORT], scope: DataScope.ALL_BRANCHES },
+      { resource: 'attendance', actions: [PermissionAction.VIEW, PermissionAction.CREATE], scope: DataScope.OWN },
+    ],
+  },
+  {
+    id: 'hr',
+    label: 'HR Manager',
+    subtitle: 'Add Customer, View Expenses, Employees, Attendance & Leave',
+    badgeColor: 'border-purple-200 bg-purple-50 text-purple-700',
+    perms: [
+      { resource: 'dashboard', actions: [PermissionAction.VIEW], scope: DataScope.ALL_BRANCHES },
+      { resource: 'customers', actions: [PermissionAction.CREATE], scope: DataScope.ALL_BRANCHES },
+      { resource: 'income_expenses', actions: [PermissionAction.VIEW], scope: DataScope.ALL_BRANCHES },
+      { resource: 'employees', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT, PermissionAction.EXPORT], scope: DataScope.ALL_BRANCHES },
+      { resource: 'hr', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT, PermissionAction.APPROVE], scope: DataScope.ALL_BRANCHES },
+      { resource: 'attendance', actions: [PermissionAction.VIEW, PermissionAction.EDIT, PermissionAction.APPROVE, PermissionAction.EXPORT], scope: DataScope.ALL_BRANCHES },
+      { resource: 'leave_management', actions: [PermissionAction.VIEW, PermissionAction.APPROVE, PermissionAction.REJECT], scope: DataScope.ALL_BRANCHES },
+      { resource: 'onboarding', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT], scope: DataScope.ALL_BRANCHES },
+      { resource: 'payroll', actions: [PermissionAction.VIEW], scope: DataScope.ALL_BRANCHES },
+    ],
+  },
+  {
+    id: 'branch_manager',
+    label: 'Branch Manager',
+    subtitle: 'Full Branch CRM, Expenses, Files, Team & Leave Approval',
+    badgeColor: 'border-rose-200 bg-rose-50 text-rose-700',
+    perms: [
+      { resource: 'dashboard', actions: [PermissionAction.VIEW], scope: DataScope.BRANCH },
+      { resource: 'crm', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT, PermissionAction.ASSIGN], scope: DataScope.BRANCH },
+      { resource: 'leads', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT, PermissionAction.ASSIGN], scope: DataScope.BRANCH },
+      { resource: 'customers', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT], scope: DataScope.BRANCH },
+      { resource: 'sales', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.EDIT, PermissionAction.APPROVE], scope: DataScope.BRANCH },
+      { resource: 'documents', actions: [PermissionAction.VIEW, PermissionAction.CREATE, PermissionAction.DOWNLOAD], scope: DataScope.BRANCH },
+      { resource: 'income_expenses', actions: [PermissionAction.VIEW], scope: DataScope.BRANCH },
+      { resource: 'reports', actions: [PermissionAction.VIEW, PermissionAction.EXPORT], scope: DataScope.BRANCH },
+      { resource: 'employees', actions: [PermissionAction.VIEW], scope: DataScope.BRANCH },
+      { resource: 'attendance', actions: [PermissionAction.VIEW, PermissionAction.APPROVE], scope: DataScope.BRANCH },
+      { resource: 'leave_management', actions: [PermissionAction.VIEW, PermissionAction.APPROVE, PermissionAction.REJECT], scope: DataScope.BRANCH },
+      { resource: 'commission', actions: [PermissionAction.VIEW], scope: DataScope.BRANCH },
+    ],
+  },
+];
+
+const SIDEBAR_ACCESS_PREVIEW: Array<{ label: string; resources: string[] }> = [
+  { label: 'Dashboard', resources: ['dashboard'] },
+  { label: 'CRM & Leads', resources: ['crm', 'leads', 'customers'] },
+  { label: 'Service Files', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+  { label: 'Accounting & Invoices', resources: ['finance', 'accounts', 'accounting', 'income_expenses', 'payroll', 'commission'] },
+  { label: 'BI & Analytics', resources: ['reports'] },
+  { label: 'Documents', resources: ['documents'] },
+  { label: 'Branch Management', resources: ['organization', 'branches'] },
+  { label: 'HR Admin & Staff', resources: ['employees', 'hr'] },
+  { label: 'Attendance & Leave', resources: ['attendance', 'leave_management'] },
+  { label: 'Roles & Permissions', resources: ['roles_permissions'] },
+  { label: 'Admin Config', resources: ['settings', 'system_config'] },
+];
+
 const inputCls =
   'h-9 border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus-visible:ring-[#E2136E]';
 const selectCls =
@@ -120,6 +257,7 @@ export default function RolesPermissionsPage() {
   const [newRoleDesc, setNewRoleDesc] = useState('');
 
   const [users, setUsers] = useState<UserWithRoles[]>([]);
+  const [userSearch, setUserSearch] = useState('');
   const [assignUserId, setAssignUserId] = useState('');
   const [assignRoleId, setAssignRoleId] = useState('');
   const [assignExpiry, setAssignExpiry] = useState('');
@@ -536,18 +674,119 @@ export default function RolesPermissionsPage() {
 
                   {previewOpen && (
                     <div className="border-b border-amber-200 bg-amber-50/70 px-5 py-3 text-xs">
-                      <p className="font-semibold text-amber-900">
-                        Preview ({draftPerms.length} active permissions)
-                      </p>
-                      <div className="mt-1.5 flex max-h-24 flex-wrap gap-1 overflow-y-auto">
-                        {draftPerms.map((p) => (
+                      <div className="flex items-center justify-between">
+                        <p className="font-semibold text-amber-900">
+                          Effective Role Permissions Preview ({draftPerms.filter((p) => p.isEnabled).length} active)
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setPreviewOpen(false)}
+                          className="text-[11px] font-semibold text-amber-800 hover:underline"
+                        >
+                          Close
+                        </button>
+                      </div>
+                      <div className="mt-2 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                        {draftPerms.filter((p) => p.isEnabled).map((p) => (
                           <span
                             key={`${p.resource}-${p.action}`}
-                            className="rounded border border-amber-200 bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-700"
+                            className="rounded-md border border-amber-200 bg-white px-2 py-0.5 text-[10.5px] font-semibold text-slate-700"
                           >
-                            {p.resource}:{p.action} ({p.scope})
+                            {p.resource.replace(/_/g, ' ')} • {p.action} ({p.scope.replace(/_/g, ' ')})
                           </span>
                         ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Enterprise One-Click Role Presets + Live Sidebar Access Preview */}
+                  {!selectedRole.isOwnership && (
+                    <div className="border-b border-slate-100 bg-slate-50/60 px-5 py-3.5 space-y-3">
+                      <div>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                            One-Click Security Presets (Least-Privilege Blueprints)
+                          </span>
+                          <span className="text-[10.5px] text-slate-400">
+                            Click a preset, then click Save Changes
+                          </span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {ROLE_PRESETS.map((preset) => (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              title={preset.subtitle}
+                              onClick={() => {
+                                const rows: RolePermissionRow[] = [];
+                                for (const item of preset.perms) {
+                                  for (const action of item.actions) {
+                                    rows.push({
+                                      resource: item.resource,
+                                      action,
+                                      scope: item.scope,
+                                      isEnabled: true,
+                                    });
+                                  }
+                                }
+                                setDraftPerms(rows);
+                                setBanner({
+                                  type: 'ok',
+                                  text: `Applied "${preset.label}" blueprint (${rows.length} permissions). Click "Save Changes" to persist.`,
+                                });
+                              }}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition hover:brightness-95 ${preset.badgeColor}`}
+                            >
+                              <Shield className="h-3 w-3 shrink-0" />
+                              {preset.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Live Sidebar & Page Visibility Preview */}
+                      <div className="rounded-xl border border-slate-200/80 bg-white p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-bold text-slate-700">
+                            Live Sidebar & Module Visibility for &ldquo;{selectedRole.name}&rdquo;
+                          </span>
+                          <span className="text-[10px] text-slate-400">
+                            My Portal & Client Tracker are always accessible
+                          </span>
+                        </div>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {SIDEBAR_ACCESS_PREVIEW.map((item) => {
+                            const matchedPerm = draftPerms.find(
+                              (p) =>
+                                p.isEnabled &&
+                                p.action === PermissionAction.VIEW &&
+                                item.resources.includes(p.resource),
+                            );
+                            const isVisible = Boolean(matchedPerm);
+                            return (
+                              <span
+                                key={item.label}
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-semibold ${
+                                  isVisible
+                                    ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                    : 'border-rose-200/80 bg-rose-50/70 text-rose-600 line-through decoration-rose-400/70'
+                                }`}
+                              >
+                                {isVisible ? (
+                                  <CheckCircle2 className="h-3 w-3 shrink-0" />
+                                ) : (
+                                  <Lock className="h-3 w-3 shrink-0" />
+                                )}
+                                {item.label}
+                                {isVisible && matchedPerm?.scope && (
+                                  <span className="ml-0.5 rounded bg-emerald-100/90 px-1 text-[9px] font-bold uppercase text-emerald-800">
+                                    {matchedPerm.scope.replace(/_/g, ' ')}
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -568,13 +807,13 @@ export default function RolesPermissionsPage() {
                   {/* Clean Matrix Table */}
                   <div className="max-h-[540px] overflow-auto">
                     <table className="w-full border-collapse text-left text-xs">
-                      <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-[11px] font-semibold text-slate-600 backdrop-blur">
+                      <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-[10.5px] font-semibold text-slate-600 backdrop-blur">
                         <tr>
-                          <th className="px-4 py-2.5">Module</th>
-                          <th className="px-2 py-2.5">Scope</th>
-                          <th className="px-2 py-2.5 text-center">All</th>
+                          <th className="px-3 py-2.5">Module</th>
+                          <th className="px-1.5 py-2.5">Scope</th>
+                          <th className="px-1.5 py-2.5 text-center">All</th>
                           {ALL_PERMISSION_ACTIONS.map((a) => (
-                            <th key={a} className="px-1.5 py-2.5 text-center whitespace-nowrap">
+                            <th key={a} className="px-1 py-2.5 text-center whitespace-nowrap">
                               {ACTION_LABELS[a]}
                             </th>
                           ))}
@@ -704,7 +943,26 @@ export default function RolesPermissionsPage() {
             </div>
 
             <div className="space-y-2.5 lg:col-span-8">
-              {users.map((u) => (
+              <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
+                <Search className="h-3.5 w-3.5 text-slate-400" />
+                <input
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Search user by username, email, or assigned role..."
+                  className="w-full bg-transparent text-xs text-slate-800 outline-none placeholder:text-slate-400"
+                />
+              </div>
+              {users
+                .filter((u) => {
+                  const q = userSearch.trim().toLowerCase();
+                  if (!q) return true;
+                  return (
+                    u.username.toLowerCase().includes(q) ||
+                    u.email.toLowerCase().includes(q) ||
+                    u.roleAssignments.some((ra) => ra.role.name.toLowerCase().includes(q))
+                  );
+                })
+                .map((u) => (
                 <div key={u.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
@@ -928,7 +1186,10 @@ export default function RolesPermissionsPage() {
               <div className="max-h-96 space-y-1.5 overflow-y-auto text-xs">
                 {assignmentHistory.map((h) => (
                   <div key={h.id} className="rounded-lg bg-slate-50 px-3 py-2 text-slate-700">
-                    <strong>{h.action}</strong> • User {h.userId.slice(0, 8)} • {h.createdAt.slice(0, 16)}
+                    <strong>
+                      {h.action.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}
+                    </strong>{' '}
+                    • User {h.userId.slice(0, 8)} • {new Date(h.createdAt).toLocaleString('en-GB')}
                   </div>
                 ))}
               </div>
@@ -941,7 +1202,10 @@ export default function RolesPermissionsPage() {
               <div className="max-h-96 space-y-1.5 overflow-y-auto text-xs">
                 {auditLogs.map((a) => (
                   <div key={a.id} className="rounded-lg bg-slate-50 px-3 py-2 text-slate-700">
-                    <strong>{a.action}</strong> • {a.entityType} • {a.createdAt.slice(0, 16)}
+                    <strong>
+                      {a.action.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase())}
+                    </strong>{' '}
+                    • {a.entityType.replace(/_/g, ' ')} • {new Date(a.createdAt).toLocaleString('en-GB')}
                   </div>
                 ))}
               </div>

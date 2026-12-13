@@ -154,7 +154,7 @@ export const EmployeeProfileCard = ({
         <CardContent className="space-y-5 p-6">
           <div className="grid grid-cols-2 gap-x-4 gap-y-5">
             <InfoItem label="Employee Name" value={employeeName} />
-            <InfoItem label="Joining / DOB" value={dateOfBirth} />
+            <InfoItem label="Joining Date" value={dateOfBirth} />
             <InfoItem label="Branch" value={branchCity} />
             <InfoItem label="Verification" value={nidOrPassport} />
             <InfoItem label="Employee ID" value={employeeCode}>
@@ -176,7 +176,7 @@ export const EmployeeProfileCard = ({
 
           <div className="space-y-3 border-t border-slate-100 pt-4">
             <div className="grid grid-cols-2 gap-x-4">
-              <InfoItem label="Department / Category" value={jobCategory} />
+              <InfoItem label="Department / Category" value={jobCategory.replace(/_/g, ' ')} />
               <InfoItem label="Reporting Manager" value={reportingManager} />
             </div>
 

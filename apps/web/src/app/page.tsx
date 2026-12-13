@@ -2,8 +2,12 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { PermissionAction } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
+import { EmployeeWorkspaceDashboard } from '@/components/EmployeeWorkspaceDashboard';
+import { TeamPerformanceBoard } from '@/components/TeamPerformanceBoard';
 import { useI18n } from '@/lib/i18n';
+import { usePermissions } from '@/lib/permissions';
 import {
   ContourLineChart,
   type ContourDataPoint,
@@ -89,6 +93,17 @@ function formatLabel(val: string): string {
 
 export default function ManagementDashboardPage() {
   const { t } = useI18n();
+  const { ctx, loading: permsLoading, canAny } = usePermissions();
+  const canViewExecMetrics =
+    permsLoading || !ctx
+      ? true
+      : ctx.isOwnership || canAny(['reports', 'finance', 'accounting'], PermissionAction.VIEW);
+  const canAddClient =
+    permsLoading || !ctx ? true : canAny(['crm', 'customers'], PermissionAction.CREATE);
+  const canViewExpenses =
+    permsLoading || !ctx
+      ? true
+      : canAny(['income_expenses', 'accounting', 'finance'], PermissionAction.VIEW);
   const [cases, setCases] = useState<LiveCaseRow[]>([]);
   const [kpis, setKpis] = useState<ReportsKpiData | null>(null);
   const [customerCount, setCustomerCount] = useState<number>(0);
@@ -233,6 +248,17 @@ export default function ManagementDashboardPage() {
       })
       .slice(0, 12);
   }, [cases, filter, search]);
+
+  if (!permsLoading && ctx && !canViewExecMetrics) {
+    return (
+      <AppShell title="Staff Workspace">
+        <EmployeeWorkspaceDashboard
+          canAddClient={canAddClient}
+          canViewExpenses={canViewExpenses}
+        />
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell title="Management Dashboard">
@@ -435,16 +461,18 @@ export default function ManagementDashboardPage() {
       </div>
 
       {/* Live Multi-Strata Contour Graph */}
-      <div className="mb-6">
-        <ContourLineChart
-          title={t.dash.contourTitle}
-          subtitle={t.dash.contourSub}
-          topLabel={t.dash.sellingRevenueLbl}
-          baseLabel={t.dash.netProfitLbl}
-          spreadLabel={t.dash.supplierCostLbl}
-          data={contourPoints}
-        />
-      </div>
+      {contourPoints.length > 0 && (
+        <div className="mb-6">
+          <ContourLineChart
+            title={t.dash.contourTitle}
+            subtitle={t.dash.contourSub}
+            topLabel={t.dash.sellingRevenueLbl}
+            baseLabel={t.dash.netProfitLbl}
+            spreadLabel={t.dash.supplierCostLbl}
+            data={contourPoints}
+          />
+        </div>
+      )}
 
       {/* 3 Interactive Donut Breakdown Cards */}
       <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
@@ -612,6 +640,9 @@ export default function ManagementDashboardPage() {
           </table>
         </div>
       </div>
+
+      {/* Company-Wide Live Employee Duty & Performance Leaderboard */}
+      <TeamPerformanceBoard />
     </AppShell>
   );
 }

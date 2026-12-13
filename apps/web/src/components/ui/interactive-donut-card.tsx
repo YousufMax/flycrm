@@ -10,6 +10,8 @@ export function InteractiveDonutCard({
   totalLabel,
   data,
   valuePrefix = "৳",
+  valueSuffix = "",
+  centerTotalOverride,
   size = 210,
   strokeWidth = 24,
   className,
@@ -18,6 +20,8 @@ export function InteractiveDonutCard({
   totalLabel: string;
   data: DonutChartSegment[];
   valuePrefix?: string;
+  valueSuffix?: string;
+  centerTotalOverride?: number;
   size?: number;
   strokeWidth?: number;
   className?: string;
@@ -28,7 +32,11 @@ export function InteractiveDonutCard({
   const totalValue = safeData.reduce((sum, d) => sum + d.value, 0);
   const activeSegment = safeData.find((d) => d.label === hoveredLabel) ?? null;
 
-  const displayValue = activeSegment ? activeSegment.value : totalValue;
+  const displayValue = activeSegment
+    ? activeSegment.value
+    : centerTotalOverride !== undefined
+      ? centerTotalOverride
+      : totalValue;
   const displayLabel = activeSegment ? activeSegment.label : totalLabel;
   const displayPct =
     activeSegment && totalValue > 0
@@ -36,7 +44,13 @@ export function InteractiveDonutCard({
       : null;
 
   const formatNum = (n: number) =>
-    `${valuePrefix}${Math.round(n).toLocaleString()}`;
+    `${valuePrefix}${Math.round(n * 10) / 10}${valueSuffix}`.replace(
+      /(\d)(?=(\d{3})+(?!\d))/g,
+      "$1,"
+    );
+
+  const badgeVal =
+    centerTotalOverride !== undefined ? centerTotalOverride : totalValue;
 
   return (
     <div
@@ -50,7 +64,7 @@ export function InteractiveDonutCard({
           {title}
         </h3>
         <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold tabular-nums text-slate-600">
-          {formatNum(totalValue)}
+          {formatNum(badgeVal)}
         </span>
       </div>
 

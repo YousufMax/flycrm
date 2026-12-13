@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { COUNTRIES, PermissionAction, findCountryByCode } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
 import { AddressPairFields } from '@/components/crm/AddressPairFields';
+import { ApplicantCountSelector } from '@/components/crm/ApplicantCountSelector';
 import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
 import {
   CORE_VISA_DOCS,
@@ -20,6 +21,7 @@ import {
   type RelationshipOptionItem,
 } from '@/components/crm/CustomerRegistrationModal';
 import {
+  EMPTY_PRICING_COMMISSION,
   PricingAndCommissionSection,
   type EmployeeSelectOption,
   type PricingCommissionValue,
@@ -45,9 +47,11 @@ import { usePermissions } from '@/lib/permissions';
 import {
   AlertTriangle,
   ArrowLeft,
+  Building2,
   Check,
   CheckCircle2,
   FileUp,
+  MapPin,
   Plus,
   Search,
   Trash2,
@@ -95,8 +99,23 @@ interface ConfigCategory {
   documentTemplates: ConfigTemplate[];
 }
 
+interface BranchOptionItem {
+  id: string;
+  code: string;
+  name: string;
+  city: string;
+  address: string;
+  isActive: boolean;
+  customization?: {
+    branchType?: string;
+    customInvoicePrefix?: string;
+    enabledCategories?: string[];
+  };
+}
+
 interface DraftApplicant {
   title: string;
+  customTitle: string;
   firstName: string;
   lastName: string;
   relationship: string;
@@ -109,6 +128,7 @@ interface DraftApplicant {
 
 const emptyApplicant = (rel = 'Father'): DraftApplicant => ({
   title: 'Mr.',
+  customTitle: '',
   firstName: '',
   lastName: '',
   relationship: rel,
@@ -140,6 +160,9 @@ function NewCustomerInner() {
 
   const [categories, setCategories] = useState<ConfigCategory[]>([]);
   const [relationships, setRelationships] = useState<RelationshipOptionItem[]>([]);
+  const [branches, setBranches] = useState<BranchOptionItem[]>([]);
+  const [assignedBranchId, setAssignedBranchId] = useState<string>('');
+  const [branchAutoDetected, setBranchAutoDetected] = useState(false);
 
   // Existing customer search state
   const [existingQuery, setExistingQuery] = useState('');
@@ -156,10 +179,12 @@ function NewCustomerInner() {
 
   // Step 1: Personal & Contact
   const [customerType, setCustomerType] = useState<'NEW' | 'EXISTING'>('NEW');
-  const [title, setTitle] = useState<'Mr.' | 'Ms.' | 'Miss.'>('Mr.');
+  const [title, setTitle] = useState<string>('Mr.');
+  const [customTitle, setCustomTitle] = useState('');
   const [firstName, setFirstName] = useState('');
   const [lastName, setLastName] = useState('');
   const [gender, setGender] = useState('Male');
+  const [customGender, setCustomGender] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
   const [nationality, setNationality] = useState('Bangladeshi');
   const [passportNumber, setPassportNumber] = useState('');
@@ -179,6 +204,7 @@ function NewCustomerInner() {
   const [emergencyCountryIso, setEmergencyCountryIso] = useState('BD');
   const [emergencyPhone, setEmergencyPhone] = useState('');
   const [emergencyRelation, setEmergencyRelation] = useState('Father');
+  const [emergencyCustomRelation, setEmergencyCustomRelation] = useState('');
   const [photoDataUrl, setPhotoDataUrl] = useState<string | null>(null);
 
   // Step 2: Sector, Country & Mode
@@ -189,16 +215,8 @@ function NewCustomerInner() {
   const [orderCategory, setOrderCategory] = useState('TOURIST_VISA');
   const [orderDestination, setOrderDestination] = useState('United Arab Emirates');
   const [employees, setEmployees] = useState<EmployeeSelectOption[]>([]);
-  const [pricingCommission, setPricingCommission] = useState<PricingCommissionValue>({
-    regularPrice: '0',
-    discount: '0',
-    sellingPrice: '0',
-    advancePayment: '0',
-    supplierCost: '0',
-    assignedEmployeeId: '',
-    commissionType: 'NONE',
-    commissionValue: '',
-  });
+  const [pricingCommission, setPricingCommission] =
+    useState<PricingCommissionValue>(EMPTY_PRICING_COMMISSION);
 
   // Step 3: Applicants & 2MB Docs
   const [primaryRelationship, setPrimaryRelationship] = useState('Self');
@@ -244,8 +262,10 @@ function NewCustomerInner() {
       fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' }),
       fetch(`${API_BASE}/operations/relationships`, { credentials: 'include' }),
       fetch(`${API_BASE}/employees`, { credentials: 'include' }),
+      fetch(`${API_BASE}/organization/branches`, { credentials: 'include' }),
+      fetch(`${API_BASE}/organization/branches/public`),
     ])
-      .then(async ([catR, relR, empR]) => {
+      .then(async ([catR, relR, empR, brR, pubBrR]) => {
         if (catR.status === 401 || relR.status === 401 || empR.status === 401) {
           setAuthNeeded(true);
         } else {
@@ -258,13 +278,42 @@ function NewCustomerInner() {
         if (relR.ok) {
           setRelationships(await relR.json());
         }
+        let loadedEmps: Array<EmployeeSelectOption & { userId?: string; branchId?: string }> = [];
         if (empR.ok) {
-          const empList: EmployeeSelectOption[] = await empR.json();
-          setEmployees(empList);
+          loadedEmps = await empR.json();
+          setEmployees(loadedEmps);
+        }
+        let rawBranches: BranchOptionItem[] = [];
+        if (brR.ok) {
+          rawBranches = await brR.json();
+        } else if (pubBrR.ok) {
+          rawBranches = await pubBrR.json();
+        }
+        const activeBranches = rawBranches.filter((b) => b.isActive !== false);
+        setBranches(activeBranches);
+
+        if (activeBranches.length > 0) {
+          const staffEmp = ctx?.userId
+            ? loadedEmps.find((e) => e.userId === ctx.userId)
+            : undefined;
+          const permBranchId = ctx?.permissions?.find((p) => p.branchId)?.branchId;
+          const staffBranchId = staffEmp?.branchId || permBranchId || '';
+          const matched = activeBranches.find((b) => b.id === staffBranchId);
+          if (matched) {
+            setAssignedBranchId(matched.id);
+            setBranchAutoDetected(true);
+          } else {
+            setAssignedBranchId((prev) => prev || activeBranches[0].id);
+          }
         }
       })
       .catch(() => {});
-  }, []);
+  }, [ctx?.userId, ctx?.permissions]);
+
+  const selectedBranch = useMemo(
+    () => branches.find((b) => b.id === assignedBranchId) ?? branches[0] ?? null,
+    [branches, assignedBranchId],
+  );
 
   useEffect(() => {
     const lName = searchParams?.get('leadName');
@@ -402,6 +451,10 @@ function NewCustomerInner() {
     if (res.ok) {
       const ws = await res.json();
       setSelectedExisting(ws);
+      if (ws.assignedBranchId && branches.some((b) => b.id === ws.assignedBranchId)) {
+        setAssignedBranchId(ws.assignedBranchId);
+        setBranchAutoDetected(false);
+      }
       setExistingSelectedIds(
         ws.applicants?.length ? [ws.applicants[0].id] : [],
       );
@@ -478,24 +531,43 @@ function NewCustomerInner() {
     setStep((s) => Math.min(4, s + 1));
   };
 
+  const resolvedTitle =
+    title === '__CUSTOM__' ? customTitle.trim() || 'Mr.' : title;
+  const resolvedGender =
+    (gender === 'Other' || gender === '__CUSTOM__') && customGender.trim()
+      ? customGender.trim()
+      : gender === '__CUSTOM__'
+        ? 'Other'
+        : gender;
+  const resolvedEmergencyRel =
+    (emergencyRelation === 'Other' || emergencyRelation === '__CUSTOM__') &&
+    emergencyCustomRelation.trim()
+      ? emergencyCustomRelation.trim()
+      : emergencyRelation === '__CUSTOM__'
+        ? 'Other'
+        : emergencyRelation;
+
   const handleFinalSubmit = async (forceCreate = false) => {
     setError(null);
     setSubmitting(true);
     try {
       const resolvedPrimaryRel =
-        primaryRelationship === 'Other' && primaryCustomRel.trim()
+        (primaryRelationship === 'Other' || primaryRelationship === '__CUSTOM__') &&
+        primaryCustomRel.trim()
           ? primaryCustomRel.trim()
-          : primaryRelationship || 'Self';
+          : primaryRelationship === '__CUSTOM__'
+            ? 'Other'
+            : primaryRelationship || 'Self';
 
       const applicantsPayload = [
         {
-          title,
+          title: resolvedTitle,
           firstName: firstName.trim(),
           lastName: lastName.trim(),
           fullName,
           relationship: resolvedPrimaryRel,
           dateOfBirth: dateOfBirth || undefined,
-          gender,
+          gender: resolvedGender,
           nationality,
           passportNumber: passportNumber.trim() || undefined,
           countryCode: primaryDialCode,
@@ -504,14 +576,18 @@ function NewCustomerInner() {
         },
         ...(applicationMode === 'MULTIPLE'
           ? extraApplicants.map((a) => ({
-              title: a.title,
+              title:
+                a.title === '__CUSTOM__' ? a.customTitle.trim() || 'Mr.' : a.title,
               firstName: a.firstName.trim(),
               lastName: a.lastName.trim(),
               fullName: `${a.firstName.trim()} ${a.lastName.trim()}`.trim(),
               relationship:
-                a.relationship === 'Other' && a.customRelationship.trim()
+                (a.relationship === 'Other' || a.relationship === '__CUSTOM__') &&
+                a.customRelationship.trim()
                   ? a.customRelationship.trim()
-                  : a.relationship,
+                  : a.relationship === '__CUSTOM__'
+                    ? 'Other'
+                    : a.relationship,
               gender: a.gender,
               nationality,
               passportNumber: a.passportNumber.trim() || undefined,
@@ -525,11 +601,11 @@ function NewCustomerInner() {
         credentials: 'include',
         body: JSON.stringify({
           customerType,
-          title,
+          title: resolvedTitle,
           firstName: firstName.trim(),
           lastName: lastName.trim(),
           fullName,
-          gender,
+          gender: resolvedGender,
           dateOfBirth: dateOfBirth || undefined,
           nationality,
           country: country.trim() || undefined,
@@ -545,11 +621,12 @@ function NewCustomerInner() {
           emergencyContactPerson: emergencyPerson.trim() || undefined,
           emergencyCountryCode,
           emergencyContactPhone: emergencyPhone.trim() || undefined,
-          emergencyContactRelation: emergencyRelation,
+          emergencyContactRelation: resolvedEmergencyRel,
           presentAddress: presentAddress.trim() || undefined,
           permanentAddress: (
             permanentSameAsPresent ? presentAddress : permanentAddress
           ).trim() || undefined,
+          assignedBranchId: assignedBranchId || undefined,
           forceCreate,
           applicationMode,
           createOrder: true,
@@ -656,6 +733,7 @@ function NewCustomerInner() {
         credentials: 'include',
         body: JSON.stringify({
           customerId: selectedExisting.id,
+          branchId: assignedBranchId || undefined,
           category: existingCategory,
           applicationType:
             existingAppMode === 'MULTIPLE' || existingSelectedIds.length > 1
@@ -735,6 +813,98 @@ function NewCustomerInner() {
             </button>
           </div>
         </div>
+
+        {/* Apple-Level Registration Branch Selector & Live Identification Bar */}
+        {branches.length > 0 && (
+          <div className="border-b border-slate-200/80 bg-gradient-to-r from-pink-50/50 via-white to-slate-50/70 px-6 py-4 sm:px-10">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#E2136E]/10 text-[#E2136E]">
+                  <Building2 className="h-4 w-4" />
+                </span>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                      Client Registration Branch *
+                    </span>
+                    {selectedBranch && (
+                      <span className="rounded-md bg-[#E2136E] px-2 py-0.5 font-mono text-[10px] font-bold text-white">
+                        {selectedBranch.code}
+                      </span>
+                    )}
+                    {branchAutoDetected && (
+                      <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-200">
+                        Auto-Selected Your Branch
+                      </span>
+                    )}
+                  </div>
+                  {selectedBranch && (
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-600">
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        <MapPin className="h-3 w-3 text-[#E2136E]" />
+                        {selectedBranch.address} ({selectedBranch.city})
+                      </span>
+                      {selectedBranch.customization?.customInvoicePrefix && (
+                        <span className="font-mono text-[10px] font-bold text-slate-500">
+                          • Invoice Prefix: {selectedBranch.customization.customInvoicePrefix}
+                        </span>
+                      )}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {branches.length <= 4 ? (
+                  branches.map((b) => {
+                    const active = b.id === (selectedBranch?.id ?? assignedBranchId);
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        onClick={() => {
+                          setAssignedBranchId(b.id);
+                          setBranchAutoDetected(false);
+                        }}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                          active
+                            ? 'border-[#E2136E] bg-[#E2136E] text-white shadow-xs'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-[#E2136E]/40 hover:bg-pink-50/40'
+                        }`}
+                      >
+                        <Building2 className="h-3.5 w-3.5 shrink-0" />
+                        <span className="max-w-[180px] truncate">{b.name}</span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                            active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {b.code}
+                        </span>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <select
+                    aria-label="Client Registration Branch"
+                    value={selectedBranch?.id ?? assignedBranchId}
+                    onChange={(e) => {
+                      setAssignedBranchId(e.target.value);
+                      setBranchAutoDetected(false);
+                    }}
+                    className={`${selectCls} min-w-[260px] font-semibold`}
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.code}) — {b.city}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Stepper (Exact Onboarding Design + Mobile Step Pill) */}
         {entryMode === 'NEW' && (
@@ -970,16 +1140,29 @@ function NewCustomerInner() {
                       <select
                         value={title}
                         onChange={(e) => {
-                          const v = e.target.value as 'Mr.' | 'Ms.' | 'Miss.';
+                          const v = e.target.value;
                           setTitle(v);
-                          setGender(v === 'Mr.' ? 'Male' : 'Female');
+                          if (v === 'Mr.') setGender('Male');
+                          else if (v === 'Ms.' || v === 'Mrs.' || v === 'Miss.')
+                            setGender('Female');
                         }}
                         className={selectCls}
                       >
                         <option value="Mr.">Mr.</option>
                         <option value="Ms.">Ms.</option>
+                        <option value="Mrs.">Mrs.</option>
                         <option value="Miss.">Miss.</option>
+                        <option value="Dr.">Dr.</option>
+                        <option value="__CUSTOM__">+ Custom Title...</option>
                       </select>
+                      {title === '__CUSTOM__' && (
+                        <Input
+                          value={customTitle}
+                          onChange={(e) => setCustomTitle(e.target.value)}
+                          placeholder="Custom title (e.g. Prof., Engr.)..."
+                          className="mt-1.5 h-9 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                        />
+                      )}
                     </div>
                     <div className="space-y-1.5">
                       <Label className="text-slate-700">First Name *</Label>
@@ -1017,7 +1200,16 @@ function NewCustomerInner() {
                         <option value="Male">Male</option>
                         <option value="Female">Female</option>
                         <option value="Other">Other</option>
+                        <option value="__CUSTOM__">+ Custom Gender...</option>
                       </select>
+                      {(gender === 'Other' || gender === '__CUSTOM__') && (
+                        <Input
+                          value={customGender}
+                          onChange={(e) => setCustomGender(e.target.value)}
+                          placeholder="Specify custom gender (optional)..."
+                          className="mt-1.5 h-9 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                        />
+                      )}
                     </div>
                     <div className="space-y-1.5">
                       <Label className="text-slate-700">Date of Birth</Label>
@@ -1152,6 +1344,7 @@ function NewCustomerInner() {
                           />
                         </div>
                         <select
+                          aria-label="Emergency Contact Relationship"
                           value={emergencyRelation}
                           onChange={(e) => setEmergencyRelation(e.target.value)}
                           className={selectCls}
@@ -1161,7 +1354,17 @@ function NewCustomerInner() {
                               {r}
                             </option>
                           ))}
+                          <option value="__CUSTOM__">+ Custom Relationship...</option>
                         </select>
+                        {(emergencyRelation === 'Other' ||
+                          emergencyRelation === '__CUSTOM__') && (
+                          <Input
+                            value={emergencyCustomRelation}
+                            onChange={(e) => setEmergencyCustomRelation(e.target.value)}
+                            placeholder="Type custom relationship (e.g. Uncle, Friend)..."
+                            className="h-10 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                          />
+                        )}
                       </div>
                     </div>
 
@@ -1237,32 +1440,10 @@ function NewCustomerInner() {
                           <Label className="text-[#E2136E]">
                             How Many Applicants? (Opens separate boxes)
                           </Label>
-                          <div className="flex flex-wrap items-center gap-2">
-                            {[2, 3, 4, 5, 6].map((n) => (
-                              <button
-                                key={n}
-                                type="button"
-                                onClick={() => handleApplicantCountChange(n)}
-                                className={`h-10 w-11 rounded-xl border text-xs font-bold ${
-                                  applicantCount === n
-                                    ? 'border-[#E2136E] bg-pink-50 text-[#E2136E]'
-                                    : 'border-slate-300 bg-white text-slate-700'
-                                }`}
-                              >
-                                {n}
-                              </button>
-                            ))}
-                            <Input
-                              type="number"
-                              min={2}
-                              max={20}
-                              value={applicantCount}
-                              onChange={(e) =>
-                                handleApplicantCountChange(Number(e.target.value) || 2)
-                              }
-                              className="w-20 text-center font-bold"
-                            />
-                          </div>
+                          <ApplicantCountSelector
+                            value={applicantCount}
+                            onChange={handleApplicantCountChange}
+                          />
                         </div>
                       )}
                     </div>
@@ -1382,13 +1563,15 @@ function NewCustomerInner() {
                                 {r}
                               </option>
                             ))}
+                            <option value="__CUSTOM__">+ Custom Relationship...</option>
                           </select>
-                          {primaryRelationship === 'Other' && (
+                          {(primaryRelationship === 'Other' ||
+                            primaryRelationship === '__CUSTOM__') && (
                             <Input
                               value={primaryCustomRel}
                               onChange={(e) => setPrimaryCustomRel(e.target.value)}
                               placeholder="Type custom relationship..."
-                              className="h-9 w-48 text-xs"
+                              className="h-9 w-52 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
                             />
                           )}
                         </div>
@@ -1458,7 +1641,10 @@ function NewCustomerInner() {
                             >
                               <option value="Mr.">Mr.</option>
                               <option value="Ms.">Ms.</option>
+                              <option value="Mrs.">Mrs.</option>
                               <option value="Miss.">Miss.</option>
+                              <option value="Dr.">Dr.</option>
+                              <option value="__CUSTOM__">+ Custom Title...</option>
                             </select>
                             <Input
                               value={ap.firstName}
@@ -1494,6 +1680,7 @@ function NewCustomerInner() {
                                   Rel: {r}
                                 </option>
                               ))}
+                              <option value="__CUSTOM__">+ Custom Relationship...</option>
                             </select>
                             <Input
                               value={ap.passportNumber}
@@ -1506,18 +1693,35 @@ function NewCustomerInner() {
                               className={inputCls}
                             />
                           </div>
-                          {ap.relationship === 'Other' && (
-                            <div className="mt-3">
-                              <Input
-                                value={ap.customRelationship}
-                                onChange={(e) => {
-                                  const copy = [...extraApplicants];
-                                  copy[idx].customRelationship = e.target.value;
-                                  setExtraApplicants(copy);
-                                }}
-                                placeholder="Type custom relationship (e.g. Uncle, Friend, Business Partner)..."
-                                className={inputCls}
-                              />
+                          {(ap.title === '__CUSTOM__' ||
+                            ap.relationship === 'Other' ||
+                            ap.relationship === '__CUSTOM__') && (
+                            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                              {ap.title === '__CUSTOM__' && (
+                                <Input
+                                  value={ap.customTitle}
+                                  onChange={(e) => {
+                                    const copy = [...extraApplicants];
+                                    copy[idx].customTitle = e.target.value;
+                                    setExtraApplicants(copy);
+                                  }}
+                                  placeholder="Type custom title (e.g. Prof., Engr.)..."
+                                  className="border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                                />
+                              )}
+                              {(ap.relationship === 'Other' ||
+                                ap.relationship === '__CUSTOM__') && (
+                                <Input
+                                  value={ap.customRelationship}
+                                  onChange={(e) => {
+                                    const copy = [...extraApplicants];
+                                    copy[idx].customRelationship = e.target.value;
+                                    setExtraApplicants(copy);
+                                  }}
+                                  placeholder="Type custom relationship (e.g. Uncle, Friend, Business Partner)..."
+                                  className="border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                                />
+                              )}
                             </div>
                           )}
                           <DocumentChecklistGrid
@@ -1629,7 +1833,7 @@ function NewCustomerInner() {
                       <div>
                         <span className="text-slate-500">Customer:</span>{' '}
                         <strong className="text-slate-900">
-                          {title} {fullName}
+                          {resolvedTitle} {fullName}
                         </strong>
                       </div>
                       <div>
@@ -1646,6 +1850,14 @@ function NewCustomerInner() {
                             .toLowerCase()
                             .replace(/\b\w/g, (ch) => ch.toUpperCase())}{' '}
                           • {orderDestination}
+                        </strong>
+                      </div>
+                      <div>
+                        <span className="text-slate-500">Registration Branch:</span>{' '}
+                        <strong className="text-slate-900">
+                          {selectedBranch
+                            ? `${selectedBranch.name} (${selectedBranch.code})`
+                            : 'Default Branch'}
                         </strong>
                       </div>
                       <div>

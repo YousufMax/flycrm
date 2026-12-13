@@ -133,27 +133,29 @@ export class DocumentsService {
     user: AuthenticatedUser,
     filters?: { ownerId?: string; ownerType?: string; documentType?: string },
   ) {
-    const isAdmin = ADMIN_CATEGORIES.has(user.category);
-    let effectiveOwnerId = filters?.ownerId;
-
+    const isAdmin = ADMIN_CATEGORIES.has(user.category) || user.isOwnership;
+    let ownFilter: Record<string, unknown> = {};
     if (!isAdmin) {
       const ownProfile = await this.prisma.employeeProfile.findFirst({
         where: { tenantId, userId: user.userId },
         select: { id: true },
       });
-      if (!ownProfile) {
-        return [];
-      }
-      effectiveOwnerId = ownProfile.id;
+      ownFilter = {
+        OR: [
+          { uploadedById: user.userId },
+          ...(ownProfile ? [{ ownerId: ownProfile.id }] : []),
+        ],
+      };
     }
 
     return this.prisma.documentRecord.findMany({
       where: {
         tenantId,
         isTrashed: false,
-        ...(effectiveOwnerId ? { ownerId: effectiveOwnerId } : {}),
+        ...(isAdmin && filters?.ownerId ? { ownerId: filters.ownerId } : {}),
         ...(filters?.ownerType ? { ownerType: filters.ownerType } : {}),
         ...(filters?.documentType ? { documentType: filters.documentType } : {}),
+        ...ownFilter,
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -163,9 +165,14 @@ export class DocumentsService {
     tenantId: string,
     user: AuthenticatedUser,
     documentId: string,
+    allowTrashed = false,
   ) {
     const doc = await this.prisma.documentRecord.findFirst({
-      where: { id: documentId, tenantId, isTrashed: false },
+      where: {
+        id: documentId,
+        tenantId,
+        ...(allowTrashed ? {} : { isTrashed: false }),
+      },
     });
     if (!doc) {
       throw new NotFoundException('Document not found');
@@ -213,9 +220,23 @@ export class DocumentsService {
     return { doc, absPath };
   }
 
-  async listTrash(tenantId: string) {
+  async listTrash(tenantId: string, user?: AuthenticatedUser) {
+    const isAdmin = !user || ADMIN_CATEGORIES.has(user.category) || user.isOwnership;
+    let ownFilter: Record<string, unknown> = {};
+    if (!isAdmin && user) {
+      const ownProfile = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId, userId: user.userId },
+        select: { id: true },
+      });
+      ownFilter = {
+        OR: [
+          { uploadedById: user.userId },
+          ...(ownProfile ? [{ ownerId: ownProfile.id }] : []),
+        ],
+      };
+    }
     return this.prisma.documentRecord.findMany({
-      where: { tenantId, isTrashed: true },
+      where: { tenantId, isTrashed: true, ...ownFilter },
       orderBy: { trashedAt: 'desc' },
     });
   }
@@ -242,6 +263,31 @@ export class DocumentsService {
     });
 
     return restored;
+  }
+
+  async purgeFromTrash(tenantId: string, actorId: string, documentId: string) {
+    const doc = await this.prisma.documentRecord.findFirst({
+      where: { id: documentId, tenantId, isTrashed: true },
+    });
+    if (!doc) {
+      throw new NotFoundException('Trashed document not found');
+    }
+
+    const absPath = path.resolve(DOCUMENTS_UPLOAD_ROOT, doc.storageKey);
+    if (absPath.startsWith(DOCUMENTS_UPLOAD_ROOT) && fs.existsSync(absPath)) {
+      fs.unlinkSync(absPath);
+    }
+
+    await this.prisma.documentRecord.delete({ where: { id: doc.id } });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'DOCUMENT_PERMANENTLY_DELETED',
+      entityType: 'DocumentRecord',
+      entityId: doc.id,
+      beforeJson: { fileName: doc.fileName, documentType: doc.documentType },
+    });
+    return { deleted: true, id: doc.id };
   }
 
   async updateReviewStatus(

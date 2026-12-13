@@ -20,7 +20,9 @@ import {
   type AutoFilledCustomerDetail,
 } from '@/components/crm/OldCustomerAutoFillCard';
 import {
+  EMPTY_PRICING_COMMISSION,
   PricingAndCommissionSection,
+  toEditableAmount,
   type EmployeeSelectOption,
   type PricingCommissionValue,
 } from '@/components/crm/PricingAndCommissionSection';
@@ -116,6 +118,8 @@ interface CustomFieldDef {
   fieldKey: string;
   label: string;
   fieldType: string;
+  placeholder?: string | null;
+  optionsJson?: string[];
   isRequired: boolean;
 }
 
@@ -163,6 +167,9 @@ interface ServiceCaseRow {
   advancePayment?: string;
   status: string;
   createdAt: string;
+  branchId?: string;
+  branchName?: string | null;
+  branchCode?: string | null;
   details?: Record<string, unknown>;
   customer: {
     id: string;
@@ -214,6 +221,9 @@ function TravelOpsInner() {
   const [categories, setCategories] = useState<BusinessCategory[]>(FALLBACK_CATEGORIES);
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
   const [employees, setEmployees] = useState<EmployeeSelectOption[]>([]);
+  const [branches, setBranches] = useState<Array<{ id: string; code: string; name: string; city: string; isActive?: boolean }>>([]);
+  const [branchFilter, setBranchFilter] = useState<string>('ALL');
+  const [createBranchId, setCreateBranchId] = useState<string>('');
   const [cases, setCases] = useState<ServiceCaseRow[]>([]);
   const [activeCat, setActiveCat] = useState<string>(urlCat || 'ALL');
   const [tableSearch, setTableSearch] = useState('');
@@ -231,27 +241,33 @@ function TravelOpsInner() {
   const [category, setCategory] = useState(urlCat || 'TOURIST_VISA');
   const [applicationType, setApplicationType] = useState('SINGLE');
   const [destination, setDestination] = useState('United Arab Emirates');
-  const [supplierCost, setSupplierCost] = useState('0');
-  const [regularPrice, setRegularPrice] = useState('0');
-  const [discount, setDiscount] = useState('0');
-  const [sellingPrice, setSellingPrice] = useState('0');
-  const [advancePayment, setAdvancePayment] = useState('0');
+  const [supplierCost, setSupplierCost] = useState('');
+  const [regularPrice, setRegularPrice] = useState('');
+  const [discount, setDiscount] = useState('');
+  const [sellingPrice, setSellingPrice] = useState('');
+  const [advancePayment, setAdvancePayment] = useState('');
   const [assignedEmployeeId, setAssignedEmployeeId] = useState('');
   const [commissionType, setCommissionType] = useState<
     'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN'
   >('NONE');
   const [commissionValue, setCommissionValue] = useState('');
   const [editPriceCase, setEditPriceCase] = useState<ServiceCaseRow | null>(null);
-  const [editPricing, setEditPricing] = useState<PricingCommissionValue>({
-    regularPrice: '0',
-    discount: '0',
-    sellingPrice: '0',
-    advancePayment: '0',
-    supplierCost: '0',
-    assignedEmployeeId: '',
-    commissionType: 'NONE',
-    commissionValue: '',
-  });
+  const [editPricing, setEditPricing] =
+    useState<PricingCommissionValue>(EMPTY_PRICING_COMMISSION);
+
+  const openEditPriceModal = (c: ServiceCaseRow) => {
+    setEditPriceCase(c);
+    setEditPricing({
+      regularPrice: toEditableAmount(c.regularPrice ?? c.sellingPrice),
+      discount: toEditableAmount(c.discount),
+      sellingPrice: toEditableAmount(c.sellingPrice),
+      advancePayment: toEditableAmount(c.advancePayment),
+      supplierCost: toEditableAmount(c.supplierCost),
+      assignedEmployeeId: '',
+      commissionType: 'NONE',
+      commissionValue: '',
+    });
+  };
   const [customDetails, setCustomDetails] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
 
@@ -274,10 +290,12 @@ function TravelOpsInner() {
   const [flightNo, setFlightNo] = useState('');
   const [arrivalDateTime, setArrivalDateTime] = useState('');
   const [digitalProductType, setDigitalProductType] = useState('E-Sim Card');
+  const [customDigitalProduct, setCustomDigitalProduct] = useState('');
 
   // Status Timeline Drawer
   const [statusCase, setStatusCase] = useState<ServiceCaseRow | null>(null);
   const [newStatus, setNewStatus] = useState('IN_PROCESS');
+  const [customStatus, setCustomStatus] = useState('');
   const [statusNote, setStatusNote] = useState('');
   const [customerNote, setCustomerNote] = useState('');
   const [nextFollowUpAt, setNextFollowUpAt] = useState('');
@@ -289,6 +307,7 @@ function TravelOpsInner() {
   const [officeHoldsPassport, setOfficeHoldsPassport] = useState(true);
   const [officeHoldsDocs, setOfficeHoldsDocs] = useState(true);
   const [deliveryMethod, setDeliveryMethod] = useState('OFFICE_PICKUP');
+  const [customDeliveryMethod, setCustomDeliveryMethod] = useState('');
   const [deliveryPhotoDataUrl, setDeliveryPhotoDataUrl] = useState<string | null>(null);
   const [latestBarcode, setLatestBarcode] = useState<string | null>(null);
 
@@ -310,16 +329,27 @@ function TravelOpsInner() {
   }, [urlCat]);
 
   const loadAll = useCallback(async () => {
-    const [catRes, custRes, caseRes, relRes, empRes] = await Promise.all([
+    const [catRes, custRes, caseRes, relRes, empRes, brRes] = await Promise.all([
       fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' }),
       fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }),
       fetch(`${API_BASE}/operations/cases`, { credentials: 'include' }),
       fetch(`${API_BASE}/operations/relationships`, { credentials: 'include' }),
       fetch(`${API_BASE}/employees`, { credentials: 'include' }),
+      fetch(`${API_BASE}/organization/branches`, { credentials: 'include' }),
     ]);
 
     if (empRes.ok) {
       setEmployees(await empRes.json());
+    }
+    if (brRes.ok) {
+      const brList = await brRes.json();
+      const activeBrs = Array.isArray(brList)
+        ? brList.filter((b: { isActive?: boolean }) => b.isActive !== false)
+        : [];
+      setBranches(activeBrs);
+      if (activeBrs.length > 0) {
+        setCreateBranchId((prev) => prev || activeBrs[0].id);
+      }
     }
     if (relRes.ok) {
       setRelationships(await relRes.json());
@@ -381,22 +411,19 @@ function TravelOpsInner() {
   }, [activeCategoryDef, destination]);
 
   const createDocsList: ChecklistDocDef[] = useMemo(() => {
-    if (
-      ['TOURIST_VISA', 'FAMILY_VISA', 'TOUR_PACKAGE', 'INTERNATIONAL_STUDY', 'FOREIGN_MEDICAL'].includes(
-        category,
-      )
-    ) {
-      return CORE_VISA_DOCS;
-    }
-    const items: ChecklistDocDef[] = Object.values(createChecklistGrouped)
-      .flat()
-      .map((t) => ({
-        id: t.id,
-        name: t.name,
-        isRequired: t.isRequired,
-      }));
+    const items: ChecklistDocDef[] = Object.entries(createChecklistGrouped).flatMap(
+      ([sectionName, list]) =>
+        list.map((t) => ({
+          id: t.id,
+          name: t.name,
+          sectionName,
+          formatLabel: `PDF / JPG / PNG • Max ${t.maxSizeMb ?? 2} MB`,
+          isRequired: t.isRequired,
+          maxSizeMb: t.maxSizeMb ?? 2,
+        })),
+    );
     return items.length > 0 ? items : CORE_VISA_DOCS;
-  }, [category, createChecklistGrouped]);
+  }, [createChecklistGrouped]);
 
   const createApplication = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -409,7 +436,14 @@ function TravelOpsInner() {
 
     setSubmitting(true);
     try {
-      const detailsPayload: Record<string, unknown> = { ...customDetails };
+      const detailsPayload: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(customDetails)) {
+        if (k.endsWith('__custom')) continue;
+        detailsPayload[k] =
+          v === '__CUSTOM__'
+            ? (customDetails[`${k}__custom`] ?? '').trim() || 'Custom'
+            : v;
+      }
       if (category === 'AIR_TICKET') {
         detailsPayload.tripType = tripType;
         detailsPayload.flightScope = flightScope;
@@ -419,7 +453,10 @@ function TravelOpsInner() {
         detailsPayload.flightNo = flightNo;
         detailsPayload.arrivalDateTime = arrivalDateTime;
       } else if (category === 'DIGITAL_PRODUCTS') {
-        detailsPayload.digitalProductType = digitalProductType;
+        detailsPayload.digitalProductType =
+          digitalProductType === '__CUSTOM__'
+            ? customDigitalProduct.trim() || 'Custom Digital Product'
+            : digitalProductType;
       }
 
       const res = await fetch(`${API_BASE}/operations/cases`, {
@@ -428,6 +465,7 @@ function TravelOpsInner() {
         credentials: 'include',
         body: JSON.stringify({
           customerId,
+          branchId: createBranchId || undefined,
           category,
           applicationType,
           destination:
@@ -435,11 +473,11 @@ function TravelOpsInner() {
             (category === 'AIR_TICKET'
               ? flightLegs.map((l) => `${l.from}->${l.to}`).join(' / ')
               : undefined),
-          supplierCost,
-          regularPrice,
-          discount,
-          sellingPrice,
-          advancePayment,
+          supplierCost: supplierCost || '0',
+          regularPrice: regularPrice || '0',
+          discount: discount || '0',
+          sellingPrice: sellingPrice || '0',
+          advancePayment: advancePayment || '0',
           assignedEmployeeId: assignedEmployeeId || undefined,
           commissionType,
           commissionValue: commissionValue || undefined,
@@ -500,6 +538,11 @@ function TravelOpsInner() {
       setCustomDetails({});
       setInitHoldsPassport(false);
       setInitHoldsDocs(false);
+      setSupplierCost('');
+      setRegularPrice('');
+      setDiscount('');
+      setSellingPrice('');
+      setAdvancePayment('');
       setAssignedEmployeeId('');
       setCommissionType('NONE');
       setCommissionValue('');
@@ -590,6 +633,10 @@ function TravelOpsInner() {
   const updateStatus = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!statusCase) return;
+    const resolvedStatus =
+      newStatus === '__CUSTOM__'
+        ? customStatus.trim() || 'In Process'
+        : newStatus;
     const res = await fetch(
       `${API_BASE}/operations/cases/${statusCase.id}/status`,
       {
@@ -597,7 +644,7 @@ function TravelOpsInner() {
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({
-          newStatus,
+          newStatus: resolvedStatus,
           description: statusNote.trim() || undefined,
           customerVisibleNote: customerNote.trim() || undefined,
           nextFollowUpAt: nextFollowUpAt || undefined,
@@ -606,10 +653,11 @@ function TravelOpsInner() {
     );
     if (res.ok) {
       setStatusCase(null);
+      setCustomStatus('');
       setStatusNote('');
       setCustomerNote('');
       setNextFollowUpAt('');
-      setNotice(`Application ${statusCase.caseCode} moved to ${newStatus}.`);
+      setNotice(`Application ${statusCase.caseCode} moved to ${resolvedStatus}.`);
       await loadAll();
     }
   };
@@ -618,6 +666,10 @@ function TravelOpsInner() {
     e.preventDefault();
     if (!custodyCase || !custodyName.trim()) return;
     setError(null);
+    const resolvedDelivery =
+      deliveryMethod === '__CUSTOM__'
+        ? customDeliveryMethod.trim() || 'CUSTOM_DELIVERY'
+        : deliveryMethod;
     const res = await fetch(
       `${API_BASE}/operations/cases/${custodyCase.id}/custody`,
       {
@@ -631,8 +683,8 @@ function TravelOpsInner() {
           docsReceivedInOffice: officeHoldsDocs,
           officeHoldsPassport,
           officeHoldsDocs,
-          deliveryRequired: deliveryMethod !== 'OFFICE_PICKUP',
-          deliveryMethod,
+          deliveryRequired: resolvedDelivery !== 'OFFICE_PICKUP',
+          deliveryMethod: resolvedDelivery,
           deliveryPhotoDataUrl: deliveryPhotoDataUrl || undefined,
         }),
       },
@@ -745,18 +797,22 @@ function TravelOpsInner() {
   const visibleCases = useMemo(() => {
     const byCat =
       activeCat === 'ALL' ? cases : cases.filter((c) => c.category === activeCat);
+    const byBranch =
+      branchFilter === 'ALL' ? byCat : byCat.filter((c) => c.branchId === branchFilter);
     const q = tableSearch.trim().toLowerCase();
-    if (!q) return byCat;
-    return byCat.filter(
+    if (!q) return byBranch;
+    return byBranch.filter(
       (c) =>
         c.caseCode.toLowerCase().includes(q) ||
         (c.orderCode ?? '').toLowerCase().includes(q) ||
         (c.customer?.fullName ?? '').toLowerCase().includes(q) ||
         (c.customer?.customerCode ?? '').toLowerCase().includes(q) ||
         (c.customer?.phone ?? '').toLowerCase().includes(q) ||
-        (c.destination ?? '').toLowerCase().includes(q),
+        (c.destination ?? '').toLowerCase().includes(q) ||
+        (c.branchName ?? '').toLowerCase().includes(q) ||
+        (c.branchCode ?? '').toLowerCase().includes(q),
     );
-  }, [cases, activeCat, tableSearch]);
+  }, [cases, activeCat, branchFilter, tableSearch]);
 
   const kpiStats = useMemo(() => {
     const norm = (s: string) => s.trim().toUpperCase().replace(/\s+/g, '_');
@@ -971,15 +1027,32 @@ function TravelOpsInner() {
           ))}
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
-          <input
-            type="text"
-            value={tableSearch}
-            onChange={(e) => setTableSearch(e.target.value)}
-            placeholder="Search case, client, phone..."
-            className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-800 shadow-sm outline-none focus:border-[#E2136E]"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          {branches.length > 0 && (
+            <select
+              aria-label="Filter by Branch"
+              value={branchFilter}
+              onChange={(e) => setBranchFilter(e.target.value)}
+              className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-sm outline-none focus:border-[#E2136E]"
+            >
+              <option value="ALL">All Branches</option>
+              {branches.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name} ({b.code})
+                </option>
+              ))}
+            </select>
+          )}
+          <div className="relative w-full sm:w-64">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+            <input
+              type="text"
+              value={tableSearch}
+              onChange={(e) => setTableSearch(e.target.value)}
+              placeholder="Search case, client, branch..."
+              className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-800 shadow-sm outline-none focus:border-[#E2136E]"
+            />
+          </div>
         </div>
       </div>
 
@@ -1030,6 +1103,25 @@ function TravelOpsInner() {
                 onLoadedDetail={setAutoFilledDetail}
               />
 
+              {branches.length > 0 && (
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    Processing Branch *
+                  </label>
+                  <select
+                    value={createBranchId}
+                    onChange={(e) => setCreateBranchId(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-pink-50/40 px-3 py-0 text-xs font-bold leading-10 text-slate-900 focus:border-[#E2136E] focus:outline-none"
+                  >
+                    {branches.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.code}) — {b.city}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-[11px] font-semibold text-slate-600">
@@ -1037,8 +1129,11 @@ function TravelOpsInner() {
                   </label>
                   <select
                     value={category}
-                    onChange={(e) => setCategory(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium"
+                    onChange={(e) => {
+                      setCategory(e.target.value);
+                      setCustomDetails({});
+                    }}
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-0 text-xs font-medium leading-10"
                   >
                     {categories.map((cat) => (
                       <option key={cat.id} value={cat.code}>
@@ -1054,7 +1149,7 @@ function TravelOpsInner() {
                   <select
                     value={applicationType}
                     onChange={(e) => setApplicationType(e.target.value)}
-                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-medium"
+                    className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-0 text-xs font-medium leading-10"
                   >
                     <option value="SINGLE">Single-Person</option>
                     <option value="MULTIPLE">
@@ -1183,6 +1278,72 @@ function TravelOpsInner() {
                   )}
                 </div>
               ))}
+              <p className="rounded-lg border border-pink-200/70 bg-white/80 px-3 py-2 text-[11px] leading-relaxed text-slate-600">
+                <strong className="text-[#E2136E]">Airline Disclaimer:</strong> Flight cancellations, delays, schedule changes, and airline operational decisions are subject to the operating airline&apos;s policies and terms of service.
+              </p>
+            </div>
+          )}
+
+          {/* Sector-Specific Dynamic Fields from Admin Config Center */}
+          {(activeCategoryDef?.customFields ?? []).length > 0 && (
+            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/80 p-4">
+              <div className="text-xs font-bold text-slate-800">
+                {activeCategoryDef?.name ?? formatEnumLabel(category)} Details
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {(activeCategoryDef?.customFields ?? []).map((cf) => (
+                  <div key={cf.id}>
+                    <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                      {cf.label} {cf.isRequired ? '*' : ''}
+                    </label>
+                    {cf.fieldType === 'DROPDOWN' && Array.isArray(cf.optionsJson) && cf.optionsJson.length > 0 ? (
+                      <div className="space-y-1.5">
+                        <select
+                          required={cf.isRequired}
+                          value={customDetails[cf.fieldKey] ?? ''}
+                          onChange={(e) =>
+                            setCustomDetails((prev) => ({ ...prev, [cf.fieldKey]: e.target.value }))
+                          }
+                          className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 py-0 text-xs leading-9"
+                        >
+                          <option value="">Select {cf.label}...</option>
+                          {cf.optionsJson.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                          <option value="__CUSTOM__">+ Custom {cf.label}...</option>
+                        </select>
+                        {customDetails[cf.fieldKey] === '__CUSTOM__' && (
+                          <input
+                            required={cf.isRequired}
+                            value={customDetails[`${cf.fieldKey}__custom`] ?? ''}
+                            onChange={(e) =>
+                              setCustomDetails((prev) => ({
+                                ...prev,
+                                [`${cf.fieldKey}__custom`]: e.target.value,
+                              }))
+                            }
+                            placeholder={`Type custom ${cf.label.toLowerCase()}...`}
+                            className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3 text-xs"
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <input
+                        type={cf.fieldType === 'DATE' ? 'date' : cf.fieldType === 'NUMBER' ? 'number' : 'text'}
+                        required={cf.isRequired}
+                        value={customDetails[cf.fieldKey] ?? ''}
+                        onChange={(e) =>
+                          setCustomDetails((prev) => ({ ...prev, [cf.fieldKey]: e.target.value }))
+                        }
+                        placeholder={cf.placeholder ?? `Enter ${cf.label}`}
+                        className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs"
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 
@@ -1197,7 +1358,17 @@ function TravelOpsInner() {
                 <option value="E-Sim Card">E-Sim Card</option>
                 <option value="E-Arrival Card">E-Arrival Card</option>
                 <option value="Both E-Sim & E-Arrival">Both E-Sim &amp; E-Arrival Card</option>
+                <option value="__CUSTOM__">+ Custom Digital Product...</option>
               </select>
+              {digitalProductType === '__CUSTOM__' && (
+                <input
+                  required
+                  value={customDigitalProduct}
+                  onChange={(e) => setCustomDigitalProduct(e.target.value)}
+                  placeholder="Type custom digital product name..."
+                  className="h-9 rounded-xl border border-[#E2136E]/60 bg-white px-3 text-xs"
+                />
+              )}
             </div>
           )}
 
@@ -1355,7 +1526,13 @@ function TravelOpsInner() {
                   {c.customer?.fullName}
                 </Link>
                 <div className="mt-0.5 text-xs text-slate-500">
-                  {formatEnumLabel(c.category)} • {c.destination ?? 'Global'}
+                  {formatEnumLabel(c.category)} •{' '}
+                  {c.category === 'AIR_TICKET' &&
+                  Array.isArray((c.details as { flightLegs?: Array<{ from: string; to: string }> } | undefined)?.flightLegs)
+                    ? (c.details as { flightLegs: Array<{ from: string; to: string }> }).flightLegs
+                        .map((l) => `${l.from} → ${l.to}`)
+                        .join(' / ')
+                    : c.destination ?? 'Global'}
                 </div>
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs">
                   <div>
@@ -1371,19 +1548,7 @@ function TravelOpsInner() {
                 <div className="mt-3 flex flex-wrap gap-1.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      setEditPriceCase(c);
-                      setEditPricing({
-                        regularPrice: String(Number(c.regularPrice ?? c.sellingPrice) || 0),
-                        discount: String(Number(c.discount) || 0),
-                        sellingPrice: String(Number(c.sellingPrice) || 0),
-                        advancePayment: String(Number(c.advancePayment) || 0),
-                        supplierCost: String(Number(c.supplierCost) || 0),
-                        assignedEmployeeId: '',
-                        commissionType: 'NONE',
-                        commissionValue: '',
-                      });
-                    }}
+                    onClick={() => openEditPriceModal(c)}
                     className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
                   >
                     Price
@@ -1465,8 +1630,13 @@ function TravelOpsInner() {
                       >
                         {c.customer?.fullName}
                       </Link>
-                      <div className="tabular-nums text-[10px] font-medium text-slate-500">
-                        {c.customer?.customerCode}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums text-[10px] font-medium text-slate-500">
+                        <span>{c.customer?.customerCode}</span>
+                        {c.branchCode && (
+                          <span className="rounded border border-[#E2136E]/20 bg-pink-50 px-1.5 py-0.2 font-mono text-[9px] font-bold text-[#E2136E]">
+                            {c.branchCode}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-4 py-3">
@@ -1474,7 +1644,12 @@ function TravelOpsInner() {
                         {formatEnumLabel(c.category)}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {c.destination ?? 'Global'}
+                        {c.category === 'AIR_TICKET' &&
+                        Array.isArray((c.details as { flightLegs?: Array<{ from: string; to: string }> } | undefined)?.flightLegs)
+                          ? (c.details as { flightLegs: Array<{ from: string; to: string }> }).flightLegs
+                              .map((l) => `${l.from} → ${l.to}`)
+                              .join(' / ')
+                          : c.destination ?? 'Global'}
                       </div>
                     </td>
                     <td className="px-4 py-3">
@@ -1546,17 +1721,7 @@ function TravelOpsInner() {
                               type="button"
                               onClick={() => {
                                 setOpenRowMenuId(null);
-                                setEditPriceCase(c);
-                                setEditPricing({
-                                  regularPrice: String(Number(c.regularPrice ?? c.sellingPrice) || 0),
-                                  discount: String(Number(c.discount) || 0),
-                                  sellingPrice: String(Number(c.sellingPrice) || 0),
-                                  advancePayment: String(Number(c.advancePayment) || 0),
-                                  supplierCost: String(Number(c.supplierCost) || 0),
-                                  assignedEmployeeId: '',
-                                  commissionType: 'NONE',
-                                  commissionValue: '',
-                                });
+                                openEditPriceModal(c);
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                             >
@@ -1837,7 +2002,17 @@ function TravelOpsInner() {
                     {formatEnumLabel(st)}
                   </option>
                 ))}
+                <option value="__CUSTOM__">+ Custom Progress Stage...</option>
               </select>
+              {newStatus === '__CUSTOM__' && (
+                <input
+                  required
+                  value={customStatus}
+                  onChange={(e) => setCustomStatus(e.target.value)}
+                  placeholder="Type custom status / stage name..."
+                  className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
+                />
+              )}
               <input
                 value={statusNote}
                 onChange={(e) => setStatusNote(e.target.value)}
@@ -1941,7 +2116,17 @@ function TravelOpsInner() {
                 <option value="OFFICE_PICKUP">Office Pickup (Receive in Office)</option>
                 <option value="COURIER">Courier Dispatch (Deliver Passport &amp; Docs)</option>
                 <option value="BY_HAND">By Hand Delivery</option>
+                <option value="__CUSTOM__">+ Custom Delivery Method...</option>
               </select>
+              {deliveryMethod === '__CUSTOM__' && (
+                <input
+                  required
+                  value={customDeliveryMethod}
+                  onChange={(e) => setCustomDeliveryMethod(e.target.value)}
+                  placeholder="Type custom delivery method (e.g. DHL, Sundarban)..."
+                  className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3 print:hidden"
+                />
+              )}
               <div className="print:hidden">
                 <label className="mb-1 block text-[11px] font-semibold text-slate-600">
                   Documents Delivery Picture (Optional, ≤2 MB)

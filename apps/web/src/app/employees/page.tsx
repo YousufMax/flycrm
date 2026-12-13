@@ -50,6 +50,7 @@ interface ContractType {
 
 interface EmployeeSummary {
   id: string;
+  userId?: string;
   employeeCode: string;
   fullName: string;
   email?: string;
@@ -174,7 +175,7 @@ interface OnboardingApp {
 const inputCls =
   'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus-visible:ring-[#E2136E]';
 const selectCls =
-  'flex h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#E2136E]';
+  'flex h-10 w-full rounded-md border border-slate-300 bg-white px-3 py-0 leading-10 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#E2136E]';
 
 export default function EmployeesAdminPage() {
   const [tab, setTab] = useState<'employees' | 'onboarding' | 'branches' | 'contracts'>('employees');
@@ -183,6 +184,8 @@ export default function EmployeesAdminPage() {
   const [bannerMsg, setBannerMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [employees, setEmployees] = useState<EmployeeSummary[]>([]);
+  const [rbacRoles, setRbacRoles] = useState<Array<{ id: string; code: string; name: string }>>([]);
+  const [quickRoleId, setQuickRoleId] = useState('');
   const [selectedEmp, setSelectedEmp] = useState<EmployeeDetail | null>(null);
   const [empDocuments, setEmpDocuments] = useState<
     Array<{ id: string; documentType: string; fileName: string; fileSizeBytes: number; createdAt: string }>
@@ -204,7 +207,9 @@ export default function EmployeesAdminPage() {
     (v ?? '')
       .replace(/_/g, ' ')
       .toLowerCase()
-      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+      .replace(/(^|\s)\S/g, (ch) => ch.toUpperCase());
+
+  const fmtCur = (cur?: string | null) => (cur === 'BDT' || !cur ? '৳' : `${cur} `);
 
   // Admin action form states
   const [salaryAmt, setSalaryAmt] = useState('');
@@ -253,14 +258,21 @@ export default function EmployeesAdminPage() {
     setLoading(true);
     setAuthError(null);
     try {
-      const [empRes, obRes, brRes, compRes, ctRes, expRes] = await Promise.all([
+      const [empRes, obRes, brRes, compRes, ctRes, expRes, rolesRes] = await Promise.all([
         fetch(`${API_BASE}/employees`, { credentials: 'include' }),
         fetch(`${API_BASE}/onboarding`, { credentials: 'include' }),
         fetch(`${API_BASE}/organization/branches`, { credentials: 'include' }),
         fetch(`${API_BASE}/organization/companies`, { credentials: 'include' }),
         fetch(`${API_BASE}/employees/contract-types`, { credentials: 'include' }),
         fetch(`${API_BASE}/employees/contracts/expiring?days=30`, { credentials: 'include' }),
+        fetch(`${API_BASE}/rbac/roles`, { credentials: 'include' }),
       ]);
+      if (rolesRes.ok) {
+        const rList = await rolesRes.json();
+        if (Array.isArray(rList)) {
+          setRbacRoles(rList.map((r: { id: string; code: string; name: string }) => ({ id: r.id, code: r.code, name: r.name })));
+        }
+      }
 
       if (empRes.status === 401 || empRes.status === 403) {
         setAuthError('Please log in as an Administrator to access the HR Admin Panel.');
@@ -501,7 +513,7 @@ export default function EmployeesAdminPage() {
                     </div>
                     <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-slate-600">
                       <span>Branch: {emp.branch?.name ?? 'Unassigned'}</span>
-                      <span>• Salary: {emp.currency} {Number(emp.basicSalary).toLocaleString()}</span>
+                      <span>• Salary: {fmtCur(emp.currency)}{Number(emp.basicSalary).toLocaleString()}</span>
                       <span>• Nominee: {fmtEmpEnum(emp.nomineeVerificationStatus)}</span>
                     </div>
                   </button>
@@ -524,7 +536,11 @@ export default function EmployeesAdminPage() {
                       </p>
                       <p className="mt-1 text-xs text-slate-600">
                         Nationality: <strong>{selectedEmp.nationality ?? 'N/A'}</strong> • Education:{' '}
-                        <strong>{selectedEmp.educationLevel ?? 'N/A'}</strong>
+                        <strong>
+                          {selectedEmp.educationLevel
+                            ? fmtEmpEnum(selectedEmp.educationLevel)
+                            : 'N/A'}
+                        </strong>
                       </p>
                       {selectedEmp.hasReference && (
                         <p className="mt-1 text-xs text-slate-600">
@@ -534,7 +550,7 @@ export default function EmployeesAdminPage() {
                     </div>
                     <div className="text-right text-xs">
                       <span className="inline-block rounded-full bg-[#E2136E]/10 px-3 py-1 font-bold text-[#E2136E]">
-                        {selectedEmp.employmentLevel} • {selectedEmp.contractMonths} Months
+                        {fmtEmpEnum(selectedEmp.employmentLevel)} • {selectedEmp.contractMonths} Months
                       </span>
                       {selectedEmp.contractEndDate && (
                         <p className="mt-1 text-[11px] text-slate-500">
@@ -560,11 +576,14 @@ export default function EmployeesAdminPage() {
                         }
                         className={selectCls}
                       >
-                        {branches.map((b) => (
-                          <option key={b.id} value={b.id}>
-                            {b.name} ({b.address})
-                          </option>
-                        ))}
+                        {branches
+                          .filter((b) => b.isActive || b.id === selectedEmp.branchId)
+                          .map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {b.name} — {b.city}
+                              {b.isActive ? '' : ' (OFF)'}
+                            </option>
+                          ))}
                       </select>
                     </div>
                     <div className="space-y-1.5">
@@ -592,6 +611,46 @@ export default function EmployeesAdminPage() {
                       </select>
                     </div>
                   </div>
+
+                  {/* Quick RBAC Role Switcher */}
+                  {rbacRoles.length > 0 && selectedEmp.userId && (
+                    <div className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3.5">
+                      <div className="min-w-[200px] flex-1 space-y-1.5">
+                        <Label className="text-xs font-bold text-slate-700">
+                          Quick Role &amp; Access Level Assignment
+                        </Label>
+                        <select
+                          value={quickRoleId}
+                          onChange={(e) => setQuickRoleId(e.target.value)}
+                          className={selectCls}
+                        >
+                          <option value="">Select Role to Assign...</option>
+                          {rbacRoles.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.name} ({r.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <Button
+                        type="button"
+                        disabled={!quickRoleId}
+                        onClick={() => {
+                          if (!quickRoleId || !selectedEmp.userId) return;
+                          apiAction(
+                            `/rbac/users/${selectedEmp.userId}/roles`,
+                            'POST',
+                            { roleId: quickRoleId, branchId: selectedEmp.branchId },
+                            `Assigned new role to ${selectedEmp.fullName}.`,
+                          );
+                          setQuickRoleId('');
+                        }}
+                        className="h-10 bg-[#E2136E] px-4 text-xs font-bold text-white hover:bg-[#c8105f]"
+                      >
+                        Assign Role
+                      </Button>
+                    </div>
+                  )}
 
                   {/* Compensation Section: Basic Salary & Sales Commission */}
                   <div className="grid gap-4 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
@@ -695,7 +754,7 @@ export default function EmployeesAdminPage() {
                             {selectedEmp.commissions.slice(0, 6).map((cm) => (
                               <div key={cm.id} className="flex items-center justify-between text-[11px]">
                                 <span className="truncate font-medium text-slate-700">
-                                  {cm.serviceCase?.caseCode ?? 'Case'} ({cm.status})
+                                  {cm.serviceCase?.caseCode ?? 'Case'} ({fmtEmpEnum(cm.status)})
                                 </span>
                                 <span className="font-bold text-emerald-700">
                                   +৳{Number(cm.commissionAmt).toLocaleString()}
@@ -1203,7 +1262,23 @@ export default function EmployeesAdminPage() {
 
         {/* TAB 3: BRANCHES */}
         {tab === 'branches' && (
-          <div className="grid gap-5 lg:grid-cols-12">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2136E]/20 bg-[#E2136E]/[0.04] px-4 py-3">
+              <div>
+                <p className="text-sm font-bold text-slate-900">Branch & Organization Feature Hub</p>
+                <p className="text-xs text-slate-600">
+                  Configure branch managers, shift policies, enabled service sectors, monthly revenue targets, and custom invoice prefixes.
+                </p>
+              </div>
+              <Link
+                href="/organization"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 py-2 text-xs font-bold text-white shadow-sm transition hover:bg-[#c81061]"
+              >
+                <Building2 className="h-3.5 w-3.5" />
+                Open Branch Management →
+              </Link>
+            </div>
+            <div className="grid gap-5 lg:grid-cols-12">
             <div className="space-y-3 lg:col-span-7">
               {branches.map((b) => (
                 <div
@@ -1219,13 +1294,26 @@ export default function EmployeesAdminPage() {
                       {b.address} • {b.city}, {b.country}
                     </p>
                   </div>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                      b.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                    }`}
-                  >
-                    {b.isActive ? 'Active' : 'Inactive'}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        apiAction(
+                          `/organization/branches/${b.id}/status`,
+                          'PATCH',
+                          { isActive: !b.isActive },
+                          `Branch "${b.name}" turned ${!b.isActive ? 'ON' : 'OFF'}.`,
+                        )
+                      }
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-[11px] font-bold transition ${
+                        b.isActive
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                          : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                      }`}
+                    >
+                      <span>{b.isActive ? 'Active • ON' : 'OFF'}</span>
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -1275,6 +1363,7 @@ export default function EmployeesAdminPage() {
               >
                 Create Branch
               </Button>
+            </div>
             </div>
           </div>
         )}

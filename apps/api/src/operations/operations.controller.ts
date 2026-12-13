@@ -115,9 +115,22 @@ export class OperationsController {
 
   @Get('customers')
   @RequirePermission('crm', PermissionAction.VIEW)
-  listCustomers(@Req() req: Request & { user: AuthenticatedUser }) {
+  async listCustomers(@Req() req: Request & { user: AuthenticatedUser }) {
+    const scope = resolveResourceScope(req.user, 'crm');
+    let ownIds: string[] | undefined;
+    if (scope.ownUserIdOnly) {
+      const emp = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId: req.user.tenantId, userId: scope.ownUserIdOnly },
+        select: { id: true },
+      });
+      ownIds = [scope.ownUserIdOnly, ...(emp ? [emp.id] : [])];
+    }
     return this.prisma.customer.findMany({
-      where: { tenantId: req.user.tenantId },
+      where: {
+        tenantId: req.user.tenantId,
+        ...(scope.enforcedBranchId ? { assignedBranchId: scope.enforcedBranchId } : {}),
+        ...(ownIds ? { assignedEmployeeId: { in: ownIds } } : {}),
+      },
       include: {
         _count: { select: { serviceCases: true, applicants: true } },
         serviceCases: {
@@ -419,9 +432,22 @@ export class OperationsController {
 
   @Get('leads')
   @RequirePermission('crm', PermissionAction.VIEW)
-  listLeads(@Req() req: Request & { user: AuthenticatedUser }) {
+  async listLeads(@Req() req: Request & { user: AuthenticatedUser }) {
+    const scope = resolveResourceScope(req.user, 'crm');
+    let ownIds: string[] | undefined;
+    if (scope.ownUserIdOnly) {
+      const emp = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId: req.user.tenantId, userId: scope.ownUserIdOnly },
+        select: { id: true },
+      });
+      ownIds = [scope.ownUserIdOnly, ...(emp ? [emp.id] : [])];
+    }
     return this.prisma.lead.findMany({
-      where: { tenantId: req.user.tenantId },
+      where: {
+        tenantId: req.user.tenantId,
+        ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+        ...(ownIds ? { assignedToId: { in: ownIds } } : {}),
+      },
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
@@ -449,7 +475,8 @@ export class OperationsController {
     let branchId = body.branchId;
     if (!companyId || !branchId) {
       const branch = await this.prisma.branch.findFirst({
-        where: { tenantId: req.user.tenantId },
+        where: { tenantId: req.user.tenantId, deletedAt: null },
+        orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
       });
       if (!branch) throw new Error('No branch found for tenant');
       companyId = companyId ?? branch.companyId;
@@ -520,38 +547,63 @@ export class OperationsController {
 
   @Get('cases')
   @RequirePermission('travel_ops', PermissionAction.VIEW)
-  listCases(
+  async listCases(
     @Req() req: Request & { user: AuthenticatedUser },
     @Query('category') category?: string,
     @Query('branchId') branchId?: string,
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
   ) {
-    const scope = resolveResourceScope(req.user, 'travel_ops', branchId);
-    return this.prisma.serviceCase.findMany({
-      where: {
-        tenantId: req.user.tenantId,
-        ...(category ? { category } : {}),
-        ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-        ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
-        ...(dateFrom || dateTo
-          ? {
-              createdAt: {
-                ...(dateFrom ? { gte: new Date(dateFrom) } : {}),
-                ...(dateTo ? { lte: new Date(`${dateTo}T23:59:59.999Z`) } : {}),
-              },
-            }
-          : {}),
-      },
-      include: {
-        customer: true,
-        supplier: true,
-        applicants: { include: { applicant: true } },
-        statusHistory: { orderBy: { createdAt: 'desc' }, take: 5 },
-        passportCustody: { orderBy: { createdAt: 'desc' }, take: 2 },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
+    const cleanBranch = branchId && branchId !== 'ALL' ? branchId : undefined;
+    const scope = resolveResourceScope(req.user, 'travel_ops', cleanBranch);
+    let ownIds: string[] | undefined;
+    if (scope.ownUserIdOnly) {
+      const emp = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId: req.user.tenantId, userId: scope.ownUserIdOnly },
+        select: { id: true },
+      });
+      ownIds = [scope.ownUserIdOnly, ...(emp ? [emp.id] : [])];
+    }
+    const [cases, branches] = await Promise.all([
+      this.prisma.serviceCase.findMany({
+        where: {
+          tenantId: req.user.tenantId,
+          ...(category ? { category } : {}),
+          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+          ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
+          ...(dateFrom || dateTo
+            ? {
+                createdAt: {
+                  ...(dateFrom ? { gte: new Date(dateFrom) } : {}),
+                  ...(dateTo ? { lte: new Date(`${dateTo}T23:59:59.999Z`) } : {}),
+                },
+              }
+            : {}),
+        },
+        include: {
+          customer: true,
+          supplier: true,
+          applicants: { include: { applicant: true } },
+          statusHistory: { orderBy: { createdAt: 'desc' }, take: 5 },
+          passportCustody: { orderBy: { createdAt: 'desc' }, take: 2 },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      this.prisma.branch.findMany({
+        where: { tenantId: req.user.tenantId },
+        select: { id: true, name: true, code: true, city: true },
+      }),
+    ]);
+
+    const brMap = new Map(branches.map((b) => [b.id, b]));
+    return cases.map((sc) => {
+      const br = brMap.get(sc.branchId);
+      return {
+        ...sc,
+        branchName: br?.name ?? null,
+        branchCode: br?.code ?? null,
+      };
     });
   }
 

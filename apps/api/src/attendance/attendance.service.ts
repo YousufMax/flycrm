@@ -136,6 +136,7 @@ export class AttendanceService {
       },
       update: {
         checkInAt,
+        checkOutAt: null,
         lateMinutes: evalResult.lateMinutes,
         status: evalResult.status,
         ipAddress: meta?.ipAddress,
@@ -152,6 +153,58 @@ export class AttendanceService {
         status: evalResult.status,
         ipAddress: meta?.ipAddress,
         geoLocation: meta?.geoLocation,
+      },
+    });
+  }
+
+  async recordCheckOut(
+    tenantId: string,
+    companyId: string,
+    employeeId: string,
+    checkOutAt: Date,
+  ) {
+    const workDate = new Date(checkOutAt.toISOString().slice(0, 10));
+    const existing = await this.prisma.attendanceRecord.findUnique({
+      where: { employeeId_workDate: { employeeId, workDate } },
+    });
+    if (!existing || existing.tenantId !== tenantId) {
+      return this.prisma.attendanceRecord.create({
+        data: {
+          tenantId,
+          companyId,
+          branchId: existing?.branchId ?? companyId,
+          employeeId,
+          workDate,
+          checkOutAt,
+          status: 'HALF_DAY',
+        },
+      });
+    }
+
+    const policy = await this.prisma.attendancePolicy.findFirst({
+      where: { tenantId, companyId: existing.companyId, isActive: true },
+      orderBy: { effectiveFrom: 'desc' },
+    });
+
+    const evalResult = evaluateAttendance(
+      existing.checkInAt ?? checkOutAt,
+      checkOutAt,
+      {
+        officeStartTime: policy?.officeStartTime ?? '10:00',
+        officeEndTime: policy?.officeEndTime ?? '20:00',
+        breakMinutes: policy?.breakMinutes ?? 60,
+        weeklyHoliday: policy?.weeklyHoliday ?? 'FRIDAY',
+        graceMinutes: policy?.graceMinutes ?? 0,
+      },
+    );
+
+    return this.prisma.attendanceRecord.update({
+      where: { id: existing.id },
+      data: {
+        checkOutAt,
+        earlyLeaveMins: evalResult.earlyLeaveMinutes,
+        overtimeMinutes: evalResult.overtimeMinutes,
+        status: evalResult.status,
       },
     });
   }

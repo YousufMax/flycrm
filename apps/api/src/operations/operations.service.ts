@@ -148,7 +148,13 @@ export class OperationsService {
       ];
     }
     if (scope.ownUserIdOnly) {
-      where.assignedEmployeeId = scope.ownUserIdOnly;
+      const emp = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId, userId: scope.ownUserIdOnly },
+        select: { id: true },
+      });
+      where.assignedEmployeeId = {
+        in: [scope.ownUserIdOnly, ...(emp ? [emp.id] : [])],
+      };
     }
     if (query.applicationType && query.applicationType !== 'ALL') {
       where.serviceCases = {
@@ -249,20 +255,68 @@ export class OperationsService {
         skip,
         take: limit,
       }),
-      this.prisma.customer.count({ where: { tenantId } }),
       this.prisma.customer.count({
-        where: { tenantId, customerType: 'EXISTING' },
+        where: {
+          tenantId,
+          ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
+          ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
+        },
       }),
-      this.prisma.customer.count({ where: { tenantId, customerType: 'NEW' } }),
-      this.prisma.applicant.count({ where: { tenantId } }),
-      this.prisma.serviceCase.count({
-        where: { tenantId, applicationType: 'SINGLE' },
+      this.prisma.customer.count({
+        where: {
+          tenantId,
+          customerType: 'EXISTING',
+          ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
+          ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
+        },
+      }),
+      this.prisma.customer.count({
+        where: {
+          tenantId,
+          customerType: 'NEW',
+          ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
+          ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
+        },
+      }),
+      this.prisma.applicant.count({
+        where: {
+          tenantId,
+          ...(where.assignedBranchId || where.assignedEmployeeId
+            ? {
+                customer: {
+                  ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
+                  ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
+                },
+              }
+            : {}),
+        },
       }),
       this.prisma.serviceCase.count({
-        where: { tenantId, applicationType: { in: ['MULTIPLE', 'FAMILY', 'GROUP'] } },
+        where: {
+          tenantId,
+          applicationType: 'SINGLE',
+          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+          ...(where.assignedEmployeeId
+            ? { assignedStaffId: where.assignedEmployeeId as Prisma.UuidNullableFilter<'ServiceCase'> }
+            : {}),
+        },
+      }),
+      this.prisma.serviceCase.count({
+        where: {
+          tenantId,
+          applicationType: { in: ['MULTIPLE', 'FAMILY', 'GROUP'] },
+          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+          ...(where.assignedEmployeeId
+            ? { assignedStaffId: where.assignedEmployeeId as Prisma.UuidNullableFilter<'ServiceCase'> }
+            : {}),
+        },
       }),
       this.prisma.customer.findMany({
-        where: { tenantId },
+        where: {
+          tenantId,
+          ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
+          ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
+        },
         select: {
           id: true,
           customerCode: true,
@@ -304,7 +358,7 @@ export class OperationsService {
         : Promise.resolve([]),
       this.prisma.branch.findMany({
         where: { tenantId },
-        select: { id: true, name: true },
+        select: { id: true, name: true, code: true },
       }),
     ]);
 
@@ -314,7 +368,7 @@ export class OperationsService {
       empMap.set(ep.id, ep.fullName);
       empMap.set(ep.userId, ep.fullName);
     }
-    const branchMap = new Map(branches.map((b) => [b.id, b.name]));
+    const branchMap = new Map(branches.map((b) => [b.id, { name: b.name, code: b.code }]));
 
     const items = customers.map((c) => {
       let totalInvoiced = 0;
@@ -334,12 +388,14 @@ export class OperationsService {
       }
       const resolvedBranchId =
         c.assignedBranchId ?? c.serviceCases[0]?.branchId ?? null;
+      const brInfo = resolvedBranchId ? branchMap.get(resolvedBranchId) : undefined;
       return {
         ...c,
         assignedEmployeeName: c.assignedEmployeeId
           ? empMap.get(c.assignedEmployeeId) ?? null
           : null,
-        branchName: resolvedBranchId ? branchMap.get(resolvedBranchId) ?? null : null,
+        branchName: brInfo?.name ?? null,
+        branchCode: brInfo?.code ?? null,
         totalInvoiced,
         totalPaid,
         dueAmount: Math.max(0, totalInvoiced - totalPaid),
@@ -559,7 +615,16 @@ export class OperationsService {
 
       let createdOrder: { id: string; caseCode: string; orderCode: string | null } | null = null;
       if (input.createOrder !== false) {
-        const branch = await tx.branch.findFirst({ where: { tenantId } });
+        const branch =
+          (input.assignedBranchId
+            ? await tx.branch.findFirst({
+                where: { id: input.assignedBranchId, tenantId, deletedAt: null },
+              })
+            : null) ??
+          (await tx.branch.findFirst({
+            where: { tenantId, deletedAt: null },
+            orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
+          }));
         if (branch) {
           const orderToken = randomBytes(3).toString('hex').toUpperCase();
           const caseCode = `FF-APP-${orderToken}`;
@@ -616,6 +681,7 @@ export class OperationsService {
             companyId: resolvedCompanyId!,
             branchId: branch.id,
             serviceCaseId: sc.id,
+            actorId,
             regularPrice: regPrice,
             discount: disc,
             sellingPrice: price,
@@ -955,6 +1021,9 @@ export class OperationsService {
     customerId: string,
     user?: AuthenticatedUser,
   ) {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(customerId)) {
+      throw new NotFoundException('Customer record not found');
+    }
     const scope = resolveResourceScope(user, 'crm');
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, tenantId },
@@ -1090,6 +1159,7 @@ export class OperationsService {
       barcodeCode,
       assignedEmployeeName,
       branchName: branch?.name ?? null,
+      branchCode: branch?.code ?? null,
       documents: allowMedical
         ? documents
         : documents.filter((d) => !d.documentType.toUpperCase().includes('MEDICAL')),
@@ -1305,7 +1375,10 @@ export class OperationsService {
     let companyId = input.companyId;
     let branchId = input.branchId;
     if (!companyId || !branchId) {
-      const branch = await this.prisma.branch.findFirst({ where: { tenantId } });
+      const branch = await this.prisma.branch.findFirst({
+        where: { tenantId, deletedAt: null },
+        orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
+      });
       if (!branch) throw new NotFoundException('No branch configured for tenant');
       companyId = companyId ?? branch.companyId;
       branchId = branchId ?? branch.id;
@@ -1372,6 +1445,7 @@ export class OperationsService {
         companyId: companyId!,
         branchId: branchId!,
         serviceCaseId: created.id,
+        actorId,
         regularPrice: regPrice,
         discount: disc,
         sellingPrice: price,
@@ -1422,6 +1496,7 @@ export class OperationsService {
       companyId: string;
       branchId: string;
       serviceCaseId: string;
+      actorId?: string;
       regularPrice: Prisma.Decimal;
       discount: Prisma.Decimal;
       sellingPrice: Prisma.Decimal;
@@ -1430,13 +1505,37 @@ export class OperationsService {
   ) {
     if (params.sellingPrice.lte(0)) return null;
     const sub = params.regularPrice.gt(0) ? params.regularPrice : params.sellingPrice;
-    const disc = params.discount.gte(0) ? params.discount : new Prisma.Decimal(0);
+    const disc = params.discount.gt(0)
+      ? params.discount
+      : sub.gt(params.sellingPrice)
+        ? sub.sub(params.sellingPrice)
+        : new Prisma.Decimal(0);
     const total = params.sellingPrice;
     const paid = params.advancePayment.gte(0) ? params.advancePayment : new Prisma.Decimal(0);
     const suffix = randomBytes(3).toString('hex').toUpperCase();
-    const invoiceNumber = `FF-INV-${new Date().getFullYear()}-${suffix}`;
+    let invPrefix = 'FF-INV';
+    if ((tx as any).systemSetting?.findUnique) {
+      try {
+        const cfgSetting = await tx.systemSetting.findUnique({
+          where: {
+            tenantId_settingKey: {
+              tenantId: params.tenantId,
+              settingKey: 'BRANCH_CUSTOM_CONFIGS',
+            },
+          },
+        });
+        const map = (cfgSetting?.valueJson ?? {}) as Record<string, { customInvoicePrefix?: string }>;
+        const customPrefix = map[params.branchId]?.customInvoicePrefix?.trim();
+        if (customPrefix) {
+          invPrefix = customPrefix.toUpperCase();
+        }
+      } catch {
+        // Fallback to FF-INV if setting lookup unavailable
+      }
+    }
+    const invoiceNumber = `${invPrefix}-${new Date().getFullYear()}-${suffix}`;
 
-    return tx.invoice.create({
+    const createdInvoice = await tx.invoice.create({
       data: {
         tenantId: params.tenantId,
         companyId: params.companyId,
@@ -1458,6 +1557,25 @@ export class OperationsService {
         issuedAt: new Date(),
       },
     });
+
+    if (paid.gt(0)) {
+      await tx.payment.create({
+        data: {
+          tenantId: params.tenantId,
+          companyId: params.companyId,
+          invoiceId: createdInvoice.id,
+          idempotencyKey: `ADV-${createdInvoice.id}`,
+          method: 'CASH',
+          amount: paid,
+          currency: 'BDT',
+          exchangeRate: new Prisma.Decimal('1'),
+          referenceNo: 'Initial Advance on Registration',
+          receivedById: params.actorId || params.tenantId,
+        },
+      });
+    }
+
+    return createdInvoice;
   }
 
   async publicTrackCase(code: string, phoneQuery?: string) {
@@ -1507,13 +1625,22 @@ export class OperationsService {
       throw new NotFoundException('No application found matching that ID.');
     }
 
-    if (phoneQuery && phoneQuery.trim()) {
-      const wantDigits = phoneQuery.replace(/\D/g, '').slice(-4);
-      const haveDigits = (sc.customer?.phone || '').replace(/\D/g, '');
-      if (wantDigits.length >= 4 && !haveDigits.endsWith(wantDigits)) {
-        throw new ForbiddenException('Phone verification digits do not match.');
-      }
+    const haveDigits = (sc.customer?.phone || '').replace(/\D/g, '');
+    const wantDigits = phoneQuery ? phoneQuery.replace(/\D/g, '').slice(-4) : '';
+    if (wantDigits.length > 0 && wantDigits.length < 4) {
+      throw new ForbiddenException('Please enter all last 4 digits of the registered phone number.');
     }
+    if (wantDigits.length >= 4 && !haveDigits.endsWith(wantDigits)) {
+      throw new ForbiddenException('Phone verification digits do not match.');
+    }
+    const phoneVerified = wantDigits.length >= 4 && haveDigits.endsWith(wantDigits);
+
+    const rawName = sc.customer?.fullName ?? 'Valued Client';
+    const maskedName = rawName
+      .split(/\s+/)
+      .filter(Boolean)
+      .map((part) => (part.length <= 1 ? '*' : `${part[0]}${'*'.repeat(Math.min(4, part.length - 1))}`))
+      .join(' ');
 
     const selling = Number(sc.sellingPrice) || 0;
     const inv = sc.invoices[0];
@@ -1529,16 +1656,19 @@ export class OperationsService {
       status: sc.status,
       createdAt: sc.createdAt,
       updatedAt: sc.updatedAt,
-      clientName: sc.customer?.fullName ?? 'Valued Client',
+      requiresPhoneVerification: !phoneVerified,
+      clientName: phoneVerified ? rawName : maskedName,
       customerCode: sc.customer?.customerCode ?? null,
-      billing: {
-        invoiceNumber: inv?.invoiceNumber ?? null,
-        totalAmount: total,
-        paidAmount: paid,
-        dueAmount: Math.max(0, total - paid),
-        status: inv?.status ?? (paid >= total && total > 0 ? 'PAID' : 'PENDING'),
-        qrVerifyToken: inv?.qrVerifyToken ?? null,
-      },
+      billing: phoneVerified
+        ? {
+            invoiceNumber: inv?.invoiceNumber ?? null,
+            totalAmount: total,
+            paidAmount: paid,
+            dueAmount: Math.max(0, total - paid),
+            status: inv?.status ?? (paid >= total && total > 0 ? 'PAID' : 'PENDING'),
+            qrVerifyToken: inv?.qrVerifyToken ?? null,
+          }
+        : null,
       timeline: sc.statusHistory.map((h) => ({
         id: h.id,
         status: h.newStatus,

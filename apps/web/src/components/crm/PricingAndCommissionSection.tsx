@@ -28,6 +28,27 @@ export interface PricingCommissionValue {
   commissionValue: string;
 }
 
+export const EMPTY_PRICING_COMMISSION: PricingCommissionValue = {
+  regularPrice: '',
+  discount: '',
+  sellingPrice: '',
+  advancePayment: '',
+  supplierCost: '',
+  assignedEmployeeId: '',
+  commissionType: 'NONE',
+  commissionValue: '',
+};
+
+export function toEditableAmount(raw?: string | number | null): string {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? String(n) : '';
+}
+
+function sanitizeAmountInput(raw: string): string {
+  if (!raw) return '';
+  return raw.replace(/^0+(?=\d)/, '');
+}
+
 export function computeCommissionPreview(v: PricingCommissionValue): number {
   const val = Number(v.commissionValue) || 0;
   if (val <= 0 || v.commissionType === 'NONE' || !v.assignedEmployeeId) return 0;
@@ -39,6 +60,9 @@ export function computeCommissionPreview(v: PricingCommissionValue): number {
   if (v.commissionType === 'PERCENT_MARGIN') return (margin * val) / 100;
   return 0;
 }
+
+const priceInputCls =
+  'h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#E2136E] focus:outline-none focus:ring-2 focus:ring-[#E2136E]/20';
 
 export function PricingAndCommissionSection({
   value,
@@ -58,11 +82,32 @@ export function PricingAndCommissionSection({
   const commAmount = useMemo(() => computeCommissionPreview(value), [value]);
 
   const updatePrice = (patch: Partial<PricingCommissionValue>) => {
-    const next = { ...value, ...patch };
-    if ('regularPrice' in patch || 'discount' in patch) {
-      const reg = Number(next.regularPrice) || 0;
-      const disc = Number(next.discount) || 0;
-      next.sellingPrice = String(Math.max(0, reg - disc));
+    const sanitizedPatch: Partial<PricingCommissionValue> = { ...patch };
+    for (const key of [
+      'regularPrice',
+      'discount',
+      'sellingPrice',
+      'advancePayment',
+      'supplierCost',
+      'commissionValue',
+    ] as const) {
+      if (typeof sanitizedPatch[key] === 'string') {
+        sanitizedPatch[key] = sanitizeAmountInput(sanitizedPatch[key]!);
+      }
+    }
+
+    const next = { ...value, ...sanitizedPatch };
+    if ('regularPrice' in sanitizedPatch || 'discount' in sanitizedPatch) {
+      const hasRegular = next.regularPrice.trim() !== '';
+      const hasDiscount = next.discount.trim() !== '';
+      if (!hasRegular && !hasDiscount) {
+        next.sellingPrice = '';
+      } else {
+        const reg = Number(next.regularPrice) || 0;
+        const disc = Number(next.discount) || 0;
+        const computed = Math.max(0, reg - disc);
+        next.sellingPrice = computed > 0 ? String(computed) : '';
+      }
     }
     onChange(next);
   };
@@ -104,9 +149,10 @@ export function PricingAndCommissionSection({
           <input
             type="number"
             min="0"
-            value={value.regularPrice}
+            placeholder="e.g. 15000"
+            value={value.regularPrice === '0' ? '' : value.regularPrice}
             onChange={(e) => updatePrice({ regularPrice: e.target.value })}
-            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs"
+            className={priceInputCls}
           />
         </div>
         <div>
@@ -116,9 +162,10 @@ export function PricingAndCommissionSection({
           <input
             type="number"
             min="0"
-            value={value.discount}
+            placeholder="Optional"
+            value={value.discount === '0' ? '' : value.discount}
             onChange={(e) => updatePrice({ discount: e.target.value })}
-            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs"
+            className={priceInputCls}
           />
         </div>
         <div>
@@ -128,9 +175,10 @@ export function PricingAndCommissionSection({
           <input
             type="number"
             min="0"
-            value={value.sellingPrice}
+            placeholder="Auto / Custom"
+            value={value.sellingPrice === '0' ? '' : value.sellingPrice}
             onChange={(e) => updatePrice({ sellingPrice: e.target.value })}
-            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-900"
+            className={`${priceInputCls} font-bold`}
           />
         </div>
         <div>
@@ -140,9 +188,10 @@ export function PricingAndCommissionSection({
           <input
             type="number"
             min="0"
-            value={value.advancePayment}
+            placeholder="Optional"
+            value={value.advancePayment === '0' ? '' : value.advancePayment}
             onChange={(e) => updatePrice({ advancePayment: e.target.value })}
-            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs"
+            className={priceInputCls}
           />
         </div>
         <div>
@@ -152,9 +201,10 @@ export function PricingAndCommissionSection({
           <input
             type="number"
             min="0"
-            value={value.supplierCost}
+            placeholder="Optional"
+            value={value.supplierCost === '0' ? '' : value.supplierCost}
             onChange={(e) => updatePrice({ supplierCost: e.target.value })}
-            className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs"
+            className={priceInputCls}
           />
         </div>
       </div>
@@ -179,7 +229,7 @@ export function PricingAndCommissionSection({
             <select
               value={value.assignedEmployeeId}
               onChange={(e) => updatePrice({ assignedEmployeeId: e.target.value })}
-              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs"
+              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
             >
               <option value="">-- Select Employee --</option>
               {employees.map((emp) => (
@@ -198,7 +248,7 @@ export function PricingAndCommissionSection({
               onChange={(e) =>
                 updatePrice({ commissionType: e.target.value as CommissionType })
               }
-              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs"
+              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
             >
               <option value="NONE">No Commission</option>
               <option value="FIXED">Fixed Amount (৳)</option>
@@ -215,10 +265,10 @@ export function PricingAndCommissionSection({
               min="0"
               step="0.01"
               disabled={value.commissionType === 'NONE' || !value.assignedEmployeeId}
-              value={value.commissionValue}
+              value={value.commissionValue === '0' ? '' : value.commissionValue}
               onChange={(e) => updatePrice({ commissionValue: e.target.value })}
               placeholder={value.commissionType === 'FIXED' ? 'e.g. 500' : 'e.g. 5'}
-              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs disabled:bg-slate-100"
+              className={`${priceInputCls} disabled:bg-slate-100`}
             />
           </div>
         </div>

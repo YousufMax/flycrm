@@ -5,11 +5,14 @@ import {
   CheckCircle2,
   Database,
   Download,
+  Edit3,
   Handshake,
   Plus,
   Settings2,
   ShieldCheck,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 
 const API_BASE =
@@ -35,11 +38,13 @@ export function PartnersManagementPanel({
   onNotice: (msg: string) => void;
 }) {
   const [partners, setPartners] = useState<PartnerItem[]>([]);
+  const [editingPartnerId, setEditingPartnerId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [companyName, setCompanyName] = useState('');
-  const [country, setCountry] = useState('Malaysia');
+  const [country, setCountry] = useState('');
   const [phone, setPhone] = useState('');
   const [category, setCategory] = useState('B2B_AGENCY');
+  const [customCategory, setCustomCategory] = useState('');
   const [commissionAgreement, setCommissionAgreement] = useState('');
 
   const loadPartners = useCallback(async () => {
@@ -53,11 +58,18 @@ export function PartnersManagementPanel({
     loadPartners();
   }, [loadPartners]);
 
-  const addPartner = async (e: React.FormEvent) => {
+  const savePartner = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
-    const res = await fetch(`${API_BASE}/config-center/partners`, {
-      method: 'POST',
+    const resolvedCat =
+      category === '__CUSTOM__'
+        ? customCategory.trim() || 'CUSTOM_PARTNER'
+        : category;
+    const url = editingPartnerId
+      ? `${API_BASE}/config-center/partners/${editingPartnerId}`
+      : `${API_BASE}/config-center/partners`;
+    const res = await fetch(url, {
+      method: editingPartnerId ? 'PATCH' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({
@@ -65,16 +77,31 @@ export function PartnersManagementPanel({
         companyName: companyName.trim() || undefined,
         country: country.trim() || undefined,
         phone: phone.trim() || undefined,
-        partnerCategory: category,
+        partnerCategory: resolvedCat,
         commissionAgreement: commissionAgreement.trim() || undefined,
       }),
     });
     if (res.ok) {
+      setEditingPartnerId(null);
       setName('');
       setCompanyName('');
+      setCountry('');
       setPhone('');
+      setCustomCategory('');
       setCommissionAgreement('');
-      onNotice('Partner agreement saved.');
+      onNotice(editingPartnerId ? 'Partner agreement updated.' : 'Partner agreement saved.');
+      await loadPartners();
+    }
+  };
+
+  const deletePartner = async (p: PartnerItem) => {
+    if (!window.confirm(`Remove partner "${p.name}"?`)) return;
+    const res = await fetch(`${API_BASE}/config-center/partners/${p.id}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (res.ok) {
+      onNotice(`Removed partner "${p.name}".`);
       await loadPartners();
     }
   };
@@ -92,7 +119,7 @@ export function PartnersManagementPanel({
   return (
     <div className="space-y-5 text-xs">
       <form
-        onSubmit={addPartner}
+        onSubmit={savePartner}
         className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-6"
       >
         <input
@@ -111,7 +138,7 @@ export function PartnersManagementPanel({
         <input
           value={country}
           onChange={(e) => setCountry(e.target.value)}
-          placeholder="Country"
+          placeholder="Country (e.g. Malaysia / UAE)"
           className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3"
         />
         <input
@@ -126,24 +153,51 @@ export function PartnersManagementPanel({
           placeholder="Commission Agreement"
           className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3"
         />
-        <div className="flex gap-2">
+        <div className="flex gap-1.5">
           <select
             value={category}
             onChange={(e) => setCategory(e.target.value)}
-            className="h-9 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-2"
+            className="h-9 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-2 py-0 leading-9"
           >
             <option value="B2B_AGENCY">B2B Agency</option>
             <option value="UNIVERSITY">University</option>
             <option value="MEDICAL_HOSPITAL">Hospital</option>
             <option value="AIRLINE_DMC">Airline / DMC</option>
+            <option value="__CUSTOM__">+ Custom Partner...</option>
           </select>
           <button
             type="submit"
             className="inline-flex h-9 items-center gap-1 rounded-xl bg-[#E2136E] px-3 font-semibold text-white"
           >
-            <Plus className="h-3.5 w-3.5" /> Add
+            <Plus className="h-3.5 w-3.5" /> {editingPartnerId ? 'Save' : 'Add'}
           </button>
+          {editingPartnerId && (
+            <button
+              type="button"
+              onClick={() => {
+                setEditingPartnerId(null);
+                setName('');
+                setCompanyName('');
+                setCountry('');
+                setPhone('');
+                setCustomCategory('');
+                setCommissionAgreement('');
+              }}
+              className="inline-flex h-9 items-center rounded-xl border border-slate-200 px-2 text-slate-500"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
+        {category === '__CUSTOM__' && (
+          <input
+            required
+            value={customCategory}
+            onChange={(e) => setCustomCategory(e.target.value)}
+            placeholder="Type custom partner category (e.g. Insurance, Embassy VFS, Transport)..."
+            className="h-9 rounded-xl border border-[#E2136E]/60 bg-white px-3 sm:col-span-2"
+          />
+        )}
       </form>
 
       <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
@@ -159,6 +213,7 @@ export function PartnersManagementPanel({
               <th className="px-4 py-2.5">Country</th>
               <th className="px-4 py-2.5">Commission Agreement</th>
               <th className="px-4 py-2.5">Status</th>
+              <th className="px-4 py-2.5 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
@@ -169,7 +224,9 @@ export function PartnersManagementPanel({
                   {p.companyName ? ` (${p.companyName})` : ''}
                   {p.phone && <div className="text-[11px] font-normal text-slate-500">{p.phone}</div>}
                 </td>
-                <td className="px-4 py-2.5">{p.partnerCategory}</td>
+                <td className="px-4 py-2.5">
+                  {p.partnerCategory.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
+                </td>
                 <td className="px-4 py-2.5">{p.country ?? 'Global'}</td>
                 <td className="px-4 py-2.5 text-slate-600">{p.commissionAgreement ?? '—'}</td>
                 <td className="px-4 py-2.5">
@@ -182,6 +239,34 @@ export function PartnersManagementPanel({
                   >
                     {p.isActive ? 'Active' : 'Inactive'}
                   </button>
+                </td>
+                <td className="px-4 py-2.5 text-right">
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingPartnerId(p.id);
+                        setName(p.name);
+                        setCompanyName(p.companyName ?? '');
+                        setCountry(p.country ?? '');
+                        setPhone(p.phone ?? '');
+                        setCategory(p.partnerCategory);
+                        setCommissionAgreement(p.commissionAgreement ?? '');
+                      }}
+                      className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:border-[#E2136E] hover:text-[#E2136E]"
+                      title="Edit partner"
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deletePartner(p)}
+                      className="rounded-lg border border-rose-200 p-1.5 text-rose-600 hover:bg-rose-50"
+                      title="Delete partner"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}

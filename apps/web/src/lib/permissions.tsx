@@ -17,6 +17,8 @@ export interface UserPermissionItem {
 export interface MyRbacContext {
   userId: string;
   username: string;
+  fullName?: string | null;
+  avatarDocId?: string | null;
   email: string;
   category: string;
   isOwnership: boolean;
@@ -58,11 +60,23 @@ export function usePermissions() {
     [ctx],
   );
 
+  const canAny = useCallback(
+    (resources: string[], action: PermissionAction = PermissionAction.VIEW): boolean => {
+      if (!ctx) return false;
+      if (ctx.isOwnership) return true;
+      return resources.some((r) =>
+        ctx.permissions.some((p) => p.resource === r && p.action === action),
+      );
+    },
+    [ctx],
+  );
+
   return {
     ctx,
     loading,
     refresh,
     can,
+    canAny,
     isOwnership: Boolean(ctx?.isOwnership),
     sensitiveFieldsVisible: Boolean(ctx?.sensitiveFieldsVisible),
   };

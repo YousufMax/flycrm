@@ -57,6 +57,7 @@ interface DashboardCustomer {
   photoUrl?: string | null;
   assignedEmployeeName?: string | null;
   branchName?: string | null;
+  branchCode?: string | null;
   totalInvoiced?: number;
   totalPaid?: number;
   dueAmount?: number;
@@ -127,7 +128,7 @@ export default function CrmPage() {
     orderId: false,
     country: false,
     categories: true,
-    branch: false,
+    branch: true,
     financials: true,
     latestStatus: true,
     registered: false,
@@ -481,7 +482,7 @@ export default function CrmPage() {
           }`}
         >
           <Users className="h-3.5 w-3.5" />
-          Registered Customers ({stats?.totalCustomers ?? total})
+          Registered Customers ({total})
         </button>
         <button
           type="button"
@@ -991,8 +992,13 @@ export default function CrmPage() {
                         </td>
                       )}
                       {visibleCols.branch && (
-                        <td className="px-2 py-2.5 text-[11px] text-slate-600 max-w-[100px] truncate">
-                          {c.branchName ?? 'Head Office'}
+                        <td className="px-2 py-2.5 text-[11px]">
+                          <span className="inline-flex items-center gap-1 rounded-md border border-[#E2136E]/20 bg-pink-50/60 px-2 py-0.5 font-mono text-[10px] font-bold text-[#E2136E]">
+                            {c.branchCode ?? 'HQ'}
+                          </span>
+                          <div className="mt-0.5 max-w-[125px] truncate text-[10px] font-medium text-slate-600">
+                            {c.branchName ?? 'Head Office'}
+                          </div>
                         </td>
                       )}
                       {visibleCols.assigned && (

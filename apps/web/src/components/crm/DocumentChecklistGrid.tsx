@@ -1,13 +1,14 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Check, Eye, FileText, FileUp, Image as ImageIcon, Plus, Sparkles, X } from 'lucide-react';
+import { Check, Eye, FileText, FileUp, Image as ImageIcon, Plus, X } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 export interface ChecklistDocDef {
   id: string;
   name: string;
+  sectionName?: string;
   accept?: string;
   formatLabel?: string;
   isRequired?: boolean;
@@ -162,9 +163,18 @@ export function DocumentChecklistGrid({
         </span>
       </div>
 
-      {/* 6 Core Apple-Style Document Cards */}
-      <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
-        {docsList.map((doc) => {
+      {/* Grouped or Flat Apple-Style Document Cards */}
+      {(() => {
+        const groups = docsList.reduce<Record<string, ChecklistDocDef[]>>((acc, d) => {
+          const sec = d.sectionName || 'Document Checklist';
+          if (!acc[sec]) acc[sec] = [];
+          acc[sec].push(d);
+          return acc;
+        }, {});
+        const entries = Object.entries(groups);
+        const showHeaders = entries.length > 1 || (entries.length === 1 && entries[0][0] !== 'Document Checklist');
+
+        const renderDocCard = (doc: ChecklistDocDef) => {
           const uploaded = uploadedMap[doc.name];
           const maxMb = doc.maxSizeMb ?? 2;
           const isImg = doc.name.toLowerCase().includes('jpg') || doc.name.toLowerCase().includes('image');
@@ -284,15 +294,40 @@ export function DocumentChecklistGrid({
               </label>
             </div>
           );
-        })}
-      </div>
+        };
+
+        if (!showHeaders) {
+          return (
+            <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {docsList.map(renderDocCard)}
+            </div>
+          );
+        }
+
+        return (
+          <div className="space-y-4">
+            {entries.map(([sec, docs]) => (
+              <div key={sec} className="space-y-2.5">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#E2136E]">
+                    {sec}
+                  </span>
+                  <span className="text-[10.5px] font-semibold text-slate-400">
+                    {docs.filter((d) => Boolean(uploadedMap[d.name])).length} / {docs.length}
+                  </span>
+                </div>
+                <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+                  {docs.map(renderDocCard)}
+                </div>
+              </div>
+            ))}
+          </div>
+        );
+      })()}
 
       {/* Apple-Level Custom Document Builder */}
       <div className="rounded-2xl border border-slate-200 bg-gradient-to-b from-slate-50/70 to-white p-5 shadow-xs">
         <div className="mb-3 flex items-center gap-2">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-[#E2136E]/10 text-[#E2136E]">
-            <Sparkles className="h-3.5 w-3.5" />
-          </div>
           <h5 className="text-xs font-bold text-slate-900">
             Custom Document
           </h5>

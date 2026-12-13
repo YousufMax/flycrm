@@ -99,9 +99,12 @@ export class ReportsController {
       this.prisma.branch.findMany({
         where: {
           tenantId: req.user.tenantId,
+          deletedAt: null,
+          isActive: true,
           ...(scope.enforcedBranchId ? { id: scope.enforcedBranchId } : {}),
         },
-        select: { id: true, code: true, name: true, city: true },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true, code: true, name: true, city: true, isActive: true },
       }),
       this.prisma.employeeProfile.findFirst({
         where: { tenantId: req.user.tenantId, userId: req.user.userId },

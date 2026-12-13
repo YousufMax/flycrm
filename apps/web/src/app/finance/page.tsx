@@ -2,13 +2,16 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { PermissionAction } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
+import { usePermissions } from '@/lib/permissions';
 import {
   CommissionEnginePanel,
   DoubleEntryGlPanel,
   FinancialStatementsPanel,
   PayrollGeneratorPanel,
 } from '@/components/finance/FinanceLiveSubTabs';
+import { BarcodeSvg } from '@/components/crm/BarcodeSvg';
 import { ContourLineChart } from '@/components/ui/contour-line-chart';
 import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
 import { amountToWords } from '@/lib/number-to-words';
@@ -103,7 +106,31 @@ interface CategorySetting {
 }
 
 export default function FinancePage() {
+  const { ctx, loading: permsLoading, canAny } = usePermissions();
   const [tab, setTab] = useState<'invoices' | 'accounting' | 'statements' | 'payroll' | 'commissions'>('invoices');
+
+  const canViewInvoices = permsLoading || !ctx ? true : canAny(['finance', 'accounts', 'invoices'], PermissionAction.VIEW);
+  const canViewExpenses = permsLoading || !ctx ? true : canAny(['income_expenses', 'accounting', 'finance', 'accounts'], PermissionAction.VIEW);
+  const canViewStatements = permsLoading || !ctx ? true : canAny(['finance', 'accounting', 'reports'], PermissionAction.VIEW);
+  const canViewPayroll = permsLoading || !ctx ? true : canAny(['payroll', 'finance'], PermissionAction.VIEW);
+  const canViewCommissions = permsLoading || !ctx ? true : canAny(['commission', 'finance'], PermissionAction.VIEW);
+  const canCreateInvoice = permsLoading || !ctx ? true : canAny(['finance', 'accounts', 'invoices'], PermissionAction.CREATE);
+  const canPostLedger = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['accounting', 'finance', 'income_expenses'], PermissionAction.CREATE));
+
+  const visibleFinanceTabs = [
+    ...(canViewInvoices ? [{ id: 'invoices' as const, label: 'Invoices & Payments' }] : []),
+    ...(canViewExpenses ? [{ id: 'accounting' as const, label: 'Double-Entry GL (আয়-ব্যয়)' }] : []),
+    ...(canViewStatements ? [{ id: 'statements' as const, label: 'P&L & Branch Reports' }] : []),
+    ...(canViewPayroll ? [{ id: 'payroll' as const, label: 'Payroll & Bi-Weekly Benefits' }] : []),
+    ...(canViewCommissions ? [{ id: 'commissions' as const, label: 'Commission Engine' }] : []),
+  ];
+
+  useEffect(() => {
+    if (permsLoading || !ctx || visibleFinanceTabs.length === 0) return;
+    if (!visibleFinanceTabs.some((t) => t.id === tab)) {
+      setTab(visibleFinanceTabs[0].id);
+    }
+  }, [permsLoading, ctx, tab, canViewInvoices, canViewExpenses, canViewStatements, canViewPayroll, canViewCommissions]);
   const [invoices, setInvoices] = useState<InvoiceRow[]>([]);
   const [cases, setCases] = useState<CaseOption[]>([]);
   const [catSettings, setCatSettings] = useState<CategorySetting[]>([]);
@@ -115,6 +142,7 @@ export default function FinancePage() {
   const [showCreate, setShowCreate] = useState(false);
   const [selectedCaseId, setSelectedCaseId] = useState('');
   const [invoiceType, setInvoiceType] = useState('MAIN');
+  const [customInvoiceType, setCustomInvoiceType] = useState('');
   const [regularPrice, setRegularPrice] = useState('0');
   const [discount, setDiscount] = useState('0');
   const [advancePaid, setAdvancePaid] = useState('0');
@@ -126,6 +154,7 @@ export default function FinancePage() {
   const [payInv, setPayInv] = useState<InvoiceRow | null>(null);
   const [payAmount, setPayAmount] = useState('0');
   const [payMethod, setPayMethod] = useState('CASH');
+  const [payCustomMethod, setPayCustomMethod] = useState('');
   const [payRef, setPayRef] = useState('');
 
   // Print / Download 2-Copy Invoice Modal
@@ -135,6 +164,7 @@ export default function FinancePage() {
   const [refundInv, setRefundInv] = useState<InvoiceRow | null>(null);
   const [refundKind, setRefundKind] = useState<'REFUND' | 'CREDIT_NOTE'>('REFUND');
   const [refundMethod, setRefundMethod] = useState('CASH');
+  const [refundCustomMethod, setRefundCustomMethod] = useState('');
   const [refundAmount, setRefundAmount] = useState('0');
   const [refundReason, setRefundReason] = useState('');
 
@@ -142,13 +172,17 @@ export default function FinancePage() {
     e.preventDefault();
     if (!refundInv) return;
     setError(null);
+    const resolvedRefundMethod =
+      refundMethod === '__CUSTOM__'
+        ? refundCustomMethod.trim() || 'OTHER'
+        : refundMethod;
     const res = await fetch(`${API_BASE}/finance/invoices/${refundInv.id}/refund`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({
         kind: refundKind,
-        method: refundMethod,
+        method: resolvedRefundMethod,
         amount: refundAmount,
         reason: refundReason,
       }),
@@ -209,13 +243,17 @@ export default function FinancePage() {
     e.preventDefault();
     setError(null);
     if (!selectedCaseId) return;
+    const resolvedInvType =
+      invoiceType === '__CUSTOM__'
+        ? customInvoiceType.trim() || 'SERVICE_SPECIFIC'
+        : invoiceType;
     const res = await fetch(`${API_BASE}/finance/invoices`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({
         serviceCaseId: selectedCaseId,
-        invoiceType,
+        invoiceType: resolvedInvType,
         subtotal: regularPrice || '0',
         discount: discount || '0',
         paidAmount: advancePaid || '0',
@@ -240,6 +278,10 @@ export default function FinancePage() {
     e.preventDefault();
     if (!payInv) return;
     setError(null);
+    const resolvedPayMethod =
+      payMethod === '__CUSTOM__'
+        ? payCustomMethod.trim() || 'OTHER'
+        : payMethod;
     const res = await fetch(`${API_BASE}/finance/payments`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -248,7 +290,7 @@ export default function FinancePage() {
         companyId: payInv.companyId,
         invoiceId: payInv.id,
         idempotencyKey: `PAY-${payInv.id}-${Date.now()}`,
-        method: payMethod,
+        method: resolvedPayMethod,
         amount: payAmount,
         referenceNo: payRef.trim() || undefined,
       }),
@@ -256,6 +298,7 @@ export default function FinancePage() {
     if (res.ok) {
       setNotice(`Payment of ৳${payAmount} recorded for ${payInv.invoiceNumber}.`);
       setPayInv(null);
+      setPayCustomMethod('');
       setPayRef('');
       await loadAll();
     } else {
@@ -307,7 +350,7 @@ export default function FinancePage() {
           </h1>
         </div>
 
-        {tab === 'invoices' && (
+        {tab === 'invoices' && canCreateInvoice && (
           <button
             type="button"
             onClick={() => setShowCreate((v) => !v)}
@@ -319,24 +362,18 @@ export default function FinancePage() {
       </div>
 
       <div className="mb-6 flex gap-2 overflow-x-auto pb-1 md:flex-wrap print:hidden">
-        {[
-          { id: 'invoices', label: `Invoices & Payments (${invoices.length})` },
-          { id: 'accounting', label: 'Double-Entry GL (আয়-ব্যয়)' },
-          { id: 'statements', label: 'P&L & Branch Reports' },
-          { id: 'payroll', label: 'Payroll & Bi-Weekly Benefits' },
-          { id: 'commissions', label: 'Commission Engine' },
-        ].map((item) => (
+        {visibleFinanceTabs.map((item) => (
           <button
             key={item.id}
             type="button"
-            onClick={() => setTab(item.id as typeof tab)}
+            onClick={() => setTab(item.id)}
             className={`shrink-0 rounded-xl px-4 py-2 text-xs font-semibold transition ${
               tab === item.id
                 ? 'bg-[#E2136E] text-white shadow-sm'
                 : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
             }`}
           >
-            {item.label}
+            {item.id === 'invoices' ? `${item.label} (${invoices.length})` : item.label}
           </button>
         ))}
       </div>
@@ -365,7 +402,7 @@ export default function FinancePage() {
               <ContourLineChart
                 title="Latest 12 Invoices vs Collected Payments"
                 subtitle="Most recent 12 invoices — billed crest vs collected cash/bKash ribbon"
-                topLabel="Total Invoiced (Top 12)"
+                topLabel="Billed Amount"
                 baseLabel="Collected Paid"
                 spreadLabel="Outstanding Due"
                 data={invoices.slice(0, 12).map((inv) => ({
@@ -453,80 +490,158 @@ export default function FinancePage() {
           )}
 
           {showCreate && (
-            <form
-              onSubmit={createInvoice}
-              className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
-            >
-              <h2 className="text-sm font-bold text-slate-900">
-                Issue Invoice (Single / Multiple / Separate Billing)
-              </h2>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <select
-                  value={selectedCaseId}
-                  onChange={(e) => handleSelectCase(e.target.value)}
-                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
-                >
-                  {cases.map((sc) => (
-                    <option key={sc.id} value={sc.id}>
-                      {sc.orderCode ?? sc.caseCode} — {sc.customer.fullName} ({sc.category})
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={invoiceType}
-                  onChange={(e) => setInvoiceType(e.target.value)}
-                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
-                >
-                  <option value="MAIN">Main Invoice</option>
-                  <option value="APPLICANT_SPECIFIC">Separate Applicant Billing</option>
-                  <option value="PASSPORT_RECEIVE">Passport &amp; Docs Receive Billing</option>
-                  <option value="SERVICE_SPECIFIC">Service Specific</option>
-                  <option value="GROUP">Group Billing</option>
-                </select>
-                <input
-                  value={consultantName}
-                  onChange={(e) => setConsultantName(e.target.value)}
-                  placeholder="Consultant Name"
-                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
-                />
-                <input
-                  type="number"
-                  value={regularPrice}
-                  onChange={(e) => setRegularPrice(e.target.value)}
-                  placeholder="Regular Price"
-                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
-                />
-                <input
-                  type="number"
-                  value={discount}
-                  onChange={(e) => setDiscount(e.target.value)}
-                  placeholder="Customised Discount"
-                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
-                />
-                <input
-                  type="number"
-                  value={advancePaid}
-                  onChange={(e) => setAdvancePaid(e.target.value)}
-                  placeholder="Advance Payment"
-                  className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
-                />
-              </div>
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span>
-                  Net Payable:{' '}
-                  <strong>
-                    ৳{Math.max(0, (Number(regularPrice) || 0) - (Number(discount) || 0)).toLocaleString()}
-                  </strong>{' '}
-                  ({amountToWords((Number(regularPrice) || 0) - (Number(discount) || 0), 'BDT')})
-                </span>
-                <button
-                  type="submit"
-                  className="h-9 rounded-xl bg-[#E2136E] px-5 font-semibold text-white"
-                >
-                  Issue Invoice
-                </button>
-              </div>
-            </form>
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs print:hidden">
+              <form
+                onSubmit={createInvoice}
+                className="w-full max-w-2xl space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+              >
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div>
+                    <h2 className="text-base font-extrabold text-slate-900">
+                      Issue New Invoice (Single / Multiple / Separate Billing)
+                    </h2>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      Select the client service file, billing type, and payment breakdown.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Close"
+                    onClick={() => setShowCreate(false)}
+                    className="rounded-xl p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-600">
+                      Client &amp; Service File *
+                    </label>
+                    <select
+                      value={selectedCaseId}
+                      onChange={(e) => handleSelectCase(e.target.value)}
+                      className="block h-10 w-full truncate rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-900"
+                    >
+                      {cases.map((sc) => (
+                        <option key={sc.id} value={sc.id}>
+                          {sc.orderCode ?? sc.caseCode} — {sc.customer.fullName} ({sc.category})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-bold text-slate-600">
+                      Billing Type
+                    </label>
+                    <select
+                      value={invoiceType}
+                      onChange={(e) => setInvoiceType(e.target.value)}
+                      className="block h-10 w-full truncate rounded-xl border border-slate-200 bg-white px-3 py-0 text-xs font-semibold"
+                    >
+                      <option value="MAIN">Main Invoice</option>
+                      <option value="APPLICANT_SPECIFIC">Separate Applicant Billing</option>
+                      <option value="PASSPORT_RECEIVE">Passport &amp; Docs Receive Billing</option>
+                      <option value="SERVICE_SPECIFIC">Service Specific</option>
+                      <option value="GROUP">Group Billing</option>
+                      <option value="__CUSTOM__">+ Custom Billing Type...</option>
+                    </select>
+                    {invoiceType === '__CUSTOM__' && (
+                      <input
+                        required
+                        value={customInvoiceType}
+                        onChange={(e) => setCustomInvoiceType(e.target.value)}
+                        placeholder="Type custom billing label..."
+                        className="mt-1.5 h-9 w-full rounded-xl border border-[#E2136E]/60 bg-pink-50/20 px-3 text-xs font-semibold"
+                      />
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-bold text-slate-600">
+                      Consultant Name
+                    </label>
+                    <input
+                      value={consultantName}
+                      onChange={(e) => setConsultantName(e.target.value)}
+                      placeholder="Consultant Name"
+                      className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-bold text-slate-600">
+                      Regular Price (৳)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={regularPrice}
+                      onChange={(e) => setRegularPrice(e.target.value)}
+                      placeholder="Regular Price"
+                      className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs font-bold"
+                    />
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="block text-[11px] font-bold text-slate-600">
+                      Discount (৳)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={discount}
+                      onChange={(e) => setDiscount(e.target.value)}
+                      placeholder="Customised Discount"
+                      className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs"
+                    />
+                  </div>
+
+                  <div className="space-y-1 sm:col-span-2">
+                    <label className="block text-[11px] font-bold text-slate-600">
+                      Advance Payment Received (৳)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={advancePaid}
+                      onChange={(e) => setAdvancePaid(e.target.value)}
+                      placeholder="Advance Payment"
+                      className="h-10 w-full rounded-xl border border-slate-200 px-3 text-xs font-semibold"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50 px-4 py-3 text-xs">
+                  <div>
+                    <div className="text-[11px] text-slate-500">Net Payable Amount</div>
+                    <div className="text-base font-extrabold text-slate-900">
+                      ৳{Math.max(0, (Number(regularPrice) || 0) - (Number(discount) || 0)).toLocaleString()}
+                    </div>
+                    <div className="text-[11px] text-slate-500">
+                      {amountToWords(Math.max(0, (Number(regularPrice) || 0) - (Number(discount) || 0)), 'BDT')}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowCreate(false)}
+                      className="h-9 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="h-9 rounded-xl bg-[#E2136E] px-5 text-xs font-bold text-white shadow-sm hover:bg-[#c8105f]"
+                    >
+                      Issue Invoice
+                    </button>
+                  </div>
+                </div>
+              </form>
+            </div>
           )}
 
           {/* Mobile Invoice Cards */}
@@ -758,7 +873,11 @@ export default function FinancePage() {
       )}
 
       {tab === 'accounting' && (
-        <DoubleEntryGlPanel onNotice={setNotice} onError={setError} />
+        <DoubleEntryGlPanel
+          onNotice={setNotice}
+          onError={setError}
+          readOnly={!canPostLedger}
+        />
       )}
 
       {tab === 'statements' && <FinancialStatementsPanel />}
@@ -773,7 +892,12 @@ export default function FinancePage() {
 
       {/* Record Payment Modal */}
       {payInv && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
+        <div
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setPayInv(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden"
+        >
           <form
             onSubmit={submitPayment}
             className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl text-xs"
@@ -782,7 +906,7 @@ export default function FinancePage() {
               <h3 className="text-sm font-extrabold">
                 Record Payment — {payInv.invoiceNumber}
               </h3>
-              <button type="button" onClick={() => setPayInv(null)}>
+              <button type="button" aria-label="Close" onClick={() => setPayInv(null)}>
                 <X className="h-4 w-4 text-slate-500" />
               </button>
             </div>
@@ -796,13 +920,23 @@ export default function FinancePage() {
             <select
               value={payMethod}
               onChange={(e) => setPayMethod(e.target.value)}
-              className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 py-0"
             >
               <option value="CASH">Cash</option>
               <option value="BANK">Bank Transfer</option>
               <option value="CARD">Card</option>
-              <option value="MOBILE_BANKING">Mobile Banking</option>
+              <option value="MOBILE_BANKING">Mobile Banking (bKash / Nagad)</option>
+              <option value="__CUSTOM__">+ Custom Payment Method...</option>
             </select>
+            {payMethod === '__CUSTOM__' && (
+              <input
+                required
+                value={payCustomMethod}
+                onChange={(e) => setPayCustomMethod(e.target.value)}
+                placeholder="Type custom payment method (e.g. Rocket, Cheque)..."
+                className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
+              />
+            )}
             <input
               value={payRef}
               onChange={(e) => setPayRef(e.target.value)}
@@ -821,7 +955,12 @@ export default function FinancePage() {
 
       {/* Refund / Credit Note Modal */}
       {refundInv && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
+        <div
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setRefundInv(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden"
+        >
           <form
             onSubmit={submitRefund}
             className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 shadow-xl text-xs"
@@ -830,14 +969,14 @@ export default function FinancePage() {
               <h3 className="text-sm font-extrabold text-slate-900">
                 Refund / Credit Note — {refundInv.invoiceNumber}
               </h3>
-              <button type="button" onClick={() => setRefundInv(null)}>
+              <button type="button" aria-label="Close" onClick={() => setRefundInv(null)}>
                 <X className="h-4 w-4 text-slate-500" />
               </button>
             </div>
             <select
               value={refundKind}
               onChange={(e) => setRefundKind(e.target.value as 'REFUND' | 'CREDIT_NOTE')}
-              className="h-9 w-full rounded-xl border border-slate-200 px-3 font-semibold"
+              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 py-0 font-semibold"
             >
               <option value="REFUND">Refund Confirmed Payment</option>
               <option value="CREDIT_NOTE">Credit Note / Charge Adjustment</option>
@@ -845,12 +984,22 @@ export default function FinancePage() {
             <select
               value={refundMethod}
               onChange={(e) => setRefundMethod(e.target.value)}
-              className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 py-0"
             >
               <option value="CASH">Cash</option>
               <option value="BANK">Bank Transfer</option>
-              <option value="MOBILE_BANKING">Mobile Banking</option>
+              <option value="MOBILE_BANKING">Mobile Banking (bKash / Nagad)</option>
+              <option value="__CUSTOM__">+ Custom Refund Method...</option>
             </select>
+            {refundMethod === '__CUSTOM__' && (
+              <input
+                required
+                value={refundCustomMethod}
+                onChange={(e) => setRefundCustomMethod(e.target.value)}
+                placeholder="Type custom refund method..."
+                className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
+              />
+            )}
             <input
               type="number"
               min="1"
@@ -913,7 +1062,11 @@ export default function FinancePage() {
             </div>
 
             {['OFFICE COPY (1 of 2)', 'CLIENT COPY (2 of 2)'].map((copyLabel, idx) => {
+              const subtotal = Number(printInv.subtotal);
               const total = Number(printInv.totalAmount);
+              const storedDisc = Number(printInv.discount);
+              const displayDisc =
+                storedDisc > 0 ? storedDisc : subtotal > total ? subtotal - total : 0;
               const paid = Number(printInv.paidAmount);
               const due = Math.max(0, total - paid);
               const cust = printInv.serviceCase.customer;
@@ -922,7 +1075,7 @@ export default function FinancePage() {
                   key={copyLabel}
                   className={`rounded-xl border border-slate-300 p-6 text-xs ${idx === 1 ? 'print:break-before-page' : ''}`}
                 >
-                  <div className="mb-4 flex items-start justify-between border-b border-slate-200 pb-3">
+                  <div className="mb-4 flex items-start justify-between gap-4 border-b border-slate-200 pb-3">
                     <div>
                       <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
                         Fly Foreign International • {copyLabel}
@@ -935,12 +1088,24 @@ export default function FinancePage() {
                         Issued: {new Date(printInv.issuedAt ?? printInv.createdAt).toLocaleDateString()}
                       </div>
                     </div>
-                    <div className="text-right font-mono text-[11px]">
-                      <div className="font-bold text-slate-900">{cust.customerCode}</div>
-                      <div>{cust.barcodeCode ?? cust.customerCode}</div>
-                      <div className="text-[10px] text-slate-500">
-                        Verify: /verify/{printInv.qrVerifyToken.slice(0, 8)}...
+                    <div className="flex items-center gap-3 text-right font-mono text-[11px]">
+                      <div className="flex flex-col items-end">
+                        <div className="font-bold text-slate-900">{cust.customerCode}</div>
+                        <BarcodeSvg
+                          value={cust.barcodeCode ?? printInv.invoiceNumber}
+                          height={28}
+                          showText={false}
+                          className="mt-1 max-w-[130px]"
+                        />
                       </div>
+                      <Link
+                        href={`/verify/${printInv.qrVerifyToken}`}
+                        target="_blank"
+                        className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-[9.5px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                      >
+                        <QrCode className="h-7 w-7 text-slate-900" />
+                        <span>Verify QR</span>
+                      </Link>
                     </div>
                   </div>
 
@@ -948,7 +1113,7 @@ export default function FinancePage() {
                   <div className="mb-4 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3">
                     <div>
                       <div>
-                        <strong>Customer:</strong> {cust.title} {cust.fullName} ({cust.customerType})
+                        <strong>Customer:</strong> {cust.title} {cust.fullName} ({formatFinEnum(cust.customerType)})
                       </div>
                       <div>
                         <strong>Phone:</strong> {cust.countryCode} {cust.phone}
@@ -959,7 +1124,7 @@ export default function FinancePage() {
                     </div>
                     <div>
                       <div>
-                        <strong>Application Category:</strong> {printInv.serviceCase.category}
+                        <strong>Application Category:</strong> {formatFinEnum(printInv.serviceCase.category)}
                       </div>
                       <div>
                         <strong>Application Country:</strong> {printInv.serviceCase.destination ?? 'Global'}
@@ -974,11 +1139,11 @@ export default function FinancePage() {
                   <div className="mb-4 grid grid-cols-5 gap-2 rounded-xl border border-slate-200 p-3 text-center">
                     <div>
                       <div className="text-[10px] text-slate-500">Regular Price</div>
-                      <div className="font-bold">৳{Number(printInv.subtotal).toLocaleString()}</div>
+                      <div className="font-bold">৳{subtotal.toLocaleString()}</div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-500">Discount</div>
-                      <div className="font-bold text-amber-700">-৳{Number(printInv.discount).toLocaleString()}</div>
+                      <div className="font-bold text-amber-700">-৳{displayDisc.toLocaleString()}</div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-500">Total Payable</div>

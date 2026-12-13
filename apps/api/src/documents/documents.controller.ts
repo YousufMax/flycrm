@@ -45,16 +45,20 @@ export class DocumentsController {
   async downloadFile(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
-    @Res() res: Response,
+    @Query('download') download?: string,
+    @Query('includeTrashed') includeTrashed?: string,
+    @Res() res?: Response,
   ) {
     const { doc, absPath } = await this.documentsService.getDocumentFile(
       req.user.tenantId,
       req.user,
       id,
+      includeTrashed === '1' || includeTrashed === 'true',
     );
-    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
-    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.fileName)}"`);
-    return res.sendFile(absPath);
+    res!.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    const disp = download === '1' || download === 'true' ? 'attachment' : 'inline';
+    res!.setHeader('Content-Disposition', `${disp}; filename="${encodeURIComponent(doc.fileName)}"`);
+    return res!.sendFile(absPath);
   }
 
   @Post()
@@ -80,7 +84,7 @@ export class DocumentsController {
   @Get('trash')
   @RequirePermission('documents', PermissionAction.VIEW)
   listTrash(@Req() req: Request & { user: AuthenticatedUser }) {
-    return this.documentsService.listTrash(req.user.tenantId);
+    return this.documentsService.listTrash(req.user.tenantId, req.user);
   }
 
   @Delete(':id')
@@ -99,6 +103,15 @@ export class DocumentsController {
     @Param('id') id: string,
   ) {
     return this.documentsService.restoreFromTrash(req.user.tenantId, req.user.userId, id);
+  }
+
+  @Delete(':id/permanent')
+  @RequirePermission('documents', PermissionAction.MANAGE)
+  purge(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.documentsService.purgeFromTrash(req.user.tenantId, req.user.userId, id);
   }
 
   @Patch(':id/review-status')

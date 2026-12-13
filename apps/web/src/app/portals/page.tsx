@@ -53,6 +53,7 @@ export default function PortalsPage() {
   const [employees, setEmployees] = useState<EmpItem[]>([]);
   const [commissions, setCommissions] = useState<CommItem[]>([]);
   const [cases, setCases] = useState<CaseItem[]>([]);
+  const [benefitClaims, setBenefitClaims] = useState<Array<{ id: string; claimedAmount: string; status: string }>>([]);
   const [attendanceCount, setAttendanceCount] = useState(0);
   const [trackCode, setTrackCode] = useState('');
 
@@ -77,11 +78,12 @@ export default function PortalsPage() {
 
   const loadPortalData = useCallback(async () => {
     try {
-      const [empR, commR, caseR, attR] = await Promise.all([
+      const [empR, commR, caseR, attR, benR] = await Promise.all([
         fetch(`${API_BASE}/employees`, { credentials: 'include' }),
         fetch(`${API_BASE}/finance/commissions`, { credentials: 'include' }),
         fetch(`${API_BASE}/operations/cases`, { credentials: 'include' }),
         fetch(`${API_BASE}/attendance`, { credentials: 'include' }),
+        fetch(`${API_BASE}/finance/benefits`, { credentials: 'include' }),
       ]);
       if (empR.ok) setEmployees(await empR.json());
       if (commR.ok) setCommissions(await commR.json());
@@ -92,6 +94,9 @@ export default function PortalsPage() {
       if (attR.ok) {
         const aData = await attR.json();
         setAttendanceCount(Array.isArray(aData) ? aData.length : 0);
+      }
+      if (benR.ok) {
+        setBenefitClaims(await benR.json());
       }
     } catch {
       // Ignore unauthorized portal views silently
@@ -241,14 +246,21 @@ export default function PortalsPage() {
                   Active Staff ({employees.length})
                 </div>
                 <Link
-                  href="/employees"
+                  href="/directory"
                   className="text-[11px] font-bold text-slate-700 hover:underline"
                 >
                   Directory →
                 </Link>
               </div>
               <p className="mt-2 text-xs text-slate-600">
-                Open Employee Directory to inspect individual commission ledger &amp; salary profile.
+                15-Day Claims:{' '}
+                <strong>
+                  {benefitClaims.length} submitted (৳
+                  {benefitClaims
+                    .reduce((s, c) => s + Number(c.claimedAmount || 0), 0)
+                    .toLocaleString()}
+                  )
+                </strong>
               </p>
             </div>
           </div>

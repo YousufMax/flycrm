@@ -10,7 +10,6 @@ import {
   Phone,
   Plus,
   Search,
-  Sparkles,
   Trash2,
   UserPlus,
 } from 'lucide-react';
@@ -329,7 +328,6 @@ export function LeadsPipelinePanel({
           className="space-y-3 rounded-2xl border border-[#E2136E]/25 bg-white p-5 shadow-sm text-xs"
         >
           <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            <Sparkles className="h-4 w-4 text-[#E2136E]" />
             New Lead &amp; Inquiry Capture
           </div>
 

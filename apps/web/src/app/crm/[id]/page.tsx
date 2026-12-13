@@ -12,10 +12,13 @@ import { usePermissions } from '@/lib/permissions';
 import {
   ArrowLeft,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   CreditCard,
   Download,
   Edit3,
+  Eye,
   FileText,
   FolderLock,
   GitMerge,
@@ -35,6 +38,15 @@ import {
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+
+function humanizeWsEnum(val: string | null | undefined): string {
+  const s = String(val || '').trim();
+  if (!s) return '—';
+  return s
+    .replace(/_/g, ' ')
+    .toLowerCase()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
 
 const DOC_STATUSES = [
   'UPLOADED',
@@ -179,6 +191,7 @@ interface CustomerProfile {
   assignedEmployeeId?: string | null;
   assignedEmployeeName?: string | null;
   branchName?: string | null;
+  branchCode?: string | null;
   createdAt: string;
   applicants: WorkspaceApplicant[];
   serviceCases: WorkspaceCase[];
@@ -217,17 +230,33 @@ export default function CustomerProfilePage() {
 
   // Personal Info edit state
   const [editPhone, setEditPhone] = useState('');
+  const [editCountryCode, setEditCountryCode] = useState('+880');
   const [editEmail, setEditEmail] = useState('');
   const [editCity, setEditCity] = useState('');
   const [editPresentAddr, setEditPresentAddr] = useState('');
   const [editPermAddr, setEditPermAddr] = useState('');
+  const [editEmergencyName, setEditEmergencyName] = useState('');
+  const [editEmergencyPerson, setEditEmergencyPerson] = useState('');
+  const [editEmergencyCode, setEditEmergencyCode] = useState('+880');
+  const [editEmergencyPhone, setEditEmergencyPhone] = useState('');
+  const [editEmergencyRel, setEditEmergencyRel] = useState('Father');
+  const [editEmergencyCustomRel, setEditEmergencyCustomRel] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [editEmpId, setEditEmpId] = useState('');
   const [editBranchId, setEditBranchId] = useState('');
 
+  // Tab rail ref + Document Preview & Version History modals
+  const tabRailRef = React.useRef<HTMLDivElement | null>(null);
+  const [previewWsDoc, setPreviewWsDoc] = useState<WorkspaceDoc | null>(null);
+  const [versionDoc, setVersionDoc] = useState<WorkspaceDoc | null>(null);
+  const [versionList, setVersionList] = useState<WorkspaceDoc[]>([]);
+  const [loadingVersions, setLoadingVersions] = useState(false);
+
   // Add/Edit Applicant State
   const [showAddApp, setShowAddApp] = useState(false);
   const [editingApp, setEditingApp] = useState<WorkspaceApplicant | null>(null);
+  const [appTitle, setAppTitle] = useState('Mr.');
+  const [appCustomTitle, setAppCustomTitle] = useState('');
   const [appFirst, setAppFirst] = useState('');
   const [appLast, setAppLast] = useState('');
   const [appRel, setAppRel] = useState('Father');
@@ -237,6 +266,7 @@ export default function CustomerProfilePage() {
 
   // Communication Log form
   const [commChannel, setCommChannel] = useState('CALL');
+  const [commCustomChannel, setCommCustomChannel] = useState('');
   const [commSummary, setCommSummary] = useState('');
 
   // Duplicate Merge form
@@ -268,10 +298,38 @@ export default function CustomerProfilePage() {
         const p: CustomerProfile = await wsRes.json();
         setProfile(p);
         setEditPhone(p.phone ?? '');
+        setEditCountryCode(p.countryCode ?? '+880');
         setEditEmail(p.email ?? '');
         setEditCity(p.city ?? '');
         setEditPresentAddr(p.presentAddress ?? '');
         setEditPermAddr(p.permanentAddress ?? '');
+        setEditEmergencyName(p.emergencyContactName ?? '');
+        setEditEmergencyPerson(p.emergencyContactPerson ?? '');
+        setEditEmergencyCode(p.emergencyCountryCode ?? '+880');
+        setEditEmergencyPhone(p.emergencyContactPhone ?? '');
+        const standardRels = [
+          'Self',
+          'Father',
+          'Mother',
+          'Husband',
+          'Wife',
+          'Son',
+          'Daughter',
+          'Brother',
+          'Sister',
+          'Other',
+        ];
+        const savedRel = (p.emergencyContactRelation ?? '').trim();
+        if (!savedRel) {
+          setEditEmergencyRel('Father');
+          setEditEmergencyCustomRel('');
+        } else if (standardRels.includes(savedRel) && savedRel !== 'Other') {
+          setEditEmergencyRel(savedRel);
+          setEditEmergencyCustomRel('');
+        } else {
+          setEditEmergencyRel('__CUSTOM__');
+          setEditEmergencyCustomRel(savedRel === 'Other' ? '' : savedRel);
+        }
         setEditNotes(p.internalNotes ?? '');
         setEditEmpId(p.assignedEmployeeId ?? '');
         setEditBranchId(p.assignedBranchId ?? '');
@@ -347,16 +405,26 @@ export default function CustomerProfilePage() {
   const saveCustomerFields = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
+    const resolvedEmergRel =
+      editEmergencyRel === 'Other' || editEmergencyRel === '__CUSTOM__'
+        ? editEmergencyCustomRel.trim() || 'Other'
+        : editEmergencyRel;
     const res = await fetch(`${API_BASE}/operations/customers/${profile.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({
+        countryCode: editCountryCode || '+880',
         phone: editPhone,
         email: editEmail || undefined,
         city: editCity || undefined,
         presentAddress: editPresentAddr || undefined,
         permanentAddress: editPermAddr || undefined,
+        emergencyContactName: editEmergencyName || undefined,
+        emergencyContactPerson: editEmergencyPerson || undefined,
+        emergencyCountryCode: editEmergencyCode || undefined,
+        emergencyContactPhone: editEmergencyPhone || undefined,
+        emergencyContactRelation: resolvedEmergRel || undefined,
         internalNotes: editNotes,
         assignedEmployeeId: editEmpId || undefined,
         assignedBranchId: editBranchId || undefined,
@@ -378,7 +446,11 @@ export default function CustomerProfilePage() {
       return;
     }
     const resolvedRel =
-      appRel === '__CUSTOM__' ? appCustomRel.trim() || 'Relative' : appRel;
+      appRel === '__CUSTOM__' || appRel === 'Other'
+        ? appCustomRel.trim() || 'Other'
+        : appRel;
+    const resolvedAppTitle =
+      appTitle === '__CUSTOM__' ? appCustomTitle.trim() || 'Mr.' : appTitle;
 
     const url = editingApp
       ? `${API_BASE}/operations/customers/${profile.id}/applicants/${editingApp.id}`
@@ -390,6 +462,7 @@ export default function CustomerProfilePage() {
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({
+        title: resolvedAppTitle,
         firstName: appFirst.trim(),
         lastName: appLast.trim(),
         fullName,
@@ -441,7 +514,38 @@ export default function CustomerProfilePage() {
       body: JSON.stringify({ reviewStatus }),
     });
     if (res.ok) {
-      setNotice(`Document marked as ${reviewStatus}.`);
+      setNotice(`Document marked as ${humanizeWsEnum(reviewStatus)}.`);
+      await loadProfile();
+    }
+  };
+
+  const openVersionModal = async (d: WorkspaceDoc) => {
+    setVersionDoc(d);
+    setLoadingVersions(true);
+    try {
+      const res = await fetch(`${API_BASE}/documents/${d.id}/versions`, {
+        credentials: 'include',
+      });
+      if (res.ok) {
+        setVersionList(await res.json());
+      } else {
+        setVersionList([d]);
+      }
+    } finally {
+      setLoadingVersions(false);
+    }
+  };
+
+  const restoreDocVersion = async (docId: string) => {
+    const res = await fetch(`${API_BASE}/documents/${docId}/restore-version`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ reason: 'Restored from Customer Workspace' }),
+    });
+    if (res.ok) {
+      setNotice('Restored selected document version.');
+      setVersionDoc(null);
       await loadProfile();
     }
   };
@@ -449,17 +553,22 @@ export default function CustomerProfilePage() {
   const submitCommunication = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile || !commSummary.trim()) return;
+    const resolvedChannel =
+      commChannel === '__CUSTOM__'
+        ? commCustomChannel.trim() || 'OTHER'
+        : commChannel;
     const res = await fetch(
       `${API_BASE}/operations/customers/${profile.id}/communications`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ channel: commChannel, summary: commSummary.trim() }),
+        body: JSON.stringify({ channel: resolvedChannel, summary: commSummary.trim() }),
       },
     );
     if (res.ok) {
       setCommSummary('');
+      setCommCustomChannel('');
       setNotice('Communication log recorded.');
       await loadProfile();
     }
@@ -568,13 +677,24 @@ export default function CustomerProfilePage() {
             <ArrowLeft className="h-3.5 w-3.5" /> CRM
           </Link>
           <div>
-            <h1 className="text-xl font-extrabold text-slate-900">
-              {profile.title ? `${profile.title} ` : ''}
-              {profile.fullName}
-            </h1>
-            <p className="font-mono text-xs font-semibold text-[#E2136E]">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-extrabold text-slate-900">
+                {profile.title ? `${profile.title} ` : ''}
+                {profile.fullName}
+              </h1>
+              {(profile.branchName || profile.branchCode) && (
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2136E]/25 bg-pink-50 px-2.5 py-0.5 text-[11px] font-bold text-[#E2136E]">
+                  <span>Branch: {profile.branchName ?? 'Head Office'}</span>
+                  {profile.branchCode && (
+                    <span className="rounded bg-[#E2136E] px-1.5 py-0.2 font-mono text-[10px] text-white">
+                      {profile.branchCode}
+                    </span>
+                  )}
+                </span>
+              )}
+            </div>
+            <p className="mt-0.5 font-mono text-xs font-semibold text-[#E2136E]">
               {profile.customerCode} • {profile.customerType} • {profile.status}
-              {profile.branchName ? ` • ${profile.branchName}` : ''}
             </p>
           </div>
         </div>
@@ -624,22 +744,43 @@ export default function CustomerProfilePage() {
         </div>
       )}
 
-      {/* 13 Workspace Tabs Strip (Apple Scrollbar-Free Rail) */}
-      <div className="sidebar-scroll mb-5 flex gap-1.5 overflow-x-auto rounded-2xl border border-slate-200/90 bg-white/90 p-1.5 shadow-sm print:hidden">
-        {WORKSPACE_TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setActiveTab(t.id)}
-            className={`shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === t.id
-                ? 'bg-[#E2136E] text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
+      {/* 13 Workspace Tabs Strip with Scroll Arrows */}
+      <div className="mb-5 flex items-center gap-1.5 print:hidden">
+        <button
+          type="button"
+          aria-label="Scroll tabs left"
+          onClick={() => tabRailRef.current?.scrollBy({ left: -240, behavior: 'smooth' })}
+          className="hidden h-9 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-xs hover:border-[#E2136E] hover:text-[#E2136E] sm:inline-flex"
+        >
+          <ChevronLeft className="h-4 w-4" />
+        </button>
+        <div
+          ref={tabRailRef}
+          className="sidebar-scroll flex flex-1 gap-1.5 overflow-x-auto rounded-2xl border border-slate-200/90 bg-white/90 p-1.5 shadow-sm"
+        >
+          {WORKSPACE_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setActiveTab(t.id)}
+              className={`shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+                activeTab === t.id
+                  ? 'bg-[#E2136E] text-white shadow-xs'
+                  : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          aria-label="Scroll tabs right"
+          onClick={() => tabRailRef.current?.scrollBy({ left: 240, behavior: 'smooth' })}
+          className="hidden h-9 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-xs hover:border-[#E2136E] hover:text-[#E2136E] sm:inline-flex"
+        >
+          <ChevronRight className="h-4 w-4" />
+        </button>
       </div>
 
       {/* TAB 1: OVERVIEW */}
@@ -770,13 +911,22 @@ export default function CustomerProfilePage() {
               />
             </div>
             <div>
-              <label className="mb-1 block font-semibold text-slate-500">Primary Phone</label>
-              <input
-                disabled={!canEdit}
-                value={editPhone}
-                onChange={(e) => setEditPhone(e.target.value)}
-                className="h-9 w-full rounded-xl border border-slate-200 px-3"
-              />
+              <label className="mb-1 block font-semibold text-slate-500">Country Code &amp; Primary Phone</label>
+              <div className="flex gap-1.5">
+                <input
+                  disabled={!canEdit}
+                  value={editCountryCode}
+                  onChange={(e) => setEditCountryCode(e.target.value)}
+                  className="h-9 w-20 rounded-xl border border-slate-200 px-2 text-center font-mono font-bold"
+                  placeholder="+880"
+                />
+                <input
+                  disabled={!canEdit}
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  className="h-9 flex-1 rounded-xl border border-slate-200 px-3"
+                />
+              </div>
             </div>
             <div>
               <label className="mb-1 block font-semibold text-slate-500">Email</label>
@@ -814,6 +964,63 @@ export default function CustomerProfilePage() {
                 className="h-9 w-full rounded-xl border border-slate-200 px-3"
               />
             </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">Emergency Contact Person</label>
+              <input
+                disabled={!canEdit}
+                value={editEmergencyPerson || editEmergencyName}
+                onChange={(e) => {
+                  setEditEmergencyPerson(e.target.value);
+                  setEditEmergencyName(e.target.value);
+                }}
+                placeholder="Contact full name"
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">Emergency Phone</label>
+              <div className="flex gap-1.5">
+                <input
+                  disabled={!canEdit}
+                  value={editEmergencyCode}
+                  onChange={(e) => setEditEmergencyCode(e.target.value)}
+                  className="h-9 w-20 rounded-xl border border-slate-200 px-2 text-center font-mono"
+                  placeholder="+880"
+                />
+                <input
+                  disabled={!canEdit}
+                  value={editEmergencyPhone}
+                  onChange={(e) => setEditEmergencyPhone(e.target.value)}
+                  placeholder="01XXXXXXXXX"
+                  className="h-9 flex-1 rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-500">Emergency Relationship</label>
+              <select
+                disabled={!canEdit}
+                value={editEmergencyRel}
+                onChange={(e) => setEditEmergencyRel(e.target.value)}
+                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 py-0 leading-9"
+              >
+                {relOptions.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+                <option value="__CUSTOM__">+ Custom Relationship...</option>
+              </select>
+              {(editEmergencyRel === 'Other' || editEmergencyRel === '__CUSTOM__') && (
+                <input
+                  disabled={!canEdit}
+                  value={editEmergencyCustomRel}
+                  onChange={(e) => setEditEmergencyCustomRel(e.target.value)}
+                  placeholder="Type custom relationship (e.g. Uncle, Friend)..."
+                  className="mt-1.5 h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
+                />
+              )}
+            </div>
           </div>
           {canEdit && (
             <div className="flex justify-end">
@@ -841,6 +1048,8 @@ export default function CustomerProfilePage() {
                 type="button"
                 onClick={() => {
                   setEditingApp(null);
+                  setAppTitle('Mr.');
+                  setAppCustomTitle('');
                   setAppFirst('');
                   setAppLast('');
                   setAppRel('Father');
@@ -859,25 +1068,46 @@ export default function CustomerProfilePage() {
           {showAddApp && (
             <form
               onSubmit={handleSaveApplicant}
-              className="mb-4 grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-6"
+              className="mb-4 grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:grid-cols-4"
             >
+              <select
+                value={appTitle}
+                onChange={(e) => setAppTitle(e.target.value)}
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 py-0 text-xs font-semibold leading-9"
+              >
+                <option value="Mr.">Mr.</option>
+                <option value="Ms.">Ms.</option>
+                <option value="Mrs.">Mrs.</option>
+                <option value="Miss.">Miss.</option>
+                <option value="Dr.">Dr.</option>
+                <option value="__CUSTOM__">+ Custom Title...</option>
+              </select>
+              {appTitle === '__CUSTOM__' && (
+                <input
+                  required
+                  value={appCustomTitle}
+                  onChange={(e) => setAppCustomTitle(e.target.value)}
+                  placeholder="Custom title (e.g. Prof.)..."
+                  className="h-9 rounded-lg border border-[#E2136E] bg-white px-2.5 text-xs"
+                />
+              )}
               <input
                 required
                 value={appFirst}
                 onChange={(e) => setAppFirst(e.target.value)}
                 placeholder="First Name *"
-                className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
               />
               <input
                 value={appLast}
                 onChange={(e) => setAppLast(e.target.value)}
                 placeholder="Last Name"
-                className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
               />
               <select
                 value={appRel}
                 onChange={(e) => setAppRel(e.target.value)}
-                className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 py-0 text-xs font-semibold leading-9"
               >
                 {relOptions.map((r) => (
                   <option key={r} value={r}>
@@ -886,34 +1116,40 @@ export default function CustomerProfilePage() {
                 ))}
                 <option value="__CUSTOM__">+ Custom Relationship...</option>
               </select>
-              {appRel === '__CUSTOM__' && (
+              {(appRel === '__CUSTOM__' || appRel === 'Other') && (
                 <input
                   required
                   value={appCustomRel}
                   onChange={(e) => setAppCustomRel(e.target.value)}
-                  placeholder="Custom relation..."
-                  className="h-8 rounded-lg border border-[#E2136E] bg-white px-2.5 text-xs"
+                  placeholder="Type custom relationship..."
+                  className="h-9 rounded-lg border border-[#E2136E] bg-white px-2.5 text-xs"
                 />
               )}
               <input
                 value={appPassport}
                 onChange={(e) => setAppPassport(e.target.value)}
                 placeholder="Passport No."
-                className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
               />
-              <div className="flex gap-1">
-                <button
-                  type="submit"
-                  className="h-8 flex-1 rounded-lg bg-slate-900 text-xs font-semibold text-white"
-                >
-                  Save
-                </button>
+              <input
+                value={appPhone}
+                onChange={(e) => setAppPhone(e.target.value)}
+                placeholder="Phone Number"
+                className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+              />
+              <div className="flex gap-2 sm:col-span-2 justify-end">
                 <button
                   type="button"
                   onClick={() => setShowAddApp(false)}
-                  className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs"
+                  className="h-9 rounded-lg border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-600"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="h-9 rounded-lg bg-[#E2136E] px-5 text-xs font-semibold text-white hover:bg-[#c8105f]"
+                >
+                  {editingApp ? 'Update Applicant' : 'Save Applicant'}
                 </button>
               </div>
             </form>
@@ -943,11 +1179,26 @@ export default function CustomerProfilePage() {
                       type="button"
                       onClick={() => {
                         setEditingApp(ap);
+                        const stdTitles = ['Mr.', 'Ms.', 'Mrs.', 'Miss.', 'Dr.'];
+                        const savedTitle = ap.title ?? 'Mr.';
+                        if (stdTitles.includes(savedTitle)) {
+                          setAppTitle(savedTitle);
+                          setAppCustomTitle('');
+                        } else {
+                          setAppTitle('__CUSTOM__');
+                          setAppCustomTitle(savedTitle);
+                        }
                         setAppFirst(ap.firstName ?? ap.fullName.split(' ')[0] ?? '');
                         setAppLast(
                           ap.lastName ?? ap.fullName.split(' ').slice(1).join(' ') ?? '',
                         );
-                        setAppRel(ap.relationship);
+                        if (relOptions.includes(ap.relationship) && ap.relationship !== 'Other') {
+                          setAppRel(ap.relationship);
+                          setAppCustomRel('');
+                        } else {
+                          setAppRel('__CUSTOM__');
+                          setAppCustomRel(ap.relationship === 'Other' ? '' : ap.relationship);
+                        }
                         setAppPassport(ap.passportNumber ?? '');
                         setAppPhone(ap.phone ?? '');
                         setShowAddApp(true);
@@ -1064,24 +1315,38 @@ export default function CustomerProfilePage() {
                       <select
                         value={d.reviewStatus ?? 'UPLOADED'}
                         onChange={(e) => updateDocStatus(d.id, e.target.value)}
-                        className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-bold"
+                        className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 py-0 text-[11px] font-bold leading-8"
                       >
                         {DOC_STATUSES.map((st) => (
                           <option key={st} value={st}>
-                            {st}
+                            {humanizeWsEnum(st)}
                           </option>
                         ))}
                       </select>
                     </td>
                     <td className="px-3 py-2.5 text-right">
-                      <a
-                        href={`${API_BASE}/documents/${d.id}/file`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
-                      >
-                        <Download className="h-3 w-3" /> Open
-                      </a>
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewWsDoc(d)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                        >
+                          <Eye className="h-3 w-3" /> Preview
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openVersionModal(d)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                        >
+                          <History className="h-3 w-3" /> Versions
+                        </button>
+                        <a
+                          href={`${API_BASE}/documents/${d.id}/file?download=1`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                        >
+                          <Download className="h-3 w-3" /> Download
+                        </a>
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1331,7 +1596,17 @@ export default function CustomerProfilePage() {
                 <option value="WHATSAPP">WhatsApp</option>
                 <option value="OFFICE_VISIT">Office Visit</option>
                 <option value="EMAIL">Email</option>
+                <option value="__CUSTOM__">+ Custom Channel...</option>
               </select>
+              {commChannel === '__CUSTOM__' && (
+                <input
+                  required
+                  value={commCustomChannel}
+                  onChange={(e) => setCommCustomChannel(e.target.value)}
+                  placeholder="Custom channel (e.g. Zoom, SMS)..."
+                  className="h-9 w-48 rounded-xl border border-[#E2136E]/60 px-3"
+                />
+              )}
               <input
                 required
                 value={commSummary}
@@ -1355,7 +1630,7 @@ export default function CustomerProfilePage() {
               >
                 <div>
                   <span className="rounded bg-pink-100 px-2 py-0.5 text-[10px] font-bold text-[#E2136E]">
-                    {c.channel}
+                    {humanizeWsEnum(c.channel)}
                   </span>
                   <p className="mt-1 font-medium text-slate-800">{c.summary}</p>
                 </div>
@@ -1414,8 +1689,8 @@ export default function CustomerProfilePage() {
                 className="flex items-center justify-between rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5"
               >
                 <div>
-                  <span className="font-bold text-slate-900">{a.action}</span>{' '}
-                  <span className="text-slate-500">({a.entityType})</span>
+                  <span className="font-bold text-slate-900">{humanizeWsEnum(a.action)}</span>{' '}
+                  <span className="text-slate-500">({humanizeWsEnum(a.entityType)})</span>
                 </div>
                 <span className="text-[11px] text-slate-400">
                   {new Date(a.createdAt).toLocaleString('en-GB')}
@@ -1424,6 +1699,126 @@ export default function CustomerProfilePage() {
             ))}
             {(profile.auditTimeline ?? []).length === 0 && (
               <p className="text-slate-400">No audit events recorded yet.</p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {previewWsDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-4 backdrop-blur-sm print:hidden"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+              <div className="truncate text-sm font-bold text-slate-900">
+                {previewWsDoc.documentType} — {previewWsDoc.fileName}
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={`${API_BASE}/documents/${previewWsDoc.id}/file?download=1`}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#E2136E] px-3 py-1.5 text-xs font-semibold text-white"
+                >
+                  <Download className="h-3.5 w-3.5" /> Download
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewWsDoc(null)}
+                  className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto bg-slate-100 p-4">
+              {previewWsDoc.fileName.match(/\.(jpg|jpeg|png|gif|webp)$/i) ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={`${API_BASE}/documents/${previewWsDoc.id}/file`}
+                  alt={previewWsDoc.fileName}
+                  className="mx-auto max-h-[72vh] rounded-xl object-contain shadow"
+                />
+              ) : (
+                <iframe
+                  src={`${API_BASE}/documents/${previewWsDoc.id}/file`}
+                  title={previewWsDoc.fileName}
+                  className="h-[72vh] w-full rounded-xl border border-slate-200 bg-white"
+                />
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {versionDoc && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-sm print:hidden"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl text-xs">
+            <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Document Version History
+                </h3>
+                <p className="text-[11px] text-slate-500">{versionDoc.documentType}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setVersionDoc(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            {loadingVersions ? (
+              <p className="py-6 text-center text-slate-400">Loading versions...</p>
+            ) : (
+              <div className="max-h-72 space-y-2 overflow-y-auto">
+                {versionList.map((v) => (
+                  <div
+                    key={v.id}
+                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50 px-3.5 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 font-bold text-slate-900">
+                        <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] border border-slate-200">
+                          v{v.version}
+                        </span>
+                        <span className="truncate">{v.fileName}</span>
+                        {v.isCurrentVersion !== false && (
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] text-emerald-800">
+                            Current
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[10.5px] text-slate-500">
+                        {new Date(v.createdAt).toLocaleString('en-GB')}
+                        {v.changeReason ? ` • ${v.changeReason}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <a
+                        href={`${API_BASE}/documents/${v.id}/file?download=1`}
+                        className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-semibold text-slate-700"
+                      >
+                        Download
+                      </a>
+                      {v.isCurrentVersion === false && (
+                        <button
+                          type="button"
+                          onClick={() => restoreDocVersion(v.id)}
+                          className="rounded-lg bg-[#E2136E] px-2.5 py-1 font-semibold text-white"
+                        >
+                          Restore
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
         </div>

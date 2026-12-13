@@ -81,7 +81,7 @@ const INITIAL_DOC_TEMPLATES: Record<
 > = {
   TOURIST_VISA: [
     { sectionName: 'Passport & Identity', name: 'Previous Passport (JPG)', isRequired: false },
-    { sectionName: 'Passport & Identity', name: 'New Passport (Digital Image)', isRequired: true },
+    { sectionName: 'Passport & Identity', name: 'New Passport (Digital Image)', isRequired: false },
     { sectionName: 'Passport & Identity', name: 'Full Passport Scan', isRequired: true },
     { sectionName: 'Passport & Identity', name: 'Passport-Size Photograph', isRequired: true },
     { sectionName: 'Passport & Identity', name: 'National ID', isRequired: true },
@@ -94,40 +94,58 @@ const INITIAL_DOC_TEMPLATES: Record<
     { sectionName: 'Country Specific', country: 'Schengen / UK', name: 'Travel Insurance & Embassy Appointment', isRequired: false },
   ],
   FAMILY_VISA: [
-    { name: 'Applicant Passport', isRequired: true },
-    { name: 'Sponsor Passport', isRequired: true },
-    { name: 'Marriage / Birth Certificate', isRequired: true },
-    { name: 'Relationship Proof', isRequired: true },
-    { name: 'Financial & Accommodation Proof', isRequired: true },
+    { sectionName: 'Identity & Civil Proof', name: 'Applicant Passport', isRequired: true },
+    { sectionName: 'Identity & Civil Proof', name: 'Sponsor Passport', isRequired: true },
+    { sectionName: 'Identity & Civil Proof', name: 'Applicant & Sponsor Photographs', isRequired: true },
+    { sectionName: 'Relationship & Financial', name: 'Marriage / Birth Certificate', isRequired: true },
+    { sectionName: 'Relationship & Financial', name: 'Relationship Proof', isRequired: true },
+    { sectionName: 'Relationship & Financial', name: 'Financial & Accommodation Proof', isRequired: true },
   ],
   INTERNATIONAL_STUDY: [
-    { sectionName: 'Bangladesh Documents', name: 'University Choice', isRequired: true },
     { sectionName: 'Bangladesh Documents', name: 'Full Passport Scan', isRequired: true },
     { sectionName: 'Bangladesh Documents', name: 'Certificate & Transcript', isRequired: true },
+    { sectionName: 'Bangladesh Documents', name: 'National ID / Birth Certificate', isRequired: false },
     { sectionName: 'Bangladesh Documents', name: 'Commitment Agreement', isRequired: true },
     { sectionName: 'Bangladesh Documents', name: 'Payment Invoice', isRequired: true },
-    { sectionName: 'Bangladesh Documents', name: 'Medical Certificate', isRequired: true },
-    { sectionName: 'Bangladesh Documents', name: 'Embassy Interview Documents', isRequired: false },
-    { sectionName: 'Malaysia Documents', name: 'University Offer Letter', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'EMGS Payment Invoice', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'EMGS Status', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'EMGS Approval', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'Eval Approval', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'Evisa Application & Payment Receipt', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'Malaysia Evisa', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'University Balance Payment Receipt', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'Accommodation Confirmation', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'Air Ticket', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'MDAC Registration', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'Digital Arrival Card', isRequired: true },
-    { sectionName: 'Malaysia Documents', name: 'Malaysia 1 Year Visa', isRequired: false },
-    { sectionName: 'Malaysia Documents', name: 'Final Video Script', isRequired: false },
+    { sectionName: 'University & Admission', name: 'University Choice', isRequired: true },
+    { sectionName: 'University & Admission', name: 'University Offer Letter', isRequired: true },
+    { sectionName: 'University & Admission', name: 'University Balance Payment Receipt', isRequired: true },
+    { sectionName: 'EMGS', name: 'EMGS Payment Invoice', isRequired: true },
+    { sectionName: 'EMGS', name: 'EMGS Status', isRequired: true },
+    { sectionName: 'EMGS', name: 'EMGS Approval', isRequired: true },
+    { sectionName: 'Immigration & Visa', name: 'Eval Approval', isRequired: true },
+    { sectionName: 'Immigration & Visa', name: 'Evisa Application & Payment Receipt', isRequired: true },
+    { sectionName: 'Immigration & Visa', name: 'Embassy Interview Documents', isRequired: false },
+    { sectionName: 'Immigration & Visa', name: 'Malaysia Evisa', isRequired: true },
+    { sectionName: 'Immigration & Visa', name: 'Malaysia 1 Year Visa', isRequired: false },
+    { sectionName: 'Arrival & Post-Arrival', name: 'Medical Certificate', isRequired: true },
+    { sectionName: 'Arrival & Post-Arrival', name: 'Accommodation Confirmation', isRequired: true },
+    { sectionName: 'Arrival & Post-Arrival', name: 'Air Ticket', isRequired: true },
+    { sectionName: 'Arrival & Post-Arrival', name: 'MDAC Registration', isRequired: true },
+    { sectionName: 'Arrival & Post-Arrival', name: 'Digital Arrival Card', isRequired: true },
+    { sectionName: 'Arrival & Post-Arrival', name: 'Final Video Script', isRequired: false },
+  ],
+  TOUR_PACKAGE: [
+    { sectionName: 'Package & Booking', name: 'Traveler Passport Scans', isRequired: true },
+    { sectionName: 'Package & Booking', name: 'Tour Itinerary & Inclusions Sheet', isRequired: true },
+    { sectionName: 'Package & Booking', name: 'Hotel & Transport Vouchers', isRequired: true },
+    { sectionName: 'Package & Booking', name: 'Air Ticket Confirmation', isRequired: false },
+  ],
+  HOTEL_RESERVATION: [
+    { sectionName: 'Guest & Booking', name: 'Lead Guest Passport Copy', isRequired: true },
+    { sectionName: 'Guest & Booking', name: 'Hotel Confirmation Voucher', isRequired: true },
+    { sectionName: 'Guest & Booking', name: 'Supplier / Hotel Payment Receipt', isRequired: false },
+  ],
+  ATTRACTION_TOUR: [
+    { sectionName: 'Tickets & Identity', name: 'Visitor Passport / Photo ID', isRequired: true },
+    { sectionName: 'Tickets & Identity', name: 'Attraction E-Ticket / Entry Pass', isRequired: true },
+    { sectionName: 'Tickets & Identity', name: 'Activity Booking Confirmation', isRequired: false },
   ],
   AIR_TICKET: [
-    { name: 'Passport Copy', isRequired: true },
-    { name: 'Visa Copy', isRequired: false },
-    { name: 'Booking Confirmation / PNR', isRequired: true },
-    { name: 'Air Ticket (Issued PDF / Image)', isRequired: true },
+    { sectionName: 'Flight & Passenger', name: 'Passport Copy', isRequired: true },
+    { sectionName: 'Flight & Passenger', name: 'Visa Copy', isRequired: false },
+    { sectionName: 'Flight & Passenger', name: 'Booking Confirmation / PNR', isRequired: true },
+    { sectionName: 'Flight & Passenger', name: 'Air Ticket (Issued PDF / Image)', isRequired: true },
   ],
   FOREIGN_MEDICAL: [
     { sectionName: 'Bangladesh Medical', name: 'Bangladesh Medical Certificate', isRequired: true },
@@ -136,13 +154,70 @@ const INITIAL_DOC_TEMPLATES: Record<
     { sectionName: 'Hospital & Travel', name: 'Patient & Attendant Passport Scan', isRequired: true },
   ],
   DIGITAL_PRODUCTS: [
-    { name: 'E-Sim Card (QR / Activation Proof)', isRequired: true },
-    { name: 'E-Arrival Card', isRequired: true },
+    { sectionName: 'Digital Delivery', name: 'E-Sim Card (QR / Activation Proof)', isRequired: true },
+    { sectionName: 'Digital Delivery', name: 'E-Arrival Card', isRequired: true },
   ],
   AIRPORT_PICKUPS: [
-    { name: 'Flight Itinerary & Arrival Time', isRequired: true },
-    { name: 'Airport Pickup Voucher', isRequired: true },
-    { name: 'Driver & Vehicle Confirmation', isRequired: false },
+    { sectionName: 'Arrival Dispatch', name: 'Flight Itinerary & Arrival Time', isRequired: true },
+    { sectionName: 'Arrival Dispatch', name: 'Airport Pickup Voucher', isRequired: true },
+    { sectionName: 'Arrival Dispatch', name: 'Driver & Vehicle Confirmation', isRequired: false },
+  ],
+  PARTNERSHIP: [
+    { sectionName: 'Partner Onboarding', name: 'Partner Company Trade License', isRequired: true },
+    { sectionName: 'Partner Onboarding', name: 'Signed MOU / Commission Agreement', isRequired: true },
+    { sectionName: 'Partner Onboarding', name: 'Authorized Contact NID / Passport', isRequired: true },
+  ],
+};
+
+const INITIAL_CUSTOM_FIELDS: Record<
+  string,
+  Array<{
+    fieldKey: string;
+    label: string;
+    fieldType: string;
+    placeholder?: string;
+    isRequired?: boolean;
+    options?: string[];
+  }>
+> = {
+  INTERNATIONAL_STUDY: [
+    { fieldKey: 'university_name', label: 'University Name', fieldType: 'TEXT', placeholder: 'e.g. Taylor’s / APU / UM Malaysia', isRequired: true },
+    { fieldKey: 'intake_period', label: 'Intake Session', fieldType: 'TEXT', placeholder: 'e.g. September 2026' },
+    { fieldKey: 'emgs_reference', label: 'EMGS Application / Tracking ID', fieldType: 'TEXT', placeholder: 'EMGS reference code' },
+    { fieldKey: 'emgs_status', label: 'EMGS Progress % / Stage', fieldType: 'DROPDOWN', options: ['Pending Submission', 'EMGS 15% Verification', 'EMGS 35% Pending', 'EMGS 70% Approved', 'eVAL Issued'] },
+  ],
+  TOUR_PACKAGE: [
+    { fieldKey: 'package_name', label: 'Package Name', fieldType: 'TEXT', placeholder: 'e.g. 5N/6D Bali & Singapore Explorer', isRequired: true },
+    { fieldKey: 'travel_date', label: 'Departure Date', fieldType: 'DATE', isRequired: true },
+    { fieldKey: 'return_date', label: 'Return Date', fieldType: 'DATE' },
+    { fieldKey: 'travelers_count', label: 'Adult / Child Count', fieldType: 'TEXT', placeholder: 'e.g. 2 Adults, 1 Child' },
+    { fieldKey: 'hotel_name', label: 'Hotel & Room Plan', fieldType: 'TEXT', placeholder: 'Hotel name & meal plan' },
+  ],
+  HOTEL_RESERVATION: [
+    { fieldKey: 'city_name', label: 'City', fieldType: 'TEXT', placeholder: 'e.g. Kuala Lumpur / Dubai', isRequired: true },
+    { fieldKey: 'hotel_name', label: 'Hotel Name', fieldType: 'TEXT', placeholder: 'Property name', isRequired: true },
+    { fieldKey: 'check_in_date', label: 'Check-In Date', fieldType: 'DATE', isRequired: true },
+    { fieldKey: 'check_out_date', label: 'Check-Out Date', fieldType: 'DATE', isRequired: true },
+    { fieldKey: 'room_details', label: 'Room Type & Count', fieldType: 'TEXT', placeholder: 'e.g. 1 Deluxe King Room' },
+    { fieldKey: 'booking_ref', label: 'Booking Confirmation No.', fieldType: 'TEXT', placeholder: 'Hotel PNR / confirmation ID' },
+  ],
+  ATTRACTION_TOUR: [
+    { fieldKey: 'attraction_name', label: 'Attraction / Activity', fieldType: 'TEXT', placeholder: 'e.g. Burj Khalifa At The Top / Genting SkyWorlds', isRequired: true },
+    { fieldKey: 'activity_date', label: 'Visit / Activity Date', fieldType: 'DATE', isRequired: true },
+    { fieldKey: 'ticket_count', label: 'Number of Travelers', fieldType: 'NUMBER', placeholder: 'e.g. 2' },
+    { fieldKey: 'booking_ref', label: 'Voucher / Booking Reference', fieldType: 'TEXT', placeholder: 'Confirmation ID' },
+  ],
+  FOREIGN_MEDICAL: [
+    { fieldKey: 'hospital_name', label: 'Foreign Hospital & City', fieldType: 'TEXT', placeholder: 'e.g. Mount Elizabeth / Bumrungrad / Sunway Medical', isRequired: true },
+    { fieldKey: 'doctor_department', label: 'Doctor / Department', fieldType: 'TEXT', placeholder: 'Specialty & Doctor name' },
+    { fieldKey: 'appointment_date', label: 'Hospital Appointment Date', fieldType: 'DATE' },
+    { fieldKey: 'attendant_name', label: 'Medical Attendant Name', fieldType: 'TEXT', placeholder: 'Accompanying relative' },
+  ],
+  PARTNERSHIP: [
+    { fieldKey: 'partner_company', label: 'Partner Company Name', fieldType: 'TEXT', placeholder: 'Agency / University / Supplier name', isRequired: true },
+    { fieldKey: 'partner_category', label: 'Partner Category', fieldType: 'DROPDOWN', options: ['University Partner', 'B2B Travel Agent', 'Medical Hospital', 'Hotel / Tour Operator'] },
+    { fieldKey: 'contact_person', label: 'Authorized Contact Person', fieldType: 'TEXT', placeholder: 'Full name & designation' },
+    { fieldKey: 'agreement_terms', label: 'Commission / Service Agreement Ref', fieldType: 'TEXT', placeholder: 'MOU reference / margin rule' },
   ],
 };
 
@@ -172,11 +247,12 @@ export class ConfigCenterService {
       if (templates.length > 0) {
         const existingDocs = await this.prisma.documentTemplate.findMany({
           where: { tenantId, categoryId: existingCat.id },
-          select: { name: true },
+          select: { id: true, name: true, sectionName: true },
         });
-        const existingNames = new Set(existingDocs.map((d) => d.name));
+        const existingByName = new Map(existingDocs.map((d) => [d.name, d]));
         for (let i = 0; i < templates.length; i += 1) {
-          if (!existingNames.has(templates[i].name)) {
+          const found = existingByName.get(templates[i].name);
+          if (!found) {
             await this.prisma.documentTemplate.create({
               data: {
                 tenantId,
@@ -187,6 +263,40 @@ export class ConfigCenterService {
                 isRequired: templates[i].isRequired,
                 maxSizeMb: 2,
                 sortOrder: i + 1,
+              },
+            });
+          } else if (templates[i].sectionName && found.sectionName !== templates[i].sectionName) {
+            await this.prisma.documentTemplate.update({
+              where: { id: found.id },
+              data: { sectionName: templates[i].sectionName, sortOrder: i + 1 },
+            });
+          }
+        }
+      }
+
+      const fields = INITIAL_CUSTOM_FIELDS[cat.code] ?? [];
+      if (fields.length > 0) {
+        const existingFields = await this.prisma.customFieldDefinition.findMany({
+          where: { tenantId, categoryId: existingCat.id },
+          select: { fieldKey: true },
+        });
+        const existingKeys = new Set(existingFields.map((f) => f.fieldKey));
+        for (let i = 0; i < fields.length; i += 1) {
+          if (!existingKeys.has(fields[i].fieldKey)) {
+            await this.prisma.customFieldDefinition.create({
+              data: {
+                tenantId,
+                categoryId: existingCat.id,
+                fieldKey: fields[i].fieldKey,
+                label: fields[i].label,
+                fieldType: fields[i].fieldType,
+                placeholder: fields[i].placeholder,
+                isRequired: fields[i].isRequired ?? false,
+                optionsJson: (fields[i].options ?? []) as unknown as Prisma.InputJsonValue,
+                sortOrder: i + 1,
+                employeeVisible: true,
+                customerVisible: false,
+                invoiceVisible: false,
               },
             });
           }
@@ -491,6 +601,23 @@ export class ConfigCenterService {
     return updated;
   }
 
+  async deleteCustomField(tenantId: string, actorId: string, fieldId: string) {
+    const existing = await this.prisma.customFieldDefinition.findFirst({
+      where: { id: fieldId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Custom field not found');
+    await this.prisma.customFieldDefinition.delete({ where: { id: fieldId } });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'CUSTOM_FIELD_DELETED',
+      entityType: 'CustomFieldDefinition',
+      entityId: fieldId,
+      beforeJson: { fieldKey: existing.fieldKey, label: existing.label },
+    });
+    return { deleted: true, id: fieldId };
+  }
+
   // ---- Partners Management (Phase 7.11) ----
   async listPartners(tenantId: string) {
     return this.prisma.partner.findMany({
@@ -571,6 +698,64 @@ export class ConfigCenterService {
       afterJson: { isActive },
     });
     return updated;
+  }
+
+  async updatePartner(
+    tenantId: string,
+    actorId: string,
+    partnerId: string,
+    input: {
+      name?: string;
+      companyName?: string;
+      country?: string;
+      phone?: string;
+      partnerCategory?: string;
+      commissionAgreement?: string;
+    },
+  ) {
+    const existing = await this.prisma.partner.findFirst({
+      where: { id: partnerId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Partner not found');
+    const updated = await this.prisma.partner.update({
+      where: { id: partnerId },
+      data: {
+        ...(input.name ? { name: input.name.trim() } : {}),
+        ...(input.companyName !== undefined ? { companyName: input.companyName.trim() || null } : {}),
+        ...(input.country !== undefined ? { country: input.country.trim() || null } : {}),
+        ...(input.phone !== undefined ? { phone: input.phone.trim() || null } : {}),
+        ...(input.partnerCategory ? { partnerCategory: input.partnerCategory } : {}),
+        ...(input.commissionAgreement !== undefined
+          ? { commissionAgreement: input.commissionAgreement.trim() || null }
+          : {}),
+      },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'PARTNER_UPDATED',
+      entityType: 'Partner',
+      entityId: partnerId,
+      afterJson: input,
+    });
+    return updated;
+  }
+
+  async deletePartner(tenantId: string, actorId: string, partnerId: string) {
+    const existing = await this.prisma.partner.findFirst({
+      where: { id: partnerId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Partner not found');
+    await this.prisma.partner.delete({ where: { id: partnerId } });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'PARTNER_DELETED',
+      entityType: 'Partner',
+      entityId: partnerId,
+      beforeJson: { name: existing.name },
+    });
+    return { deleted: true, id: partnerId };
   }
 
   // ---- System Settings Engine (Phase 20) ----

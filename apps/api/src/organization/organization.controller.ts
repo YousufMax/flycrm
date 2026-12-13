@@ -2,23 +2,33 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Param,
   Patch,
   Post,
+  Put,
   Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionAction, updateBranchSchema } from '@fly-foreign/shared';
-import { IsOptional, IsString, MinLength } from 'class-validator';
+import {
+  IsArray,
+  IsBoolean,
+  IsNumber,
+  IsObject,
+  IsOptional,
+  IsString,
+  MinLength,
+} from 'class-validator';
 import { Request } from 'express';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
-import { OrganizationService } from './organization.service';
+import { BranchCustomizationConfig, OrganizationService } from './organization.service';
 
 class CreateCompanyDto {
   @IsString()
@@ -50,6 +60,36 @@ class CreateCompanyDto {
   primaryColor?: string;
 }
 
+class UpdateCompanyDto {
+  @IsOptional()
+  @IsString()
+  legalName?: string;
+
+  @IsOptional()
+  @IsString()
+  brandName?: string;
+
+  @IsOptional()
+  @IsString()
+  baseCurrency?: string;
+
+  @IsOptional()
+  @IsString()
+  taxRegistrationNo?: string | null;
+
+  @IsOptional()
+  @IsString()
+  invoicePrefix?: string;
+
+  @IsOptional()
+  @IsString()
+  primaryColor?: string;
+
+  @IsOptional()
+  @IsString()
+  logoUrl?: string | null;
+}
+
 class CreateBranchDto {
   @IsString()
   companyId: string;
@@ -74,6 +114,93 @@ class CreateBranchDto {
   @IsOptional()
   @IsString()
   timezone?: string;
+
+  @IsOptional()
+  @IsObject()
+  customization?: Partial<BranchCustomizationConfig>;
+}
+
+class UpdateBranchCustomizationDto {
+  @IsOptional()
+  @IsString()
+  branchType?: string;
+
+  @IsOptional()
+  @IsString()
+  managerEmployeeId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  managerName?: string | null;
+
+  @IsOptional()
+  @IsString()
+  contactPhone?: string;
+
+  @IsOptional()
+  @IsString()
+  whatsappNumber?: string;
+
+  @IsOptional()
+  @IsString()
+  contactEmail?: string;
+
+  @IsOptional()
+  @IsString()
+  customInvoicePrefix?: string;
+
+  @IsOptional()
+  @IsString()
+  receiptFooterNote?: string;
+
+  @IsOptional()
+  @IsNumber()
+  monthlyRevenueTarget?: number;
+
+  @IsOptional()
+  @IsString()
+  officeStartTime?: string;
+
+  @IsOptional()
+  @IsString()
+  officeEndTime?: string;
+
+  @IsOptional()
+  @IsNumber()
+  breakMinutes?: number;
+
+  @IsOptional()
+  @IsNumber()
+  graceMinutes?: number;
+
+  @IsOptional()
+  @IsString()
+  weeklyHoliday?: string;
+
+  @IsOptional()
+  @IsArray()
+  enabledCategories?: string[];
+
+  @IsOptional()
+  @IsBoolean()
+  allowWalkInQueue?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  autoAssignRoundRobin?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  allowBranchDiscountOverride?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  requirePassportCustodyPhoto?: boolean;
+}
+
+class SetBranchStatusDto {
+  @IsBoolean()
+  isActive: boolean;
 }
 
 class CreateDepartmentDto {
@@ -87,6 +214,55 @@ class CreateDepartmentDto {
   @IsString()
   @MinLength(2)
   name: string;
+}
+
+class UpdateDepartmentDto {
+  @IsOptional()
+  @IsString()
+  code?: string;
+
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
+}
+
+class CreateDesignationDto {
+  @IsString()
+  companyId: string;
+
+  @IsString()
+  @MinLength(2)
+  code: string;
+
+  @IsString()
+  @MinLength(2)
+  title: string;
+
+  @IsOptional()
+  @IsNumber()
+  level?: number;
+}
+
+class UpdateDesignationDto {
+  @IsOptional()
+  @IsString()
+  code?: string;
+
+  @IsOptional()
+  @IsString()
+  title?: string;
+
+  @IsOptional()
+  @IsNumber()
+  level?: number;
+
+  @IsOptional()
+  @IsBoolean()
+  isActive?: boolean;
 }
 
 @ApiTags('Organization')
@@ -110,6 +286,17 @@ export class OrganizationController {
     return this.orgService.listBranches(req.user.tenantId, companyId);
   }
 
+  @Post('branches')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('organization', PermissionAction.CREATE)
+  createBranch(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body() body: CreateBranchDto,
+  ) {
+    return this.orgService.createBranch(req.user.tenantId, req.user.userId, body);
+  }
+
   @Patch('branches/:id')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RbacGuard)
@@ -117,13 +304,68 @@ export class OrganizationController {
   updateBranch(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
-    @Body() rawBody: unknown,
+    @Body() rawBody: Record<string, unknown>,
   ) {
-    const parsed = updateBranchSchema.safeParse(rawBody);
+    const { code, ...rest } = rawBody ?? {};
+    const parsed = updateBranchSchema.safeParse(rest);
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
     }
-    return this.orgService.updateBranch(req.user.tenantId, req.user.userId, id, parsed.data);
+    return this.orgService.updateBranch(req.user.tenantId, req.user.userId, id, {
+      ...parsed.data,
+      ...(typeof code === 'string' && code.trim().length >= 2 ? { code: code.trim() } : {}),
+    });
+  }
+
+  @Patch('branches/:id/status')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('organization', PermissionAction.EDIT)
+  setBranchStatus(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: SetBranchStatusDto,
+  ) {
+    return this.orgService.setBranchStatus(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      Boolean(body?.isActive),
+    );
+  }
+
+  @Put('branches/:id/customization')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('organization', PermissionAction.EDIT)
+  updateBranchCustomization(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: UpdateBranchCustomizationDto,
+  ) {
+    return this.orgService.updateBranchCustomization(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body,
+    );
+  }
+
+  @Delete('branches/:id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('organization', PermissionAction.DELETE)
+  deleteBranch(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Query('reassignToBranchId') reassignToBranchId?: string,
+  ) {
+    return this.orgService.deleteBranch(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      reassignToBranchId,
+    );
   }
 
   @Get('companies')
@@ -145,15 +387,16 @@ export class OrganizationController {
     return this.orgService.createCompany(req.user.tenantId, req.user.userId, body);
   }
 
-  @Post('branches')
+  @Patch('companies/:id')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RbacGuard)
-  @RequirePermission('organization', PermissionAction.CREATE)
-  createBranch(
+  @RequirePermission('organization', PermissionAction.EDIT)
+  updateCompany(
     @Req() req: Request & { user: AuthenticatedUser },
-    @Body() body: CreateBranchDto,
+    @Param('id') id: string,
+    @Body() body: UpdateCompanyDto,
   ) {
-    return this.orgService.createBranch(req.user.tenantId, req.user.userId, body);
+    return this.orgService.updateCompany(req.user.tenantId, req.user.userId, id, body);
   }
 
   @Get('companies/:companyId/departments')
@@ -176,5 +419,73 @@ export class OrganizationController {
     @Body() body: CreateDepartmentDto,
   ) {
     return this.orgService.createDepartment(req.user.tenantId, req.user.userId, body);
+  }
+
+  @Patch('departments/:id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('organization', PermissionAction.EDIT)
+  updateDepartment(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: UpdateDepartmentDto,
+  ) {
+    return this.orgService.updateDepartment(req.user.tenantId, req.user.userId, id, body);
+  }
+
+  @Delete('departments/:id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('organization', PermissionAction.DELETE)
+  deleteDepartment(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.orgService.deleteDepartment(req.user.tenantId, req.user.userId, id);
+  }
+
+  @Get('companies/:companyId/designations')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('organization', PermissionAction.VIEW)
+  listDesignations(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('companyId') companyId: string,
+  ) {
+    return this.orgService.listDesignations(req.user.tenantId, companyId);
+  }
+
+  @Post('designations')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('organization', PermissionAction.CREATE)
+  createDesignation(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body() body: CreateDesignationDto,
+  ) {
+    return this.orgService.createDesignation(req.user.tenantId, req.user.userId, body);
+  }
+
+  @Patch('designations/:id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('organization', PermissionAction.EDIT)
+  updateDesignation(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: UpdateDesignationDto,
+  ) {
+    return this.orgService.updateDesignation(req.user.tenantId, req.user.userId, id, body);
+  }
+
+  @Delete('designations/:id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('organization', PermissionAction.DELETE)
+  deleteDesignation(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.orgService.deleteDesignation(req.user.tenantId, req.user.userId, id);
   }
 }

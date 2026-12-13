@@ -36,17 +36,120 @@ export class FinanceController {
     private readonly auditService: AuditService,
   ) {}
 
+  @Get('ledger-categories')
+  @RequirePermission('income_expenses', PermissionAction.VIEW)
+  async getLedgerCategories(@Req() req: Request & { user: AuthenticatedUser }) {
+    const defaultExpense = [
+      'Office Rent',
+      'Electricity & Internet',
+      'Staff Salary & Bonus',
+      'Marketing & Ads',
+      'Embassy / Vendor Payment',
+      'Office Supplies & Printing',
+      'Staff Refreshment',
+      'Transport & Courier',
+      'Maintenance & Repairs',
+      'Software & Server',
+    ];
+    const defaultIncome = [
+      'Consultancy Fee',
+      'Document Attestation',
+      'Express Processing Fee',
+      'Commission Received',
+      'Service Charge',
+    ];
+    const setting = await this.prisma.systemSetting.findUnique({
+      where: {
+        tenantId_settingKey: {
+          tenantId: req.user.tenantId,
+          settingKey: 'FINANCE_LEDGER_CATEGORIES',
+        },
+      },
+    });
+    const saved = (setting?.valueJson ?? {}) as {
+      expenseCategories?: string[];
+      incomeCategories?: string[];
+    };
+    return {
+      expenseCategories:
+        Array.isArray(saved.expenseCategories) && saved.expenseCategories.length > 0
+          ? saved.expenseCategories
+          : defaultExpense,
+      incomeCategories:
+        Array.isArray(saved.incomeCategories) && saved.incomeCategories.length > 0
+          ? saved.incomeCategories
+          : defaultIncome,
+    };
+  }
+
+  @Post('ledger-categories')
+  @RequirePermission('accounting', PermissionAction.CREATE)
+  async saveLedgerCategories(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body()
+    body: {
+      expenseCategories: string[];
+      incomeCategories: string[];
+    },
+  ) {
+    const cleanList = (arr: unknown) =>
+      Array.from(
+        new Set(
+          (Array.isArray(arr) ? arr : [])
+            .map((x) => String(x || '').trim())
+            .filter((x) => x.length >= 2 && x.toUpperCase() !== 'CUSTOM'),
+        ),
+      );
+    const valueJson = {
+      expenseCategories: cleanList(body.expenseCategories),
+      incomeCategories: cleanList(body.incomeCategories),
+    };
+    await this.prisma.systemSetting.upsert({
+      where: {
+        tenantId_settingKey: {
+          tenantId: req.user.tenantId,
+          settingKey: 'FINANCE_LEDGER_CATEGORIES',
+        },
+      },
+      update: {
+        valueJson: valueJson as unknown as Prisma.InputJsonValue,
+        updatedById: req.user.userId,
+      },
+      create: {
+        tenantId: req.user.tenantId,
+        settingKey: 'FINANCE_LEDGER_CATEGORIES',
+        valueJson: valueJson as unknown as Prisma.InputJsonValue,
+        updatedById: req.user.userId,
+      },
+    });
+    return valueJson;
+  }
+
   @Get('journals')
-  @RequirePermission('accounting', PermissionAction.VIEW)
-  listJournals(@Req() req: Request & { user: AuthenticatedUser }) {
-    return this.prisma.journalEntry.findMany({
+  @RequirePermission('income_expenses', PermissionAction.VIEW)
+  async listJournals(@Req() req: Request & { user: AuthenticatedUser }) {
+    const canSeePayroll =
+      Boolean(req.user.isOwnership) ||
+      (req.user.permissions ?? []).some(
+        (p) =>
+          (p.resource === 'payroll' || p.resource === 'finance' || p.resource === '*') &&
+          p.action === PermissionAction.VIEW,
+      );
+    const list = await this.prisma.journalEntry.findMany({
       where: { tenantId: req.user.tenantId },
       include: {
         lines: { include: { account: true } },
       },
       orderBy: { createdAt: 'desc' },
-      take: 100,
+      take: 150,
     });
+    if (canSeePayroll) return list;
+    // Protect coworker salary privacy in read-only expense transparency view
+    return list.filter(
+      (j) =>
+        !String(j.description || '').toLowerCase().includes('staff salary payout') &&
+        !(j.lines ?? []).some((l) => l.account?.code === '5000-SALARY'),
+    );
   }
 
   @Post('quick-entry')
@@ -61,15 +164,24 @@ export class FinanceController {
       amount: string;
       entryDate?: string;
       description?: string;
+      branchId?: string;
+      saveCustomCategory?: boolean;
     },
   ) {
     const amt = new Prisma.Decimal(body.amount || '0');
     if (amt.lte(0)) {
       throw new BadRequestException('Amount must be greater than zero.');
     }
-    const branch = await this.prisma.branch.findFirst({
-      where: { tenantId: req.user.tenantId },
-    });
+    const branch =
+      (body.branchId
+        ? await this.prisma.branch.findFirst({
+            where: { id: body.branchId, tenantId: req.user.tenantId, deletedAt: null },
+          })
+        : null) ??
+      (await this.prisma.branch.findFirst({
+        where: { tenantId: req.user.tenantId, deletedAt: null },
+        orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
+      }));
     if (!branch) throw new NotFoundException('No company/branch found.');
     const companyId = branch.companyId;
 
@@ -81,8 +193,24 @@ export class FinanceController {
         .toUpperCase()
         .replace(/[^A-Z0-9]/g, '')
         .slice(0, 12) || 'GEN';
-    const targetCode = body.kind === 'INCOME' ? `4000-${catSlug}` : `5000-${catSlug}`;
-    const targetType = body.kind === 'INCOME' ? 'REVENUE' : 'EXPENSE';
+    const entryKind = body.kind === 'INCOME' ? 'INCOME' : 'EXPENSE';
+    const targetCode = entryKind === 'INCOME' ? `4000-${catSlug}` : `5000-${catSlug}`;
+    const targetType = entryKind === 'INCOME' ? 'REVENUE' : 'EXPENSE';
+
+    if (body.saveCustomCategory && catClean.length >= 2) {
+      const current = await this.getLedgerCategories(req);
+      if (entryKind === 'EXPENSE' && !current.expenseCategories.includes(catClean)) {
+        await this.saveLedgerCategories(req, {
+          expenseCategories: [...current.expenseCategories, catClean],
+          incomeCategories: current.incomeCategories,
+        });
+      } else if (entryKind === 'INCOME' && !current.incomeCategories.includes(catClean)) {
+        await this.saveLedgerCategories(req, {
+          expenseCategories: current.expenseCategories,
+          incomeCategories: [...current.incomeCategories, catClean],
+        });
+      }
+    }
 
     const [cashAcc, targetAcc] = await Promise.all([
       this.prisma.account.upsert({
@@ -110,7 +238,7 @@ export class FinanceController {
     ]);
 
     const lines: JournalLineInput[] =
-      body.kind === 'INCOME'
+      entryKind === 'INCOME'
         ? [
             { accountId: cashAcc.id, debit: amt.toString(), credit: '0' },
             { accountId: targetAcc.id, debit: '0', credit: amt.toString() },
@@ -120,13 +248,15 @@ export class FinanceController {
             { accountId: cashAcc.id, debit: '0', credit: amt.toString() },
           ];
 
+    const branchTag = branch.code ? `[${branch.code}] ` : '';
+
     return this.financeService.postJournalEntry(
       req.user.tenantId,
       req.user.userId,
       {
         companyId,
         entryDate: body.entryDate || new Date().toISOString().slice(0, 10),
-        description: `[${body.kind}] ${catClean} (${methodLabel})${body.description ? ` — ${body.description.trim()}` : ''}`,
+        description: `[${entryKind}] ${branchTag}${catClean} (${methodLabel})${body.description ? ` — ${body.description.trim()}` : ''}`,
         lines,
       },
     );
@@ -345,6 +475,31 @@ export class FinanceController {
     }));
   }
 
+  @Get('benefits')
+  @RequirePermission('payroll', PermissionAction.VIEW)
+  async listBiWeeklyBenefits(@Req() req: Request & { user: AuthenticatedUser }) {
+    const rows = await this.prisma.benefitClaim.findMany({
+      where: { tenantId: req.user.tenantId },
+      include: {
+        employee: {
+          select: {
+            id: true,
+            employeeCode: true,
+            fullName: true,
+            employmentLevel: true,
+            claimCycleDays: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
+    return rows.map((r) => ({
+      ...r,
+      claimedAmount: String(r.amount),
+    }));
+  }
+
   @Post('payroll/generate')
   @RequirePermission('payroll', PermissionAction.CREATE)
   async generatePayrollRun(
@@ -442,6 +597,111 @@ export class FinanceController {
     });
   }
 
+  @Post('payroll/items/:itemId/payout')
+  @RequirePermission('payroll', PermissionAction.EDIT)
+  async payoutSalaryItem(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('itemId') itemId: string,
+    @Body()
+    body: {
+      paymentMethod?: string;
+      referenceNo?: string;
+      remarks?: string;
+    },
+  ) {
+    const item = await this.prisma.payrollItem.findFirst({
+      where: { id: itemId },
+      include: { payrollRun: true },
+    });
+    if (!item || item.payrollRun.tenantId !== req.user.tenantId) {
+      throw new NotFoundException('Payroll item not found');
+    }
+    const existingSnap = (item.policySnapshot ?? {}) as Record<string, unknown>;
+    const alreadyPaid = existingSnap.payoutStatus === 'PAID';
+    const method = (body.paymentMethod || 'BANK_TRANSFER').trim().toUpperCase();
+    const paidAtIso = new Date().toISOString();
+
+    const nextSnap = {
+      ...existingSnap,
+      payoutStatus: 'PAID',
+      paymentMethod: method,
+      referenceNo: (body.referenceNo || '').trim() || `SAL-${item.payrollRun.periodMonth}-${Date.now().toString().slice(-4)}`,
+      remarks: (body.remarks || '').trim() || null,
+      paidAt: paidAtIso,
+      paidBy: req.user.username || req.user.userId,
+    };
+
+    const updated = await this.prisma.payrollItem.update({
+      where: { id: item.id },
+      data: {
+        policySnapshot: nextSnap as unknown as Prisma.InputJsonValue,
+      },
+      include: { payrollRun: true },
+    });
+
+    const emp = await this.prisma.employeeProfile.findUnique({
+      where: { id: item.employeeId },
+      select: { id: true, fullName: true, employeeCode: true, position: true, branchId: true },
+    });
+
+    // Auto-post balanced Double-Entry GL Expense for first-time payout
+    const netAmt = Number(item.netPayable ?? 0);
+    if (!alreadyPaid && netAmt > 0) {
+      const companyId = item.payrollRun.companyId;
+      const cashCode = `1010-${method.replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'CASH'}`;
+      const [cashAcc, salAcc] = await Promise.all([
+        this.prisma.account.upsert({
+          where: { companyId_code: { companyId, code: cashCode } },
+          update: {},
+          create: {
+            tenantId: req.user.tenantId,
+            companyId,
+            code: cashCode,
+            name: `${method} Account`,
+            type: 'ASSET',
+          },
+        }),
+        this.prisma.account.upsert({
+          where: { companyId_code: { companyId, code: '5000-SALARY' } },
+          update: {},
+          create: {
+            tenantId: req.user.tenantId,
+            companyId,
+            code: '5000-SALARY',
+            name: 'Staff Salary Payout',
+            type: 'EXPENSE',
+          },
+        }),
+      ]);
+      await this.financeService.postJournalEntry(req.user.tenantId, req.user.userId, {
+        companyId,
+        entryDate: paidAtIso.slice(0, 10),
+        description: `[EXPENSE] Staff Salary Payout — ${emp?.fullName ?? 'Employee'} (${item.payrollRun.periodMonth}) [${method}]`,
+        lines: [
+          { accountId: salAcc.id, debit: netAmt.toFixed(2), credit: '0' },
+          { accountId: cashAcc.id, debit: '0', credit: netAmt.toFixed(2) },
+        ],
+      });
+    }
+
+    await this.auditService.log({
+      tenantId: req.user.tenantId,
+      actorId: req.user.userId,
+      action: 'SALARY_PAYOUT_COMPLETED',
+      entityType: 'PayrollItem',
+      entityId: item.id,
+      afterJson: {
+        employee: emp?.fullName ?? item.employeeId,
+        periodMonth: item.payrollRun.periodMonth,
+        netPayable: netAmt,
+        paymentMethod: method,
+        referenceNo: nextSnap.referenceNo,
+      },
+    });
+
+    return { ...updated, employee: emp };
+  }
+
   @Get('commissions')
   @RequirePermission('commissions', PermissionAction.VIEW)
   async listCommissions(
@@ -491,12 +751,60 @@ export class FinanceController {
   ) {
     const snap = await this.prisma.commissionSnapshot.findFirst({
       where: { id, tenantId: req.user.tenantId },
+      include: { serviceCase: { select: { caseCode: true, companyId: true } } },
     });
     if (!snap) throw new NotFoundException('Commission record not found');
-    return this.prisma.commissionSnapshot.update({
+    const updated = await this.prisma.commissionSnapshot.update({
       where: { id: snap.id },
       data: { status: 'SETTLED' },
     });
+
+    // Auto-post balanced Double-Entry GL Expense when settling for the first time
+    const amt = Number(snap.commissionAmt ?? 0);
+    if (snap.status !== 'SETTLED' && amt > 0 && snap.serviceCase?.companyId) {
+      const companyId = snap.serviceCase.companyId;
+      const emp = await this.prisma.employeeProfile.findFirst({
+        where: {
+          tenantId: req.user.tenantId,
+          OR: [{ id: snap.beneficiaryId }, { userId: snap.beneficiaryId }],
+        },
+        select: { fullName: true, employeeCode: true },
+      });
+      const [cashAcc, commAcc] = await Promise.all([
+        this.prisma.account.upsert({
+          where: { companyId_code: { companyId, code: '1010-CASH' } },
+          update: {},
+          create: {
+            tenantId: req.user.tenantId,
+            companyId,
+            code: '1010-CASH',
+            name: 'CASH Account',
+            type: 'ASSET',
+          },
+        }),
+        this.prisma.account.upsert({
+          where: { companyId_code: { companyId, code: '5000-COMMISSION' } },
+          update: {},
+          create: {
+            tenantId: req.user.tenantId,
+            companyId,
+            code: '5000-COMMISSION',
+            name: 'Staff Commission Payout',
+            type: 'EXPENSE',
+          },
+        }),
+      ]);
+      await this.financeService.postJournalEntry(req.user.tenantId, req.user.userId, {
+        companyId,
+        entryDate: new Date().toISOString().slice(0, 10),
+        description: `[EXPENSE] Commission Payout — ${emp?.fullName ?? 'Staff'} (${snap.serviceCase.caseCode})`,
+        lines: [
+          { accountId: commAcc.id, debit: amt.toFixed(2), credit: '0' },
+          { accountId: cashAcc.id, debit: '0', credit: amt.toFixed(2) },
+        ],
+      });
+    }
+    return updated;
   }
 
   @Post('commissions/split')
@@ -801,7 +1109,7 @@ export class FinanceController {
 
     const grossProfit = totalSalesRevenue - totalSupplierCost;
     const netProfit =
-      grossProfit + glOtherIncome - glOperatingExpenses - totalCommissions;
+      grossProfit + glOtherIncome - glOperatingExpenses - totalCommissions - totalRefunds;
 
     const branchReports = branches.map((b) => {
       const bCases = cases.filter((c) => c.branchId === b.id);

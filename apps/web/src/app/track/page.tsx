@@ -49,6 +49,7 @@ interface TrackResult {
   applicationType: string;
   clientName: string;
   customerCode: string | null;
+  requiresPhoneVerification?: boolean;
   updatedAt: string;
   timeline: Array<{
     id: string;
@@ -181,7 +182,9 @@ function PublicTrackerInner() {
             <input
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
-              placeholder="Phone last 4 (opt.)"
+              maxLength={15}
+              placeholder="Last 4 digits of phone"
+              aria-label="Last 4 digits of phone for privacy verification"
               className="h-11 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 text-sm outline-none focus:border-[#E2136E] focus:bg-white"
             />
             <button
@@ -289,7 +292,17 @@ function PublicTrackerInner() {
                   <FileText className="h-4 w-4 text-[#E2136E]" />
                   Billing &amp; Verification
                 </h3>
-                {result.billing && (result.billing.invoiceNumber || result.billing.totalAmount > 0) ? (
+                {result.requiresPhoneVerification ? (
+                  <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900">
+                    <div className="flex items-center gap-2 font-bold">
+                      <ShieldCheck className="h-4 w-4 text-amber-600" />
+                      Privacy Protected — Phone Verification Required
+                    </div>
+                    <p className="mt-1.5 text-[11.5px] text-amber-800">
+                      To protect customer privacy, full name, invoice amounts, and QR certificate are hidden. Enter the last 4 digits of your registered phone number in the search bar above and click <strong>Track Status</strong> to unlock.
+                    </p>
+                  </div>
+                ) : result.billing && (result.billing.invoiceNumber || result.billing.totalAmount > 0) ? (
                   <div className="space-y-3 text-xs">
                     {result.billing.invoiceNumber && (
                       <div className="flex justify-between rounded-xl bg-slate-50 px-3.5 py-2.5">

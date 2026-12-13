@@ -9,12 +9,14 @@ import {
 } from '@/components/admin/AdminConfigExtrasTabs';
 import {
   CheckCircle2,
+  Edit3,
   FileText,
   Layers,
   Plus,
   RefreshCw,
   Settings,
   Sliders,
+  Trash2,
 } from 'lucide-react';
 
 const API_BASE =
@@ -73,6 +75,7 @@ export default function AdminConfigPage() {
   const [catDesc, setCatDesc] = useState('');
 
   // Add Custom Field form
+  const [editingFieldId, setEditingFieldId] = useState<string | null>(null);
   const [fieldKey, setFieldKey] = useState('');
   const [fieldLabel, setFieldLabel] = useState('');
   const [fieldType, setFieldType] = useState('TEXT');
@@ -172,26 +175,47 @@ export default function AdminConfigPage() {
 
   const addCustomField = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedCategory || !fieldKey.trim() || !fieldLabel.trim()) return;
-    const res = await fetch(
-      `${API_BASE}/config-center/categories/${selectedCategory.id}/fields`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          fieldKey: fieldKey.trim().toLowerCase().replace(/\s+/g, '_'),
-          label: fieldLabel.trim(),
-          fieldType,
-          isRequired: fieldRequired,
-          invoiceVisible: fieldInvoiceVisible,
-        }),
-      },
-    );
+    if (!selectedCategory || !fieldLabel.trim() || (!editingFieldId && !fieldKey.trim())) return;
+    const url = editingFieldId
+      ? `${API_BASE}/config-center/fields/${editingFieldId}`
+      : `${API_BASE}/config-center/categories/${selectedCategory.id}/fields`;
+    const res = await fetch(url, {
+      method: editingFieldId ? 'PATCH' : 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify(
+        editingFieldId
+          ? {
+              label: fieldLabel.trim(),
+              fieldType,
+              isRequired: fieldRequired,
+            }
+          : {
+              fieldKey: fieldKey.trim().toLowerCase().replace(/\s+/g, '_'),
+              label: fieldLabel.trim(),
+              fieldType,
+              isRequired: fieldRequired,
+              invoiceVisible: fieldInvoiceVisible,
+            },
+      ),
+    });
     if (res.ok) {
+      setEditingFieldId(null);
       setFieldKey('');
       setFieldLabel('');
-      setNotice('Custom field added to category.');
+      setNotice(editingFieldId ? 'Custom field updated.' : 'Custom field added to category.');
+      await loadCategories();
+    }
+  };
+
+  const deleteCustomField = async (fieldId: string, label: string) => {
+    if (!window.confirm(`Delete custom field "${label}"?`)) return;
+    const res = await fetch(`${API_BASE}/config-center/fields/${fieldId}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (res.ok) {
+      setNotice(`Deleted custom field "${label}".`);
       await loadCategories();
     }
   };
@@ -476,7 +500,7 @@ export default function AdminConfigPage() {
                 <select
                   value={fieldType}
                   onChange={(e) => setFieldType(e.target.value)}
-                  className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
+                  className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 py-0 text-xs text-slate-900 leading-9"
                 >
                   <option value="TEXT">Text</option>
                   <option value="TEXTAREA">Long Text</option>
@@ -510,7 +534,7 @@ export default function AdminConfigPage() {
                   className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
                 >
                   <Plus className="h-3.5 w-3.5" />
-                  Add Field
+                  {editingFieldId ? 'Update Field' : 'Add Field'}
                 </button>
               </form>
 
@@ -523,13 +547,14 @@ export default function AdminConfigPage() {
                       <th className="px-4 py-3 font-semibold">Type</th>
                       <th className="px-4 py-3 font-semibold">Required</th>
                       <th className="px-4 py-3 font-semibold">Invoice</th>
+                      <th className="px-4 py-3 text-right font-semibold">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {selectedCategory.customFields.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={5}
+                          colSpan={6}
                           className="px-4 py-8 text-center text-slate-400"
                         >
                           No custom fields configured for {selectedCategory.name} yet.
@@ -550,6 +575,33 @@ export default function AdminConfigPage() {
                           </td>
                           <td className="px-4 py-3">
                             {f.invoiceVisible ? 'Shown' : 'Hidden'}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingFieldId(f.id);
+                                  setFieldKey(f.fieldKey);
+                                  setFieldLabel(f.label);
+                                  setFieldType(f.fieldType);
+                                  setFieldRequired(f.isRequired);
+                                  setFieldInvoiceVisible(f.invoiceVisible);
+                                }}
+                                className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:border-[#E2136E] hover:text-[#E2136E]"
+                                title="Edit field"
+                              >
+                                <Edit3 className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deleteCustomField(f.id, f.label)}
+                                className="rounded-lg border border-rose-200 p-1.5 text-rose-600 hover:bg-rose-50"
+                                title="Delete field"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       ))
@@ -590,7 +642,7 @@ export default function AdminConfigPage() {
                   placeholder="Formats (PDF,JPG)"
                   className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
                 />
-                <div className="flex items-center gap-2 text-xs text-slate-700">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
                   <input
                     type="number"
                     min={1}
@@ -599,14 +651,14 @@ export default function AdminConfigPage() {
                     onChange={(e) => setTplMaxMb(Number(e.target.value))}
                     className="h-9 w-16 rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs"
                   />
-                  <span>MB</span>
-                  <label className="inline-flex items-center gap-1">
+                  <span className="font-semibold text-slate-600">MB Max</span>
+                  <label className="inline-flex items-center gap-1.5 font-medium">
                     <input
                       type="checkbox"
                       checked={tplHasExpiry}
                       onChange={(e) => setTplHasExpiry(e.target.checked)}
                     />
-                    Expiry
+                    Track Expiry
                   </label>
                 </div>
                 <button

@@ -84,7 +84,8 @@ export class EmployeesService {
         branch: branchMap.get(emp.branchId) ?? null,
         contractType: emp.contractTypeId ? contractTypeMap.get(emp.contractTypeId) ?? null : null,
         daysUntilExpiry,
-        expiringSoon: daysUntilExpiry !== null && daysUntilExpiry <= 30,
+        isExpired: daysUntilExpiry !== null && daysUntilExpiry < 0,
+        expiringSoon: daysUntilExpiry !== null && daysUntilExpiry >= 0 && daysUntilExpiry <= 30,
         commissionBalance: commMap.get(emp.id) ?? 0,
       };
     });
@@ -718,13 +719,15 @@ export class EmployeesService {
   }
 
   async listExpiringContracts(tenantId: string, withinDays = 30) {
-    const cutoff = new Date();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const cutoff = new Date(today);
     cutoff.setDate(cutoff.getDate() + withinDays);
     return this.prisma.employeeProfile.findMany({
       where: {
         tenantId,
         isActive: true,
-        contractEndDate: { lte: cutoff },
+        contractEndDate: { gte: today, lte: cutoff },
       },
       orderBy: { contractEndDate: 'asc' },
     });

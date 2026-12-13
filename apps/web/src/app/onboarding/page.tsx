@@ -61,6 +61,7 @@ const AGENT_CATEGORIES = new Set<UserCategory>([
 interface EmergencyContactState {
   name: string;
   relationship: string;
+  customRelationship?: string;
   phone: string;
   whatsappSame: boolean;
   whatsapp: string;
@@ -104,6 +105,7 @@ export default function OnboardingPage() {
   const [nidOrPassport, setNidOrPassport] = useState('');
   const [nationality, setNationality] = useState('Bangladeshi');
   const [educationLevel, setEducationLevel] = useState("Bachelor's Degree");
+  const [customEducationLevel, setCustomEducationLevel] = useState('');
   const [presentAddress, setPresentAddress] = useState('');
   const [permanentSameAsPresent, setPermanentSameAsPresent] = useState(false);
   const [permanentAddress, setPermanentAddress] = useState('');
@@ -113,7 +115,9 @@ export default function OnboardingPage() {
     UserCategory.EMPLOYEE,
   );
   const [departmentName, setDepartmentName] = useState('HR & Administration');
+  const [customDepartmentName, setCustomDepartmentName] = useState('');
   const [jobCategory, setJobCategory] = useState('Operations & Visa');
+  const [customJobCategory, setCustomJobCategory] = useState('');
   const [position, setPosition] = useState('Executive Officer');
   const [reportingManager, setReportingManager] = useState('');
   const [hasReference, setHasReference] = useState(false);
@@ -125,6 +129,7 @@ export default function OnboardingPage() {
   const [commissionCategory, setCommissionCategory] = useState(
     'Air Ticket & Visa Commission',
   );
+  const [customCommissionCat, setCustomCommissionCat] = useState('');
   const [employmentLevel, setEmploymentLevel] = useState<EmploymentLevel>(
     EmploymentLevel.LEVEL_1,
   );
@@ -147,7 +152,8 @@ export default function OnboardingPage() {
 
   // Step 3: Nominee & Emergency Contacts
   const [nomineeName, setNomineeName] = useState('');
-  const [nomineeRelation, setNomineeRelation] = useState('');
+  const [nomineeRelation, setNomineeRelation] = useState('Father');
+  const [nomineeCustomRelation, setNomineeCustomRelation] = useState('');
   const [nomineeContact, setNomineeContact] = useState('');
   const [nomineeNid, setNomineeNid] = useState('');
   const [nomineeAddress, setNomineeAddress] = useState('');
@@ -178,7 +184,9 @@ export default function OnboardingPage() {
   const [accountHolderName, setAccountHolderName] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [accountType, setAccountType] = useState('SAVINGS');
+  const [customAccountType, setCustomAccountType] = useState('');
   const [selectedDegree, setSelectedDegree] = useState('HSC');
+  const [customDegreeName, setCustomDegreeName] = useState('');
   const [eduFiles, setEduFiles] = useState<EducationUploadItem[]>([]);
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -405,9 +413,16 @@ export default function OnboardingPage() {
 
   const handleEduFileAdd = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
+    const resolvedDeg =
+      (selectedDegree === 'OTHER' || selectedDegree === '__CUSTOM__') &&
+      customDegreeName.trim()
+        ? customDegreeName.trim()
+        : selectedDegree === '__CUSTOM__'
+          ? 'OTHER'
+          : selectedDegree;
     const nextItems: EducationUploadItem[] = Array.from(fileList).map((f) => ({
       id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-      degreeType: selectedDegree,
+      degreeType: resolvedDeg,
       fileName: f.name,
       fileSizeKb: Math.max(1, Math.round(f.size / 1024)),
       file: f,
@@ -461,10 +476,21 @@ export default function OnboardingPage() {
       permanentAddress: resolvedPermanentAddress,
       nationality,
       nidOrPassport,
-      educationLevel,
+      educationLevel:
+        educationLevel === '__CUSTOM__'
+          ? customEducationLevel.trim() || 'Other'
+          : educationLevel,
       employeeCategory: selectedCategory,
-      departmentName: !isAgentRole ? departmentName : undefined,
-      jobCategory: !isAgentRole ? jobCategory : 'Agent / Partner',
+      departmentName: !isAgentRole
+        ? departmentName === '__CUSTOM__'
+          ? customDepartmentName.trim() || 'General'
+          : departmentName
+        : undefined,
+      jobCategory: !isAgentRole
+        ? jobCategory === '__CUSTOM__'
+          ? customJobCategory.trim() || 'Operations'
+          : jobCategory
+        : 'Agent / Partner',
       position: !isAgentRole ? position : selectedCategory,
       reportingManager: !isAgentRole && reportingManager ? reportingManager : undefined,
       hasReference,
@@ -477,22 +503,38 @@ export default function OnboardingPage() {
       joiningDate,
       probationMonths: Number(probationMonths),
       agentLocation: isAgentRole ? agentLocation : undefined,
-      commissionCategory: isAgentRole ? commissionCategory : undefined,
+      commissionCategory: isAgentRole
+        ? commissionCategory === '__CUSTOM__'
+          ? customCommissionCat.trim() || 'Custom Commission'
+          : commissionCategory
+        : undefined,
       nomineeName,
-      nomineeRelation,
+      nomineeRelation:
+        nomineeRelation === 'Other' || nomineeRelation === '__CUSTOM__'
+          ? nomineeCustomRelation.trim() || 'Other'
+          : nomineeRelation,
       nomineeNid,
       nomineeContact,
       nomineeAddress,
       nomineeWhatsappCountryCode,
       nomineeWhatsappNumber,
       nomineeOtherInfo: nomineeOtherInfo || undefined,
-      emergencyContacts: [emergency1, emergency2],
+      emergencyContacts: [emergency1, emergency2].map((ec) => ({
+        ...ec,
+        relationship:
+          ec.relationship === 'OTHER' || ec.relationship === '__CUSTOM__'
+            ? (ec.customRelationship ?? '').trim() || 'OTHER'
+            : ec.relationship,
+      })),
       bankName,
       bankBranch,
       routingNumber,
       accountHolderName,
       accountNumber,
-      accountType,
+      accountType:
+        accountType === '__CUSTOM__'
+          ? customAccountType.trim() || 'OTHER'
+          : accountType,
       documents: eduFiles.map((f) => ({
         documentType: 'EDUCATIONAL_CERTIFICATE',
         degreeType: f.degreeType,
@@ -606,17 +648,33 @@ export default function OnboardingPage() {
             required
             value={state.relationship}
             onChange={(e) => setState({ ...state, relationship: e.target.value })}
-            className={selectCls}
+            className={`${selectCls} py-0 leading-10`}
           >
-            <option value="">Select Relationship</option>
-            <option value="FATHER">Father</option>
-            <option value="MOTHER">Mother</option>
-            <option value="SPOUSE">Spouse</option>
-            <option value="BROTHER">Brother</option>
-            <option value="SISTER">Sister</option>
-            <option value="GUARDIAN">Legal Guardian</option>
-            <option value="OTHER">Other</option>
+            <option value="">{locale === LocaleCode.BN ? 'সম্পর্ক নির্বাচন করুন' : 'Select Relationship'}</option>
+            <option value="FATHER">{locale === LocaleCode.BN ? 'বাবা (Father)' : 'Father'}</option>
+            <option value="MOTHER">{locale === LocaleCode.BN ? 'মা (Mother)' : 'Mother'}</option>
+            <option value="SPOUSE">{locale === LocaleCode.BN ? 'স্বামী/স্ত্রী (Spouse)' : 'Spouse'}</option>
+            <option value="BROTHER">{locale === LocaleCode.BN ? 'ভাই (Brother)' : 'Brother'}</option>
+            <option value="SISTER">{locale === LocaleCode.BN ? 'বোন (Sister)' : 'Sister'}</option>
+            <option value="GUARDIAN">{locale === LocaleCode.BN ? 'অভিভাবক (Legal Guardian)' : 'Legal Guardian'}</option>
+            <option value="OTHER">{locale === LocaleCode.BN ? 'অন্যান্য (Other)' : 'Other'}</option>
+            <option value="__CUSTOM__">{locale === LocaleCode.BN ? '+ কাস্টম সম্পর্ক লিখুন...' : '+ Custom Relationship...'}</option>
           </select>
+          {(state.relationship === 'OTHER' || state.relationship === '__CUSTOM__') && (
+            <Input
+              required
+              placeholder={
+                locale === LocaleCode.BN
+                  ? 'কাস্টম সম্পর্ক লিখুন (যেমন: চাচা, বন্ধু)...'
+                  : 'Type custom relationship (e.g. Uncle, Friend)...'
+              }
+              value={state.customRelationship ?? ''}
+              onChange={(e) =>
+                setState({ ...state, customRelationship: e.target.value })
+              }
+              className="mt-1.5 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+            />
+          )}
         </div>
         <div className="space-y-1.5">
           <Label className="text-slate-700">{t.phoneNumber}</Label>
@@ -992,19 +1050,19 @@ export default function OnboardingPage() {
         className="mx-auto max-w-4xl overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-2xl shadow-slate-200/70"
       >
         {/* Minimal Premium Top Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-100 bg-white px-6 py-5 sm:px-10">
-          <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-4 sm:px-10 sm:py-5">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
             <img
               src="/assets/fly-foreign-logo-wide.png"
               alt="Fly Foreign Logo"
-              className="-my-2 h-16 w-auto object-contain sm:h-20"
+              className="-my-2 h-14 w-auto object-contain sm:h-20"
             />
-            <div className="border-l border-slate-200 pl-4">
-              <div className="flex items-center gap-2.5">
-                <h1 className="text-lg font-extrabold tracking-tight text-slate-900">
+            <div className="border-slate-200 sm:border-l sm:pl-4">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-base font-extrabold tracking-tight text-slate-900 sm:text-lg">
                   {t.registrationTitle}
                 </h1>
-                <span className="rounded-full bg-[#E2136E]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#E2136E]">
+                <span className="whitespace-nowrap rounded-full bg-[#E2136E]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#E2136E]">
                   {t.stepLabel} {step} {t.ofLabel} {wizardSteps.length}
                 </span>
               </div>
@@ -1074,17 +1132,9 @@ export default function OnboardingPage() {
         </div>
 
         <form onSubmit={handleFinalSubmit} className="px-6 py-8 sm:px-10">
-          <AnimatePresence mode="wait">
             {/* STEP 1: PERSONAL INFORMATION */}
             {step === 1 && (
-              <motion.div
-                key="step1"
-                initial={{ opacity: 0, x: 16 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -16 }}
-                transition={{ duration: 0.25 }}
-                className="space-y-6"
-              >
+              <div className="space-y-6">
                 <div>
                   <h2 className="text-xl font-bold tracking-tight text-slate-900">
                     {t.personalHeading}
@@ -1094,8 +1144,9 @@ export default function OnboardingPage() {
 
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.firstName}</Label>
+                    <Label htmlFor="firstName" className="text-slate-700">{t.firstName}</Label>
                     <Input
+                      id="firstName"
                       required
                       placeholder={t.firstName}
                       value={firstName}
@@ -1104,8 +1155,9 @@ export default function OnboardingPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.lastName}</Label>
+                    <Label htmlFor="lastName" className="text-slate-700">{t.lastName}</Label>
                     <Input
+                      id="lastName"
                       required
                       placeholder={t.lastName}
                       value={lastName}
@@ -1114,16 +1166,18 @@ export default function OnboardingPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.fullNamePreview}</Label>
+                    <Label htmlFor="fullNamePreview" className="text-slate-700">{t.fullNamePreview}</Label>
                     <Input
+                      id="fullNamePreview"
                       readOnly
-                      value={`${firstName} ${lastName}`.trim() || 'Auto-generated'}
+                      value={`${firstName} ${lastName}`.trim() || (locale === LocaleCode.BN ? 'স্বয়ংক্রিয়ভাবে তৈরি' : 'Auto-generated')}
                       className="border-slate-200 bg-slate-50 text-slate-600"
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.dob}</Label>
+                    <Label htmlFor="dateOfBirth" className="text-slate-700">{t.dob}</Label>
                     <Input
+                      id="dateOfBirth"
                       required
                       type="date"
                       value={dateOfBirth}
@@ -1132,24 +1186,26 @@ export default function OnboardingPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.gender}</Label>
+                    <Label htmlFor="gender" className="text-slate-700">{t.gender}</Label>
                     <select
+                      id="gender"
                       aria-label={t.gender}
                       required
                       value={gender}
                       onChange={(e) =>
                         setGender(e.target.value as 'MALE' | 'FEMALE' | 'OTHER')
                       }
-                      className={selectCls}
+                      className={`${selectCls} py-0 leading-10`}
                     >
-                      <option value="MALE">Male</option>
-                      <option value="FEMALE">Female</option>
-                      <option value="OTHER">Other</option>
+                      <option value="MALE">{locale === LocaleCode.BN ? 'পুরুষ (Male)' : 'Male'}</option>
+                      <option value="FEMALE">{locale === LocaleCode.BN ? 'মহিলা (Female)' : 'Female'}</option>
+                      <option value="OTHER">{locale === LocaleCode.BN ? 'অন্যান্য (Other)' : 'Other'}</option>
                     </select>
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.emailAddress}</Label>
+                    <Label htmlFor="emailAddress" className="text-slate-700">{t.emailAddress}</Label>
                     <Input
+                      id="emailAddress"
                       required
                       type="email"
                       placeholder="name@flyforeign.com"
@@ -1228,19 +1284,34 @@ export default function OnboardingPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.educationLevelLabel}</Label>
+                    <Label htmlFor="educationLevel" className="text-slate-700">{t.educationLevelLabel}</Label>
                     <select
+                      id="educationLevel"
                       aria-label={t.educationLevelLabel}
                       value={educationLevel}
                       onChange={(e) => setEducationLevel(e.target.value)}
-                      className={selectCls}
+                      className={`${selectCls} py-0 leading-10`}
                     >
-                      <option value="SSC">SSC</option>
-                      <option value="HSC">HSC</option>
-                      <option value="Diploma">Diploma</option>
-                      <option value="Bachelor's Degree">Bachelor&apos;s Degree</option>
-                      <option value="Master's Degree">Master&apos;s Degree</option>
+                      <option value="SSC">{locale === LocaleCode.BN ? 'এসএসসি (SSC)' : 'SSC'}</option>
+                      <option value="HSC">{locale === LocaleCode.BN ? 'এইচএসসি (HSC)' : 'HSC'}</option>
+                      <option value="Diploma">{locale === LocaleCode.BN ? 'ডিপ্লোমা (Diploma)' : 'Diploma'}</option>
+                      <option value="Bachelor's Degree">{locale === LocaleCode.BN ? 'স্নাতক / অনার্স (Bachelor’s)' : "Bachelor's Degree"}</option>
+                      <option value="Master's Degree">{locale === LocaleCode.BN ? 'স্নাতকোত্তর (Master’s)' : "Master's Degree"}</option>
+                      <option value="__CUSTOM__">{locale === LocaleCode.BN ? '+ কাস্টম শিক্ষাগত যোগ্যতা...' : '+ Custom Qualification...'}</option>
                     </select>
+                    {educationLevel === '__CUSTOM__' && (
+                      <Input
+                        required
+                        placeholder={
+                          locale === LocaleCode.BN
+                            ? 'শিক্ষাগত যোগ্যতা লিখুন...'
+                            : 'Type custom qualification...'
+                        }
+                        value={customEducationLevel}
+                        onChange={(e) => setCustomEducationLevel(e.target.value)}
+                        className="mt-1.5 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                      />
+                    )}
                   </div>
                   <div className="space-y-1.5 sm:col-span-2">
                     <Label className="text-slate-700">{t.presentAddress}</Label>
@@ -1288,19 +1359,12 @@ export default function OnboardingPage() {
                     </div>
                   )}
                 </div>
-              </motion.div>
+              </div>
             )}
 
             {/* STEP 2: DYNAMIC JOB CATEGORY, CONTRACT & COMPENSATION */}
             {step === 2 && (
-              <motion.div
-                key="step2"
-                initial={{ opacity: 0, x: 16 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -16 }}
-                transition={{ duration: 0.25 }}
-                className="space-y-6"
-              >
+              <div className="space-y-6">
                 <div>
                   <h2 className="text-xl font-bold tracking-tight text-slate-900">
                     {t.empHeading}
@@ -1310,20 +1374,23 @@ export default function OnboardingPage() {
 
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.jobCategory}</Label>
+                    <Label htmlFor="accountRoleType" className="text-slate-700">
+                      {locale === LocaleCode.BN ? 'অ্যাকাউন্টের ধরন' : 'Account Role Type'}
+                    </Label>
                     <select
-                      aria-label={t.jobCategory}
+                      id="accountRoleType"
+                      aria-label="Account Role Type"
                       value={selectedCategory}
                       onChange={(e) =>
                         setSelectedCategory(e.target.value as UserCategory)
                       }
-                      className={selectCls}
+                      className={`${selectCls} py-0 leading-10`}
                     >
                       {Object.values(UserCategory)
                         .filter((c) => c !== UserCategory.CUSTOMER)
                         .map((cat) => (
                           <option key={cat} value={cat}>
-                            {cat.replace(/_/g, ' ')}
+                            {cat.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase())}
                           </option>
                         ))}
                     </select>
@@ -1339,31 +1406,52 @@ export default function OnboardingPage() {
                           onChange={(e) => setDepartmentName(e.target.value)}
                           className={selectCls}
                         >
-                          <option>HR &amp; Administration</option>
-                          <option>Finance &amp; Accounts</option>
-                          <option>Visa &amp; Student Consultancy</option>
-                          <option>Air Ticketing &amp; Tours</option>
-                          <option>Sales &amp; Marketing</option>
-                          <option>Customer Support</option>
+                          <option value="HR & Administration">{locale === LocaleCode.BN ? 'এইচআর ও প্রশাসন (HR & Administration)' : 'HR & Administration'}</option>
+                          <option value="Finance & Accounts">{locale === LocaleCode.BN ? 'অর্থ ও হিসাব (Finance & Accounts)' : 'Finance & Accounts'}</option>
+                          <option value="Visa & Student Consultancy">{locale === LocaleCode.BN ? 'ভিসা ও স্টুডেন্ট কনসালটেন্সি' : 'Visa & Student Consultancy'}</option>
+                          <option value="Air Ticketing & Tours">{locale === LocaleCode.BN ? 'এয়ার টিকেটিং ও ট্যুরস' : 'Air Ticketing & Tours'}</option>
+                          <option value="Sales & Marketing">{locale === LocaleCode.BN ? 'সেলস ও মার্কেটিং' : 'Sales & Marketing'}</option>
+                          <option value="Customer Support">{locale === LocaleCode.BN ? 'কাস্টমার সাপোর্ট' : 'Customer Support'}</option>
+                          <option value="__CUSTOM__">{locale === LocaleCode.BN ? '+ কাস্টম বিভাগ...' : '+ Custom Department...'}</option>
                         </select>
+                        {departmentName === '__CUSTOM__' && (
+                          <Input
+                            required
+                            placeholder="Type custom department..."
+                            value={customDepartmentName}
+                            onChange={(e) => setCustomDepartmentName(e.target.value)}
+                            className="mt-1.5 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                          />
+                        )}
                       </div>
                       <div className="space-y-1.5">
-                        <Label className="text-slate-700">{t.jobCategory}</Label>
+                        <Label htmlFor="jobCategorySelect" className="text-slate-700">{t.jobCategory}</Label>
                         <select
+                          id="jobCategorySelect"
                           aria-label={t.jobCategory}
                           value={jobCategory}
                           onChange={(e) => setJobCategory(e.target.value)}
-                          className={selectCls}
+                          className={`${selectCls} py-0 leading-10`}
                         >
-                          <option value="Operations & Visa">Operations &amp; Visa</option>
-                          <option value="Student Consultancy">Student Consultancy</option>
-                          <option value="Sales & Business Development">Sales &amp; Business Development</option>
-                          <option value="Finance & Accounts">Finance &amp; Accounts</option>
-                          <option value="HR & Administration">HR &amp; Administration</option>
-                          <option value="Marketing & Digital">Marketing &amp; Digital</option>
-                          <option value="IT & Systems">IT &amp; Systems</option>
-                          <option value="Customer Support">Customer Support</option>
+                          <option value="Operations & Visa">{locale === LocaleCode.BN ? 'অপারেশনস ও ভিসা প্রসেসিং' : 'Operations & Visa'}</option>
+                          <option value="Student Consultancy">{locale === LocaleCode.BN ? 'স্টুডেন্ট কনসালটেন্সি' : 'Student Consultancy'}</option>
+                          <option value="Sales & Business Development">{locale === LocaleCode.BN ? 'সেলস ও বিজনেস ডেভেলপমেন্ট' : 'Sales & Business Development'}</option>
+                          <option value="Finance & Accounts">{locale === LocaleCode.BN ? 'অর্থ ও হিসাব (Finance)' : 'Finance & Accounts'}</option>
+                          <option value="HR & Administration">{locale === LocaleCode.BN ? 'এইচআর ও প্রশাসন' : 'HR & Administration'}</option>
+                          <option value="Marketing & Digital">{locale === LocaleCode.BN ? 'মার্কেটিং ও ডিজিটাল' : 'Marketing & Digital'}</option>
+                          <option value="IT & Systems">{locale === LocaleCode.BN ? 'আইটি ও সিস্টেমস' : 'IT & Systems'}</option>
+                          <option value="Customer Support">{locale === LocaleCode.BN ? 'কাস্টমার সাপোর্ট' : 'Customer Support'}</option>
+                          <option value="__CUSTOM__">{locale === LocaleCode.BN ? '+ কাস্টম জব ক্যাটাগরি...' : '+ Custom Job Category...'}</option>
                         </select>
+                        {jobCategory === '__CUSTOM__' && (
+                          <Input
+                            required
+                            placeholder="Type custom job category..."
+                            value={customJobCategory}
+                            onChange={(e) => setCustomJobCategory(e.target.value)}
+                            className="mt-1.5 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                          />
+                        )}
                       </div>
                       <div className="space-y-1.5">
                         <Label className="text-slate-700">{t.positionLabel}</Label>
@@ -1409,7 +1497,17 @@ export default function OnboardingPage() {
                           <option>Student Consultancy Tier (A/B/C)</option>
                           <option>Tour Package Partner</option>
                           <option>Multi-Service Referral</option>
+                          <option value="__CUSTOM__">+ Custom Commission Tier...</option>
                         </select>
+                        {commissionCategory === '__CUSTOM__' && (
+                          <Input
+                            required
+                            placeholder="Type custom commission tier..."
+                            value={customCommissionCat}
+                            onChange={(e) => setCustomCommissionCat(e.target.value)}
+                            className="mt-1.5 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                          />
+                        )}
                       </div>
                     </>
                   )}
@@ -1514,35 +1612,61 @@ export default function OnboardingPage() {
                     )}
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.empLevel}</Label>
+                    <Label htmlFor="empLevel" className="text-slate-700">{t.empLevel}</Label>
                     <select
+                      id="empLevel"
                       aria-label={t.empLevel}
                       value={employmentLevel}
                       onChange={(e) =>
                         setEmploymentLevel(e.target.value as EmploymentLevel)
                       }
-                      className={selectCls}
+                      className={`${selectCls} py-0 leading-10`}
                     >
                       {Object.values(EmploymentLevel).map((lvl) => (
                         <option key={lvl} value={lvl}>
-                          {lvl.replace(/_/g, ' ')}
+                          {locale === LocaleCode.BN
+                            ? lvl === EmploymentLevel.LEVEL_1
+                              ? 'লেভেল ১ (৬ মাস চুক্তি / প্রবেশন)'
+                              : lvl === EmploymentLevel.LEVEL_2
+                                ? 'লেভেল ২ (১ বছর চুক্তি)'
+                                : lvl === EmploymentLevel.LEVEL_3
+                                  ? 'লেভেল ৩ (স্থায়ী ও বোনাস যোগ্য)'
+                                  : String(lvl) === 'SENIOR'
+                                    ? 'সিনিয়র লেভেল (Senior)'
+                                    : String(lvl) === 'LEAD'
+                                      ? 'টিম লিড (Lead)'
+                                      : String(lvl) === 'MANAGERIAL'
+                                        ? 'ম্যানেজারিয়াল (Managerial)'
+                                        : 'কাস্টম লেভেল (Custom)'
+                            : String(lvl).replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase())}
                         </option>
                       ))}
                     </select>
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.contractType}</Label>
+                    <Label htmlFor="contractType" className="text-slate-700">{t.contractType}</Label>
                     <select
+                      id="contractType"
                       aria-label={t.contractType}
                       value={employmentType}
                       onChange={(e) =>
                         setEmploymentType(e.target.value as EmploymentType)
                       }
-                      className={selectCls}
+                      className={`${selectCls} py-0 leading-10`}
                     >
                       {Object.values(EmploymentType).map((et) => (
                         <option key={et} value={et}>
-                          {et.replace(/_/g, ' ')}
+                          {locale === LocaleCode.BN
+                            ? et === EmploymentType.CONTRACT_3_MONTHS
+                              ? '৩ মাসের চুক্তি (Contract 3 Months)'
+                              : et === EmploymentType.PERMANENT
+                                ? 'স্থায়ী (Permanent)'
+                                : et === EmploymentType.COMMISSION_BASED
+                                  ? 'কমিশন ভিত্তিক (Commission Based)'
+                                  : et === EmploymentType.PART_TIME
+                                    ? 'খণ্ডকালীন (Part Time)'
+                                    : 'প্রবেশন (Probation)'
+                            : String(et).replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase())}
                         </option>
                       ))}
                     </select>
@@ -1563,11 +1687,11 @@ export default function OnboardingPage() {
                       aria-label={t.probationPeriod}
                       value={probationMonths}
                       onChange={(e) => setProbationMonths(e.target.value)}
-                      className={selectCls}
+                      className={`${selectCls} py-0 leading-10`}
                     >
-                      <option value="3">3 Months (Standard)</option>
-                      <option value="6">6 Months (Level 1 → Level 2)</option>
-                      <option value="0">Immediate Permanent</option>
+                      <option value="3">{locale === LocaleCode.BN ? '৩ মাস (সাধারণ প্রবেশন)' : '3 Months (Standard)'}</option>
+                      <option value="6">{locale === LocaleCode.BN ? '৬ মাস (লেভেল ১ → লেভেল ২)' : '6 Months (Level 1 → Level 2)'}</option>
+                      <option value="0">{locale === LocaleCode.BN ? 'তাৎক্ষণিক স্থায়ী (Permanent)' : 'Immediate Permanent'}</option>
                     </select>
                   </div>
                   <div className="space-y-1.5">
@@ -1699,19 +1823,12 @@ export default function OnboardingPage() {
                     </div>
                   )}
                 </div>
-              </motion.div>
+              </div>
             )}
 
             {/* STEP 3: NOMINEE SMART KYC & TWO EMERGENCY CONTACTS */}
             {step === 3 && (
-              <motion.div
-                key="step3"
-                initial={{ opacity: 0, x: 16 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -16 }}
-                transition={{ duration: 0.25 }}
-                className="space-y-7"
-              >
+              <div className="space-y-7">
                 <div>
                   <h2 className="text-xl font-bold tracking-tight text-slate-900">
                     {t.nomineeHeading}
@@ -1744,13 +1861,35 @@ export default function OnboardingPage() {
                         </div>
                         <div className="space-y-1.5">
                           <Label className="text-slate-700">{t.relationship}</Label>
-                          <Input
-                            required
-                            placeholder="e.g. Spouse / Parent"
+                          <select
+                            aria-label={`Nominee ${t.relationship}`}
                             value={nomineeRelation}
                             onChange={(e) => setNomineeRelation(e.target.value)}
-                            className={inputCls}
-                          />
+                            className={`${selectCls} py-0 leading-10`}
+                          >
+                            <option value="Father">{locale === LocaleCode.BN ? 'বাবা (Father)' : 'Father'}</option>
+                            <option value="Mother">{locale === LocaleCode.BN ? 'মা (Mother)' : 'Mother'}</option>
+                            <option value="Spouse">{locale === LocaleCode.BN ? 'স্বামী/স্ত্রী (Spouse)' : 'Spouse'}</option>
+                            <option value="Brother">{locale === LocaleCode.BN ? 'ভাই (Brother)' : 'Brother'}</option>
+                            <option value="Sister">{locale === LocaleCode.BN ? 'বোন (Sister)' : 'Sister'}</option>
+                            <option value="Son">{locale === LocaleCode.BN ? 'ছেলে (Son)' : 'Son'}</option>
+                            <option value="Daughter">{locale === LocaleCode.BN ? 'মেয়ে (Daughter)' : 'Daughter'}</option>
+                            <option value="Other">{locale === LocaleCode.BN ? 'অন্যান্য (Other)' : 'Other'}</option>
+                            <option value="__CUSTOM__">{locale === LocaleCode.BN ? '+ কাস্টম সম্পর্ক লিখুন...' : '+ Custom Relationship...'}</option>
+                          </select>
+                          {(nomineeRelation === 'Other' || nomineeRelation === '__CUSTOM__') && (
+                            <Input
+                              required
+                              placeholder={
+                                locale === LocaleCode.BN
+                                  ? 'কাস্টম সম্পর্ক লিখুন...'
+                                  : 'Type custom relationship (e.g. Uncle, Guardian)...'
+                              }
+                              value={nomineeCustomRelation}
+                              onChange={(e) => setNomineeCustomRelation(e.target.value)}
+                              className="mt-1.5 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                            />
+                          )}
                         </div>
                       </div>
                       <div className="grid gap-4 sm:grid-cols-2">
@@ -1849,19 +1988,12 @@ export default function OnboardingPage() {
                   {renderEmergencyCard(1, emergency1, setEmergency1)}
                   {renderEmergencyCard(2, emergency2, setEmergency2)}
                 </div>
-              </motion.div>
+              </div>
             )}
 
             {/* STEP 4: BANK, DOCUMENTS, PORTAL PASSWORD & LEGAL CONSENT */}
             {step === 4 && (
-              <motion.div
-                key="step4"
-                initial={{ opacity: 0, x: 16 }}
-                animate={{ opacity: 1, x: 0 }}
-                exit={{ opacity: 0, x: -16 }}
-                transition={{ duration: 0.25 }}
-                className="space-y-7"
-              >
+              <div className="space-y-7">
                 <div>
                   <h2 className="text-xl font-bold tracking-tight text-slate-900">
                     {t.bankDocsHeading}
@@ -1930,12 +2062,22 @@ export default function OnboardingPage() {
                         aria-label={t.accountType}
                         value={accountType}
                         onChange={(e) => setAccountType(e.target.value)}
-                        className={selectCls}
+                        className={`${selectCls} py-0 leading-10`}
                       >
-                        <option value="SAVINGS">Savings Account</option>
-                        <option value="SALARY">Salary Account</option>
-                        <option value="CURRENT">Current Account</option>
+                        <option value="SAVINGS">{locale === LocaleCode.BN ? 'সেভিংস অ্যাকাউন্ট (Savings)' : 'Savings Account'}</option>
+                        <option value="SALARY">{locale === LocaleCode.BN ? 'স্যালারি অ্যাকাউন্ট (Salary)' : 'Salary Account'}</option>
+                        <option value="CURRENT">{locale === LocaleCode.BN ? 'কারেন্ট অ্যাকাউন্ট (Current)' : 'Current Account'}</option>
+                        <option value="__CUSTOM__">{locale === LocaleCode.BN ? '+ কাস্টম অ্যাকাউন্ট ধরন...' : '+ Custom Account Type...'}</option>
                       </select>
+                      {accountType === '__CUSTOM__' && (
+                        <Input
+                          required
+                          placeholder="Type custom account type..."
+                          value={customAccountType}
+                          onChange={(e) => setCustomAccountType(e.target.value)}
+                          className="mt-1.5 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                        />
+                      )}
                     </div>
                   </div>
                 </div>
@@ -2004,7 +2146,17 @@ export default function OnboardingPage() {
                       <option value="MASTERS">Master&apos;s</option>
                       <option value="DIPLOMA">Diploma / Training</option>
                       <option value="OTHER">Other Certificate</option>
+                      <option value="__CUSTOM__">+ Custom Certificate...</option>
                     </select>
+
+                    {(selectedDegree === 'OTHER' || selectedDegree === '__CUSTOM__') && (
+                      <Input
+                        placeholder="Certificate title (e.g. IELTS, Diploma in IT)..."
+                        value={customDegreeName}
+                        onChange={(e) => setCustomDegreeName(e.target.value)}
+                        className="h-10 w-56 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                      />
+                    )}
 
                     <label className="btn-zoom inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-4 py-2.5 text-xs font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]">
                       <Upload className="h-3.5 w-3.5" />
@@ -2157,9 +2309,8 @@ export default function OnboardingPage() {
                     </span>
                   </label>
                 </div>
-              </motion.div>
+              </div>
             )}
-          </AnimatePresence>
 
           {formError && (
             <div className="mt-6 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3.5 text-xs font-medium text-rose-700">

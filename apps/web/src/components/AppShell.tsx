@@ -42,7 +42,7 @@ import {
   focusRing,
 } from '@/components/ui/app-dashboard-shell-utils/app-block-kit';
 import { GlobalHeaderExtras } from '@/components/GlobalHeaderExtras';
-import { LocaleCode } from '@fly-foreign/shared';
+import { LocaleCode, PermissionAction } from '@fly-foreign/shared';
 import { useI18n } from '@/lib/i18n';
 import { usePermissions } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
@@ -58,7 +58,7 @@ function AppShellInner({
   children: React.ReactNode;
 }) {
   const { locale, t, setLocale } = useI18n();
-  const { ctx } = usePermissions();
+  const { ctx, loading: permsLoading, canAny } = usePermissions();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -68,7 +68,12 @@ function AppShellInner({
   const [servicesOpen, setServicesOpen] = useState(Boolean(currentCat));
   const [orgOpen, setOrgOpen] = useState(true);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [avatarBroken, setAvatarBroken] = useState(false);
   const accountRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setAvatarBroken(false);
+  }, [ctx?.avatarDocId]);
 
   useEffect(() => {
     if (currentCat) setServicesOpen(true);
@@ -106,48 +111,84 @@ function AppShellInner({
       icon: React.ComponentType<{ className?: string }>;
       badge?: string;
       catCode?: string;
+      resources?: string[];
     }>;
   }> = [
     {
       items: [
-        { href: '/', label: t.dashboard, icon: LayoutDashboard },
-        { href: '/crm', label: t.crm, icon: Briefcase },
-        { href: '/travel-ops', label: t.allServiceFiles, icon: Plane },
-        { href: '/finance', label: t.accounting, icon: FileSpreadsheet },
-        { href: '/reports', label: t.biAnalytics, icon: BarChart3 },
-        { href: '/documents', label: t.documents, icon: FolderLock },
+        { href: '/', label: t.dashboard, icon: LayoutDashboard, resources: ['dashboard'] },
+        { href: '/crm', label: t.crm, icon: Briefcase, resources: ['crm', 'leads', 'customers'] },
+        { href: '/travel-ops', label: t.allServiceFiles, icon: Plane, resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/finance', label: t.accounting, icon: FileSpreadsheet, resources: ['finance', 'accounts', 'accounting', 'income_expenses', 'payroll', 'commission'] },
+        { href: '/reports', label: t.biAnalytics, icon: BarChart3, resources: ['reports'] },
+        { href: '/documents', label: t.documents, icon: FolderLock, resources: ['documents'] },
       ],
     },
     {
       label: t.servicesSection,
       items: [
-        { href: '/travel-ops?category=TOURIST_VISA', label: t.svcTouristVisa, icon: Plane, catCode: 'TOURIST_VISA' },
-        { href: '/travel-ops?category=TOUR_PACKAGE', label: t.svcTourPackage, icon: Palmtree, catCode: 'TOUR_PACKAGE' },
-        { href: '/travel-ops?category=INTERNATIONAL_STUDY', label: t.svcIntlStudy, icon: GraduationCap, catCode: 'INTERNATIONAL_STUDY' },
-        { href: '/travel-ops?category=DIGITAL_PRODUCTS', label: t.svcDigitalProducts, icon: Cpu, catCode: 'DIGITAL_PRODUCTS' },
-        { href: '/travel-ops?category=FAMILY_VISA', label: t.svcFamilyVisa, icon: HeartHandshake, catCode: 'FAMILY_VISA' },
-        { href: '/travel-ops?category=AIRPORT_PICKUPS', label: t.svcAirportPickups, icon: CarFront, catCode: 'AIRPORT_PICKUPS' },
-        { href: '/travel-ops?category=ATTRACTION_TOUR', label: t.svcAttractionTour, icon: Ticket, catCode: 'ATTRACTION_TOUR' },
-        { href: '/travel-ops?category=FOREIGN_MEDICAL', label: t.svcForeignMedical, icon: Stethoscope, catCode: 'FOREIGN_MEDICAL' },
-        { href: '/travel-ops?category=PARTNERSHIP', label: t.svcPartnership, icon: Handshake, catCode: 'PARTNERSHIP' },
-        { href: '/travel-ops?category=HOTEL_RESERVATION', label: t.svcHotelReservation, icon: Building2, catCode: 'HOTEL_RESERVATION' },
-        { href: '/travel-ops?category=AIR_TICKET', label: t.svcAirTicket, icon: Ticket, catCode: 'AIR_TICKET' },
+        { href: '/travel-ops?category=TOURIST_VISA', label: t.svcTouristVisa, icon: Plane, catCode: 'TOURIST_VISA', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops?category=TOUR_PACKAGE', label: t.svcTourPackage, icon: Palmtree, catCode: 'TOUR_PACKAGE', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops?category=INTERNATIONAL_STUDY', label: t.svcIntlStudy, icon: GraduationCap, catCode: 'INTERNATIONAL_STUDY', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops?category=DIGITAL_PRODUCTS', label: t.svcDigitalProducts, icon: Cpu, catCode: 'DIGITAL_PRODUCTS', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops?category=FAMILY_VISA', label: t.svcFamilyVisa, icon: HeartHandshake, catCode: 'FAMILY_VISA', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops?category=AIRPORT_PICKUPS', label: t.svcAirportPickups, icon: CarFront, catCode: 'AIRPORT_PICKUPS', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops?category=ATTRACTION_TOUR', label: t.svcAttractionTour, icon: Ticket, catCode: 'ATTRACTION_TOUR', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops?category=FOREIGN_MEDICAL', label: t.svcForeignMedical, icon: Stethoscope, catCode: 'FOREIGN_MEDICAL', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops?category=PARTNERSHIP', label: t.svcPartnership, icon: Handshake, catCode: 'PARTNERSHIP', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops?category=HOTEL_RESERVATION', label: t.svcHotelReservation, icon: Building2, catCode: 'HOTEL_RESERVATION', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops?category=AIR_TICKET', label: t.svcAirTicket, icon: Ticket, catCode: 'AIR_TICKET', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
       ],
     },
     {
       label: t.orgPortalsSection,
       items: [
-        { href: '/directory', label: t.empDirectory, icon: Users },
-        { href: '/employees', label: t.hrAdminPanel, icon: Users },
-        { href: '/attendance', label: t.attendanceLeave, icon: Clock },
-        { href: '/roles-permissions', label: t.rolesPermissions, icon: FolderLock },
-        { href: '/admin-config', label: t.adminConfigCenter, icon: Settings },
-        { href: '/onboarding', label: t.onboarding, icon: UserPlus, badge: t.badgeNew },
+        { href: '/organization', label: t.branchManagement, icon: Building2, resources: ['organization', 'branches'] },
+        { href: '/directory', label: t.empDirectory, icon: Users, resources: ['employees', 'hr'] },
+        { href: '/employees', label: t.hrAdminPanel, icon: Users, resources: ['employees', 'hr'] },
+        { href: '/attendance', label: t.attendanceLeave, icon: Clock, resources: ['attendance', 'leave_management'] },
+        { href: '/roles-permissions', label: t.rolesPermissions, icon: FolderLock, resources: ['roles_permissions'] },
+        { href: '/admin-config', label: t.adminConfigCenter, icon: Settings, resources: ['settings', 'system_config'] },
+        { href: '/onboarding', label: t.onboarding, icon: UserPlus, badge: t.badgeNew, resources: ['onboarding'] },
         { href: '/portals', label: t.portals, icon: UserCircle2 },
         { href: '/track', label: t.clientLiveTracker, icon: Globe },
       ],
     },
   ];
+
+  // Strict RBAC sidebar & route filtering (Ownership/Founder always has full access)
+  const visibleNavGroups = navGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        if (!item.resources || item.resources.length === 0) return true;
+        if (permsLoading || !ctx) return true;
+        return canAny(item.resources, PermissionAction.VIEW);
+      }),
+    }))
+    .filter((group) => group.items.length > 0);
+
+  const canCreateClient =
+    permsLoading || !ctx ? true : canAny(['crm', 'customers'], PermissionAction.CREATE);
+
+  const currentNavItem = navGroups
+    .flatMap((g) => g.items)
+    .find((i) =>
+      i.catCode
+        ? pathname === '/travel-ops' && currentCat === i.catCode
+        : i.href === pathname || (i.href !== '/' && pathname?.startsWith(`${i.href}/`)),
+    );
+
+  const isNewRegistrationRoute = pathname === '/crm/new';
+
+  const isRouteRestricted =
+    !permsLoading &&
+    Boolean(ctx) &&
+    !ctx?.isOwnership &&
+    (isNewRegistrationRoute
+      ? !canCreateClient
+      : Boolean(currentNavItem?.resources?.length) &&
+        !canAny(currentNavItem!.resources!, PermissionAction.VIEW));
 
   const activeItem =
     navGroups
@@ -198,23 +239,25 @@ function AppShellInner({
       </div>
 
       {/* Primary Quick Action Strip */}
-      <div className={cn('shrink-0 px-3 pt-3 pb-1', !isDrawer && collapsed && 'px-2')}>
-        <Link
-          href="/crm/new"
-          onClick={() => setDrawerOpen(false)}
-          title={!isDrawer && collapsed ? 'New Customer & Application' : undefined}
-          className={cn(
-            'btn-zoom flex h-9 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#c8105f] text-xs font-semibold text-white shadow-sm shadow-[#E2136E]/25 transition hover:brightness-105',
-            !isDrawer && collapsed ? 'w-9 px-0 mx-auto' : 'w-full px-3',
-          )}
-        >
-          <Plus className="size-4 shrink-0" />
-          {(isDrawer || !collapsed) && <span>{t.newRegistration}</span>}
-        </Link>
-      </div>
+      {canCreateClient && (
+        <div className={cn('shrink-0 px-3 pt-3 pb-1', !isDrawer && collapsed && 'px-2')}>
+          <Link
+            href="/crm/new"
+            onClick={() => setDrawerOpen(false)}
+            title={!isDrawer && collapsed ? 'New Customer & Application' : undefined}
+            className={cn(
+              'btn-zoom flex h-9 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#c8105f] text-xs font-semibold text-white shadow-sm shadow-[#E2136E]/25 transition hover:brightness-105',
+              !isDrawer && collapsed ? 'w-9 px-0 mx-auto' : 'w-full px-3',
+            )}
+          >
+            <Plus className="size-4 shrink-0" />
+            {(isDrawer || !collapsed) && <span>{t.newRegistration}</span>}
+          </Link>
+        </div>
+      )}
 
       <nav className={cn('sidebar-scroll flex-1 overflow-y-auto py-2.5', !isDrawer && collapsed ? 'px-2' : 'px-2.5')}>
-        {navGroups.map((group, gi) => {
+        {visibleNavGroups.map((group, gi) => {
           const isServices = group.items.some((it) => Boolean(it.catCode));
           const isOrg = group.items.some((it) => it.href === '/directory');
           const isGroupOpen = isServices ? servicesOpen : isOrg ? orgOpen : true;
@@ -391,17 +434,26 @@ function AppShellInner({
             className="flex min-w-0 flex-1 items-center gap-2.5 rounded-xl p-1.5 text-left transition hover:bg-slate-100/80"
           >
             <div className="relative shrink-0">
-              <InitialsAvatar
-                name={ctx?.username || ctx?.email?.split('@')[0] || 'Staff'}
-                size={30}
-              />
+              {ctx?.avatarDocId && !avatarBroken ? (
+                <img
+                  src={`${API_BASE}/documents/${ctx.avatarDocId}/file`}
+                  alt={ctx.fullName || ctx.username || 'Staff'}
+                  onError={() => setAvatarBroken(true)}
+                  className="size-[30px] rounded-full object-cover ring-1 ring-slate-200"
+                />
+              ) : (
+                <InitialsAvatar
+                  name={ctx?.fullName || ctx?.username || ctx?.email?.split('@')[0] || 'Staff'}
+                  size={30}
+                />
+              )}
               <span className="absolute -bottom-0.5 -right-0.5 size-2.5 rounded-full border-2 border-white bg-emerald-500" />
             </div>
             {(isDrawer || !collapsed) && (
               <>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-[12.5px] font-semibold text-slate-900">
-                    {ctx?.username || ctx?.email?.split('@')[0] || 'Staff'}
+                    {ctx?.fullName || ctx?.username || ctx?.email?.split('@')[0] || 'Staff'}
                   </span>
                   <span className="block truncate text-[10.5px] text-slate-500">
                     {ctx?.category?.replace(/_/g, ' ') || 'Staff'}
@@ -498,7 +550,36 @@ function AppShellInner({
         </header>
 
         <main className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto max-w-[1280px] px-4 py-6 lg:px-6">{children}</div>
+          <div className="mx-auto max-w-[1280px] px-4 py-6 lg:px-6">
+            {isRouteRestricted ? (
+              <div className="mx-auto mt-12 max-w-md rounded-2xl border border-rose-200 bg-white p-8 text-center shadow-sm">
+                <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+                  <FolderLock className="h-6 w-6" />
+                </div>
+                <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
+                  Your assigned role ({ctx?.category?.replace(/_/g, ' ') || 'Staff'}) does not have permission to view{' '}
+                  <span className="font-semibold text-slate-700">{pageTitle}</span>. Contact your Administrator or Founder if you need access.
+                </p>
+                <div className="mt-5 flex items-center justify-center gap-2">
+                  <Link
+                    href="/portals"
+                    className="btn-zoom inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f]"
+                  >
+                    Go to My Portal
+                  </Link>
+                  <Link
+                    href="/attendance"
+                    className="btn-zoom inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Attendance & Leave
+                  </Link>
+                </div>
+              </div>
+            ) : (
+              children
+            )}
+          </div>
         </main>
       </div>
 

@@ -37,10 +37,30 @@ export class RbacManagementService {
     };
   }
 
-  getMyPermissions(user: AuthenticatedUser) {
+  async getMyPermissions(user: AuthenticatedUser) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { tenantId: user.tenantId, userId: user.userId },
+      select: { id: true, fullName: true },
+    });
+    const photo = emp
+      ? await this.prisma.documentRecord.findFirst({
+          where: {
+            tenantId: user.tenantId,
+            ownerType: 'EMPLOYEE',
+            ownerId: emp.id,
+            documentType: { in: ['PERSONAL_PHOTO', 'PROFILE_PHOTO', 'PHOTO'] },
+            isTrashed: false,
+          },
+          orderBy: { createdAt: 'desc' },
+          select: { id: true },
+        })
+      : null;
+
     return {
       userId: user.userId,
       username: user.username,
+      fullName: emp?.fullName ?? null,
+      avatarDocId: photo?.id ?? null,
       email: user.email,
       category: user.category,
       isOwnership: Boolean(user.isOwnership),

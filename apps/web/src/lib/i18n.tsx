@@ -23,6 +23,7 @@ const dictionaries = {
     biAnalytics: 'BI & Analytics',
     servicesSection: 'Services',
     orgPortalsSection: 'Organization & Portals',
+    branchManagement: 'Branch Management',
     empDirectory: 'Employee Directory',
     hrAdminPanel: 'HR Admin Panel',
     attendanceLeave: 'Attendance & Leave',
@@ -48,6 +49,8 @@ const dictionaries = {
     signOut: 'Sign Out',
     pageTitleMap: {
       'Management Dashboard': 'Management Dashboard',
+      'Branch & Organization Management': 'Branch & Organization Management',
+      'Branch Management': 'Branch Management',
       'Customer & Applicant Management': 'Customer & Applicant Management',
       'Customer & Applicant Registration': 'Customer & Applicant Registration',
       'Services & Client Files': 'Services & Client Files',
@@ -235,6 +238,7 @@ const dictionaries = {
     biAnalytics: 'বিআই ও অ্যানালিটিক্স',
     servicesSection: 'সার্ভিস সমূহ',
     orgPortalsSection: 'প্রতিষ্ঠান ও পোর্টাল',
+    branchManagement: 'শাখা ব্যবস্থাপনা',
     empDirectory: 'কর্মী ডিরেক্টরি',
     hrAdminPanel: 'এইচআর অ্যাডমিন প্যানেল',
     attendanceLeave: 'উপস্থিতি ও ছুটি',
@@ -260,6 +264,8 @@ const dictionaries = {
     signOut: 'সাইন আউট',
     pageTitleMap: {
       'Management Dashboard': 'ম্যানেজমেন্ট ড্যাশবোর্ড',
+      'Branch & Organization Management': 'শাখা ও প্রতিষ্ঠান ব্যবস্থাপনা',
+      'Branch Management': 'শাখা ব্যবস্থাপনা',
       'Customer & Applicant Management': 'কাস্টমার ও অ্যাপ্লিক্যান্ট সিআরএম',
       'Customer & Applicant Registration': 'কাস্টমার ও অ্যাপ্লিক্যান্ট রেজিস্ট্রেশন',
       'Services & Client Files': 'সকল সার্ভিস ও ক্লায়েন্ট ফাইল',
