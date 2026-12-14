@@ -259,6 +259,13 @@ export class FinanceService {
           },
         });
 
+        if (invoice.invoiceType === 'MAIN') {
+          await tx.serviceCase.update({
+            where: { id: invoice.serviceCaseId },
+            data: { advancePayment: nextPaid },
+          });
+        }
+
         return created;
       });
     } catch (err: unknown) {

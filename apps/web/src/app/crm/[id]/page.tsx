@@ -1447,6 +1447,23 @@ export default function CustomerProfilePage() {
                   {sc.category.replace(/_/g, ' ')} {sc.destination ? `• ${sc.destination}` : ''} •
                   Selling: <strong>৳{Number(sc.sellingPrice || 0).toLocaleString()}</strong>
                 </div>
+                {(() => {
+                  const cf = (sc as unknown as { details?: { customFields?: Record<string, string> } }).details?.customFields;
+                  const entries = cf ? Object.entries(cf).filter(([, v]) => Boolean(v)) : [];
+                  if (entries.length === 0) return null;
+                  return (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      {entries.map(([k, v]) => (
+                        <span
+                          key={k}
+                          className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700"
+                        >
+                          {k}: <strong className="text-[#E2136E]">{String(v)}</strong>
+                        </span>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
               <div className="flex items-center gap-2">
                 <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-bold text-slate-800">
@@ -1741,12 +1758,42 @@ export default function CustomerProfilePage() {
             <h2 className="text-sm font-extrabold text-slate-900">
               Official Invoices ({allInvoices.length})
             </h2>
-            <Link
-              href="/finance"
-              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
-            >
-              Open Full Finance →
-            </Link>
+            <div className="flex items-center gap-2">
+              {canEdit && profile.serviceCases.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const sc = profile.serviceCases[0];
+                    const res = await fetch(`${API_BASE}/finance/invoices`, {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      credentials: 'include',
+                      body: JSON.stringify({
+                        serviceCaseId: sc.id,
+                        subtotal: String(Number(sc.sellingPrice || 0)),
+                        discount: '0',
+                        paidAmount: '0',
+                      }),
+                    });
+                    if (res.ok) {
+                      setNotice('New invoice issued for ' + sc.caseCode);
+                      await loadProfile();
+                    } else {
+                      setError('Failed to issue invoice.');
+                    }
+                  }}
+                  className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#E2136E] px-3 font-semibold text-white hover:bg-[#c8105f]"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Issue Invoice
+                </button>
+              )}
+              <Link
+                href="/finance"
+                className="inline-flex h-8 items-center gap-1 rounded-xl border border-slate-200 px-3 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+              >
+                Open Full Finance →
+              </Link>
+            </div>
           </div>
           <div className="space-y-2.5">
             {allInvoices.map((inv) => {

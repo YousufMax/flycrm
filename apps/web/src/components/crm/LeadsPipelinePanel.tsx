@@ -143,6 +143,7 @@ export function LeadsPipelinePanel({
   const [editFollowUp, setEditFollowUp] = useState('');
   const [editNotes, setEditNotes] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  const [leadError, setLeadError] = useState<string | null>(null);
 
   const openEditLeadModal = (lead: LeadRow) => {
     setEditLead(lead);
@@ -178,6 +179,7 @@ export function LeadsPipelinePanel({
     e.preventDefault();
     if (!editLead) return;
     setSavingEdit(true);
+    setLeadError(null);
     try {
       const resolvedSource =
         editSource === '__CUSTOM__' ? editCustomSource.trim() || 'Other' : editSource;
@@ -200,10 +202,13 @@ export function LeadsPipelinePanel({
           lostReason: editNotes.trim() || null,
         }),
       });
-      if (res.ok) {
-        setEditLead(null);
-        await loadLeads();
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        setLeadError(body?.message || 'Failed to save lead changes.');
+        return;
       }
+      setEditLead(null);
+      await loadLeads();
     } finally {
       setSavingEdit(false);
     }
@@ -877,6 +882,12 @@ export function LeadsPipelinePanel({
                 />
               </div>
             </div>
+
+            {leadError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">
+                {leadError}
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-2">
               <button

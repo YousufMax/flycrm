@@ -400,28 +400,47 @@ export class FinanceController {
     const total = sub.sub(disc).add(tax);
     const invoiceNumber = `FF-INV-${new Date().getFullYear()}-${Date.now().toString().slice(-6)}`;
 
-    return this.prisma.invoice.create({
-      data: {
-        tenantId: req.user.tenantId,
-        companyId,
-        branchId,
-        invoiceNumber,
-        invoiceType: body.invoiceType ?? 'MAIN',
-        serviceCaseId: body.serviceCaseId,
-        applicantId: body.applicantId,
-        subtotal: sub,
-        discount: disc,
-        taxAmount: tax,
-        totalAmount: total,
-        paidAmount: paid,
-        currency: body.currency ?? 'BDT',
-        status: paid.gte(total) && total.gt(0) ? 'PAID' : paid.gt(0) ? 'PARTIALLY_PAID' : 'ISSUED',
-        consultantName: body.consultantName ?? req.user.username,
-        ceoName: body.ceoName ?? 'CEO — Fly Foreign',
-        officeAdminName: body.officeAdminName ?? 'Office Admin / Authority',
-        qrVerifyToken: randomUUID(),
-        issuedAt: new Date(),
-      },
+    return this.prisma.$transaction(async (tx) => {
+      const created = await tx.invoice.create({
+        data: {
+          tenantId: req.user.tenantId,
+          companyId,
+          branchId,
+          invoiceNumber,
+          invoiceType: body.invoiceType ?? 'MAIN',
+          serviceCaseId: body.serviceCaseId,
+          applicantId: body.applicantId,
+          subtotal: sub,
+          discount: disc,
+          taxAmount: tax,
+          totalAmount: total,
+          paidAmount: paid,
+          currency: body.currency ?? 'BDT',
+          status: paid.gte(total) && total.gt(0) ? 'PAID' : paid.gt(0) ? 'PARTIALLY_PAID' : 'ISSUED',
+          consultantName: body.consultantName ?? req.user.username,
+          ceoName: body.ceoName ?? 'CEO — Fly Foreign',
+          officeAdminName: body.officeAdminName ?? 'Office Admin / Authority',
+          qrVerifyToken: randomUUID(),
+          issuedAt: new Date(),
+        },
+      });
+      if (paid.gt(0)) {
+        await tx.payment.create({
+          data: {
+            tenantId: req.user.tenantId,
+            companyId,
+            invoiceId: created.id,
+            idempotencyKey: `INV-INIT-${created.id}`,
+            method: 'CASH',
+            amount: paid,
+            currency: body.currency ?? 'BDT',
+            exchangeRate: new Prisma.Decimal(1),
+            referenceNo: 'INITIAL-ADVANCE',
+            receivedById: req.user.userId,
+          },
+        });
+      }
+      return created;
     });
   }
 
@@ -534,12 +553,13 @@ export class FinanceController {
         },
       });
 
-      // Sync parent ServiceCase pricing if this is the MAIN invoice so CRM Applications & Overview always match
+      // Sync parent ServiceCase pricing & advancePayment if this is the MAIN invoice
       if (
         existing.invoiceType === 'MAIN' &&
         (body.subtotal !== undefined ||
           body.discount !== undefined ||
-          body.totalAmount !== undefined)
+          body.totalAmount !== undefined ||
+          body.paidAmount !== undefined)
       ) {
         const sc = await tx.serviceCase.findFirst({
           where: { id: existing.serviceCaseId, tenantId: req.user.tenantId },
@@ -551,6 +571,7 @@ export class FinanceController {
               regularPrice: sub,
               discount: disc,
               sellingPrice: total,
+              advancePayment: paid,
               profitAmount: total.sub(sc.supplierCost),
             },
           });
@@ -625,13 +646,9 @@ export class FinanceController {
         },
       });
 
-      const allPayments = await tx.payment.findMany({
-        where: { invoiceId: existing.invoiceId, tenantId: req.user.tenantId },
-      });
-      const totalPaid = allPayments.reduce(
-        (acc, p) => acc.add(p.amount),
-        new Prisma.Decimal(0),
-      );
+      const delta = nextAmt.sub(existing.amount);
+      const rawPaid = existing.invoice.paidAmount.add(delta);
+      const totalPaid = rawPaid.lt(0) ? new Prisma.Decimal(0) : rawPaid;
       const total = existing.invoice.totalAmount;
       const nextStatus = existing.invoice.isCancelled
         ? 'CANCELLED'
@@ -645,6 +662,13 @@ export class FinanceController {
         where: { id: existing.invoiceId },
         data: { paidAmount: totalPaid, status: nextStatus },
       });
+
+      if (existing.invoice.invoiceType === 'MAIN') {
+        await tx.serviceCase.update({
+          where: { id: existing.invoice.serviceCaseId },
+          data: { advancePayment: totalPaid },
+        });
+      }
 
       await tx.auditLog.create({
         data: {
@@ -687,13 +711,8 @@ export class FinanceController {
 
     return this.prisma.$transaction(async (tx) => {
       await tx.payment.delete({ where: { id: existing.id } });
-      const remaining = await tx.payment.findMany({
-        where: { invoiceId: existing.invoiceId, tenantId: req.user.tenantId },
-      });
-      const totalPaid = remaining.reduce(
-        (acc, p) => acc.add(p.amount),
-        new Prisma.Decimal(0),
-      );
+      const rawPaid = existing.invoice.paidAmount.sub(existing.amount);
+      const totalPaid = rawPaid.lt(0) ? new Prisma.Decimal(0) : rawPaid;
       const total = existing.invoice.totalAmount;
       const nextStatus = existing.invoice.isCancelled
         ? 'CANCELLED'
@@ -707,6 +726,13 @@ export class FinanceController {
         where: { id: existing.invoiceId },
         data: { paidAmount: totalPaid, status: nextStatus },
       });
+
+      if (existing.invoice.invoiceType === 'MAIN') {
+        await tx.serviceCase.update({
+          where: { id: existing.invoice.serviceCaseId },
+          data: { advancePayment: totalPaid },
+        });
+      }
 
       await tx.auditLog.create({
         data: {
