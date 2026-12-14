@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   NotFoundException,
   Param,
@@ -460,6 +461,251 @@ export class FinanceController {
       req.user.userId,
       body,
     );
+  }
+
+  @Patch('invoices/:id')
+  @RequirePermission('invoices', PermissionAction.EDIT)
+  async updateInvoice(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body()
+    body: {
+      subtotal?: string | number;
+      discount?: string | number;
+      taxAmount?: string | number;
+      totalAmount?: string | number;
+      paidAmount?: string | number;
+      branchId?: string;
+      invoiceType?: string;
+      consultantName?: string;
+      isCancelled?: boolean;
+    },
+  ) {
+    const existing = await this.prisma.invoice.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Invoice not found');
+    }
+
+    const sub =
+      body.subtotal !== undefined
+        ? new Prisma.Decimal(body.subtotal)
+        : existing.subtotal;
+    const disc =
+      body.discount !== undefined
+        ? new Prisma.Decimal(body.discount)
+        : existing.discount;
+    const tax =
+      body.taxAmount !== undefined
+        ? new Prisma.Decimal(body.taxAmount)
+        : existing.taxAmount;
+    const total =
+      body.totalAmount !== undefined
+        ? new Prisma.Decimal(body.totalAmount)
+        : sub.sub(disc).add(tax);
+    const paid =
+      body.paidAmount !== undefined
+        ? new Prisma.Decimal(body.paidAmount)
+        : existing.paidAmount;
+    const cancelled = body.isCancelled ?? existing.isCancelled;
+    const nextStatus = cancelled
+      ? 'CANCELLED'
+      : paid.gte(total) && total.gt(0)
+        ? 'PAID'
+        : paid.gt(0)
+          ? 'PARTIALLY_PAID'
+          : 'ISSUED';
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const inv = await tx.invoice.update({
+        where: { id: existing.id },
+        data: {
+          subtotal: sub,
+          discount: disc,
+          taxAmount: tax,
+          totalAmount: total,
+          paidAmount: paid,
+          branchId: body.branchId ?? existing.branchId,
+          invoiceType: body.invoiceType ?? existing.invoiceType,
+          consultantName: body.consultantName ?? existing.consultantName,
+          isCancelled: cancelled,
+          status: nextStatus,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.user.tenantId,
+          actorId: req.user.userId,
+          action: 'INVOICE_UPDATED',
+          entityType: 'Invoice',
+          entityId: existing.id,
+          beforeJson: {
+            subtotal: existing.subtotal.toString(),
+            discount: existing.discount.toString(),
+            totalAmount: existing.totalAmount.toString(),
+            paidAmount: existing.paidAmount.toString(),
+            status: existing.status,
+          },
+          afterJson: {
+            subtotal: sub.toString(),
+            discount: disc.toString(),
+            totalAmount: total.toString(),
+            paidAmount: paid.toString(),
+            status: nextStatus,
+          },
+        },
+      });
+      return inv;
+    });
+    return updated;
+  }
+
+  @Patch('payments/:id')
+  @RequirePermission('invoices', PermissionAction.EDIT)
+  async updatePayment(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body()
+    body: {
+      amount?: string | number;
+      method?: string;
+      referenceNo?: string | null;
+    },
+  ) {
+    const existing = await this.prisma.payment.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      include: { invoice: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Payment record not found');
+    }
+
+    const nextAmt =
+      body.amount !== undefined
+        ? new Prisma.Decimal(body.amount)
+        : existing.amount;
+    if (nextAmt.lt(0)) {
+      throw new BadRequestException('Payment amount cannot be negative');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const payment = await tx.payment.update({
+        where: { id: existing.id },
+        data: {
+          amount: nextAmt,
+          method: body.method ?? existing.method,
+          referenceNo:
+            body.referenceNo !== undefined
+              ? body.referenceNo
+              : existing.referenceNo,
+        },
+      });
+
+      const allPayments = await tx.payment.findMany({
+        where: { invoiceId: existing.invoiceId, tenantId: req.user.tenantId },
+      });
+      const totalPaid = allPayments.reduce(
+        (acc, p) => acc.add(p.amount),
+        new Prisma.Decimal(0),
+      );
+      const total = existing.invoice.totalAmount;
+      const nextStatus = existing.invoice.isCancelled
+        ? 'CANCELLED'
+        : totalPaid.gte(total) && total.gt(0)
+          ? 'PAID'
+          : totalPaid.gt(0)
+            ? 'PARTIALLY_PAID'
+            : 'ISSUED';
+
+      await tx.invoice.update({
+        where: { id: existing.invoiceId },
+        data: { paidAmount: totalPaid, status: nextStatus },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.user.tenantId,
+          actorId: req.user.userId,
+          action: 'PAYMENT_UPDATED',
+          entityType: 'Payment',
+          entityId: existing.id,
+          beforeJson: {
+            amount: existing.amount.toString(),
+            method: existing.method,
+            referenceNo: existing.referenceNo,
+          },
+          afterJson: {
+            amount: nextAmt.toString(),
+            method: payment.method,
+            referenceNo: payment.referenceNo,
+            invoicePaidAmount: totalPaid.toString(),
+          },
+        },
+      });
+
+      return { payment, invoicePaidAmount: totalPaid, invoiceStatus: nextStatus };
+    });
+  }
+
+  @Delete('payments/:id')
+  @RequirePermission('invoices', PermissionAction.DELETE)
+  async deletePayment(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    const existing = await this.prisma.payment.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      include: { invoice: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Payment record not found');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      await tx.payment.delete({ where: { id: existing.id } });
+      const remaining = await tx.payment.findMany({
+        where: { invoiceId: existing.invoiceId, tenantId: req.user.tenantId },
+      });
+      const totalPaid = remaining.reduce(
+        (acc, p) => acc.add(p.amount),
+        new Prisma.Decimal(0),
+      );
+      const total = existing.invoice.totalAmount;
+      const nextStatus = existing.invoice.isCancelled
+        ? 'CANCELLED'
+        : totalPaid.gte(total) && total.gt(0)
+          ? 'PAID'
+          : totalPaid.gt(0)
+            ? 'PARTIALLY_PAID'
+            : 'ISSUED';
+
+      await tx.invoice.update({
+        where: { id: existing.invoiceId },
+        data: { paidAmount: totalPaid, status: nextStatus },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.user.tenantId,
+          actorId: req.user.userId,
+          action: 'PAYMENT_DELETED',
+          entityType: 'Payment',
+          entityId: existing.id,
+          beforeJson: {
+            amount: existing.amount.toString(),
+            method: existing.method,
+            referenceNo: existing.referenceNo,
+          },
+          afterJson: {
+            invoicePaidAmount: totalPaid.toString(),
+            invoiceStatus: nextStatus,
+          },
+        },
+      });
+
+      return { deleted: true, invoicePaidAmount: totalPaid, invoiceStatus: nextStatus };
+    });
   }
 
   @Get('payroll')

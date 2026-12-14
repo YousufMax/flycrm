@@ -264,6 +264,68 @@ export default function CustomerProfilePage() {
   const [appPassport, setAppPassport] = useState('');
   const [appPhone, setAppPhone] = useState('');
 
+  // Edit Service Case & Custom Fields Modal
+  const [editCase, setEditCase] = useState<CustomerProfile['serviceCases'][number] | null>(null);
+  const [editCaseCat, setEditCaseCat] = useState('');
+  const [editCaseDest, setEditCaseDest] = useState('');
+  const [editCasePriority, setEditCasePriority] = useState('NORMAL');
+  const [editCaseRegPrice, setEditCaseRegPrice] = useState('0');
+  const [editCaseDisc, setEditCaseDisc] = useState('0');
+  const [editCaseNotes, setEditCaseNotes] = useState('');
+  const [editCaseCustomFields, setEditCaseCustomFields] = useState<Array<{ key: string; value: string }>>([]);
+  const [savingCase, setSavingCase] = useState(false);
+
+  const openEditCaseModal = (sc: CustomerProfile['serviceCases'][number]) => {
+    setEditCase(sc);
+    setEditCaseCat(sc.category);
+    setEditCaseDest(sc.destination ?? '');
+    setEditCasePriority((sc as unknown as { priority?: string }).priority ?? 'NORMAL');
+    setEditCaseRegPrice(String(Number((sc as unknown as { regularPrice?: string }).regularPrice ?? sc.sellingPrice) || 0));
+    setEditCaseDisc(String(Number((sc as unknown as { discount?: string }).discount ?? 0) || 0));
+    setEditCaseNotes((sc as unknown as { internalNotes?: string }).internalNotes ?? '');
+    const details = (sc as unknown as { details?: { customFields?: Record<string, string> } }).details;
+    const cf = details?.customFields ?? {};
+    setEditCaseCustomFields(
+      Object.entries(cf).map(([key, value]) => ({ key, value: String(value ?? '') })),
+    );
+  };
+
+  const submitEditCase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editCase) return;
+    setSavingCase(true);
+    setError(null);
+    try {
+      const customObj: Record<string, string> = {};
+      for (const row of editCaseCustomFields) {
+        if (row.key.trim()) customObj[row.key.trim()] = row.value.trim();
+      }
+      const res = await fetch(`${API_BASE}/operations/cases/${editCase.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          category: editCaseCat.trim(),
+          destination: editCaseDest.trim() || null,
+          priority: editCasePriority,
+          regularPrice: editCaseRegPrice,
+          discount: editCaseDisc,
+          internalNotes: editCaseNotes.trim() || null,
+          customFields: customObj,
+        }),
+      });
+      if (!res.ok) {
+        setError('Failed to update application case.');
+        return;
+      }
+      setNotice(`Application ${editCase.caseCode} updated.`);
+      setEditCase(null);
+      await loadProfile();
+    } finally {
+      setSavingCase(false);
+    }
+  };
+
   // Communication Log form
   const [commChannel, setCommChannel] = useState('CALL');
   const [commCustomChannel, setCommCustomChannel] = useState('');
@@ -1261,6 +1323,15 @@ export default function CustomerProfilePage() {
                 <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-bold text-slate-800">
                   {sc.status}
                 </span>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => openEditCaseModal(sc)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                  >
+                    <Edit3 className="h-3 w-3" /> Edit
+                  </button>
+                )}
                 <Link
                   href={`/track?code=${encodeURIComponent(sc.caseCode)}`}
                   className="rounded-lg bg-[#E2136E] px-2.5 py-1 font-semibold text-white"
@@ -1270,6 +1341,177 @@ export default function CustomerProfilePage() {
               </div>
             </div>
           ))}
+        </div>
+      )}
+
+      {/* Edit Application Case & Custom Fields Modal */}
+      {editCase && (
+        <div
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setEditCase(null);
+          }}
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4 print:hidden"
+        >
+          <form
+            onSubmit={submitEditCase}
+            className="my-6 w-full max-w-lg space-y-3 rounded-2xl bg-white p-6 text-xs shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  Edit Application — {editCase.caseCode}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Update category, pricing, notes &amp; custom fields
+                </p>
+              </div>
+              <button type="button" aria-label="Close" onClick={() => setEditCase(null)}>
+                <X className="h-4 w-4 text-slate-500" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Category</label>
+                <input
+                  required
+                  value={editCaseCat}
+                  onChange={(e) => setEditCaseCat(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Destination Country</label>
+                <input
+                  value={editCaseDest}
+                  onChange={(e) => setEditCaseDest(e.target.value)}
+                  placeholder="e.g. Malaysia, UAE"
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Regular Price (৳)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editCaseRegPrice}
+                  onChange={(e) => setEditCaseRegPrice(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Discount (৳)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editCaseDisc}
+                  onChange={(e) => setEditCaseDisc(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Priority</label>
+                <select
+                  value={editCasePriority}
+                  onChange={(e) => setEditCasePriority(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                >
+                  <option value="LOW">Low</option>
+                  <option value="NORMAL">Normal</option>
+                  <option value="HIGH">High</option>
+                  <option value="URGENT">Urgent</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Internal Notes</label>
+                <input
+                  value={editCaseNotes}
+                  onChange={(e) => setEditCaseNotes(e.target.value)}
+                  placeholder="Optional notes..."
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-600">
+                  Custom Fields (Any Extra Data)
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditCaseCustomFields((prev) => [...prev, { key: '', value: '' }])
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#E2136E]/10 px-2.5 py-1 text-[10.5px] font-bold text-[#E2136E] hover:bg-[#E2136E]/20"
+                >
+                  <Plus className="h-3 w-3" /> Add Custom Field
+                </button>
+              </div>
+              {editCaseCustomFields.length === 0 ? (
+                <p className="text-[11px] text-slate-400">
+                  No custom fields yet. Click &ldquo;Add Custom Field&rdquo; to store any extra detail.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {editCaseCustomFields.map((cf, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <input
+                        value={cf.key}
+                        onChange={(e) =>
+                          setEditCaseCustomFields((prev) =>
+                            prev.map((row, idx) =>
+                              idx === i ? { ...row, key: e.target.value } : row,
+                            ),
+                          )
+                        }
+                        placeholder="Field Name (e.g. Flight Date)"
+                        className="h-8 w-40 rounded-lg border border-slate-200 bg-white px-2.5"
+                      />
+                      <input
+                        value={cf.value}
+                        onChange={(e) =>
+                          setEditCaseCustomFields((prev) =>
+                            prev.map((row, idx) =>
+                              idx === i ? { ...row, value: e.target.value } : row,
+                            ),
+                          )
+                        }
+                        placeholder="Value..."
+                        className="h-8 flex-1 rounded-lg border border-slate-200 bg-white px-2.5"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditCaseCustomFields((prev) => prev.filter((_, idx) => idx !== i))
+                        }
+                        className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditCase(null)}
+                className="h-9 rounded-xl border border-slate-200 px-4 font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingCase}
+                className="h-9 rounded-xl bg-[#E2136E] px-5 font-bold text-white hover:bg-[#c8105f] disabled:opacity-50"
+              >
+                {savingCase ? 'Saving...' : 'Save Application Changes'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -1481,6 +1723,177 @@ export default function CustomerProfilePage() {
                 </span>
               </div>
             ))}
+        </div>
+      )}
+
+      {/* Edit Application Case & Custom Fields Modal */}
+      {editCase && (
+        <div
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setEditCase(null);
+          }}
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4 print:hidden"
+        >
+          <form
+            onSubmit={submitEditCase}
+            className="my-6 w-full max-w-lg space-y-3 rounded-2xl bg-white p-6 text-xs shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  Edit Application — {editCase.caseCode}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Update category, pricing, notes &amp; custom fields
+                </p>
+              </div>
+              <button type="button" aria-label="Close" onClick={() => setEditCase(null)}>
+                <X className="h-4 w-4 text-slate-500" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Category</label>
+                <input
+                  required
+                  value={editCaseCat}
+                  onChange={(e) => setEditCaseCat(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Destination Country</label>
+                <input
+                  value={editCaseDest}
+                  onChange={(e) => setEditCaseDest(e.target.value)}
+                  placeholder="e.g. Malaysia, UAE"
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Regular Price (৳)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editCaseRegPrice}
+                  onChange={(e) => setEditCaseRegPrice(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Discount (৳)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={editCaseDisc}
+                  onChange={(e) => setEditCaseDisc(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Priority</label>
+                <select
+                  value={editCasePriority}
+                  onChange={(e) => setEditCasePriority(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                >
+                  <option value="LOW">Low</option>
+                  <option value="NORMAL">Normal</option>
+                  <option value="HIGH">High</option>
+                  <option value="URGENT">Urgent</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Internal Notes</label>
+                <input
+                  value={editCaseNotes}
+                  onChange={(e) => setEditCaseNotes(e.target.value)}
+                  placeholder="Optional notes..."
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-600">
+                  Custom Fields (Any Extra Data)
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setEditCaseCustomFields((prev) => [...prev, { key: '', value: '' }])
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#E2136E]/10 px-2.5 py-1 text-[10.5px] font-bold text-[#E2136E] hover:bg-[#E2136E]/20"
+                >
+                  <Plus className="h-3 w-3" /> Add Custom Field
+                </button>
+              </div>
+              {editCaseCustomFields.length === 0 ? (
+                <p className="text-[11px] text-slate-400">
+                  No custom fields yet. Click &ldquo;Add Custom Field&rdquo; to store any extra detail.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {editCaseCustomFields.map((cf, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <input
+                        value={cf.key}
+                        onChange={(e) =>
+                          setEditCaseCustomFields((prev) =>
+                            prev.map((row, idx) =>
+                              idx === i ? { ...row, key: e.target.value } : row,
+                            ),
+                          )
+                        }
+                        placeholder="Field Name (e.g. Flight Date)"
+                        className="h-8 w-40 rounded-lg border border-slate-200 bg-white px-2.5"
+                      />
+                      <input
+                        value={cf.value}
+                        onChange={(e) =>
+                          setEditCaseCustomFields((prev) =>
+                            prev.map((row, idx) =>
+                              idx === i ? { ...row, value: e.target.value } : row,
+                            ),
+                          )
+                        }
+                        placeholder="Value..."
+                        className="h-8 flex-1 rounded-lg border border-slate-200 bg-white px-2.5"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditCaseCustomFields((prev) => prev.filter((_, idx) => idx !== i))
+                        }
+                        className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setEditCase(null)}
+                className="h-9 rounded-xl border border-slate-200 px-4 font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingCase}
+                className="h-9 rounded-xl bg-[#E2136E] px-5 font-bold text-white hover:bg-[#c8105f] disabled:opacity-50"
+              >
+                {savingCase ? 'Saving...' : 'Save Application Changes'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

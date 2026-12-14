@@ -8,11 +8,13 @@ import {
   CalendarClock,
   CheckCircle2,
   MessageCircle,
+  Pencil,
   Phone,
   Plus,
   Search,
   Trash2,
   UserPlus,
+  X,
 } from 'lucide-react';
 
 const API_BASE =
@@ -126,6 +128,86 @@ export function LeadsPipelinePanel({
   useEffect(() => {
     loadLeads();
   }, [loadLeads]);
+
+  // Edit Lead Modal State
+  const [editLead, setEditLead] = useState<LeadRow | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editSource, setEditSource] = useState('Walk-In');
+  const [editCustomSource, setEditCustomSource] = useState('');
+  const [editService, setEditService] = useState('Tourist Visa');
+  const [editCustomService, setEditCustomService] = useState('');
+  const [editStage, setEditStage] = useState('NEW');
+  const [editCustomStage, setEditCustomStage] = useState('');
+  const [editFollowUp, setEditFollowUp] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const openEditLeadModal = (lead: LeadRow) => {
+    setEditLead(lead);
+    setEditName(lead.fullName);
+    setEditPhone(lead.phone);
+    setEditEmail(lead.email ?? '');
+    if (PRESET_SOURCES.includes(lead.source)) {
+      setEditSource(lead.source);
+      setEditCustomSource('');
+    } else {
+      setEditSource('__CUSTOM__');
+      setEditCustomSource(lead.source);
+    }
+    if (PRESET_SERVICES.includes(lead.serviceInterest)) {
+      setEditService(lead.serviceInterest);
+      setEditCustomService('');
+    } else {
+      setEditService('__CUSTOM__');
+      setEditCustomService(lead.serviceInterest);
+    }
+    if (PRESET_STAGES.includes(lead.stage.toUpperCase())) {
+      setEditStage(lead.stage.toUpperCase());
+      setEditCustomStage('');
+    } else {
+      setEditStage('__CUSTOM__');
+      setEditCustomStage(lead.stage);
+    }
+    setEditFollowUp(lead.followUpAt ? lead.followUpAt.slice(0, 10) : '');
+    setEditNotes(lead.lostReason ?? '');
+  };
+
+  const submitEditLead = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editLead) return;
+    setSavingEdit(true);
+    try {
+      const resolvedSource =
+        editSource === '__CUSTOM__' ? editCustomSource.trim() || 'Other' : editSource;
+      const resolvedService =
+        editService === '__CUSTOM__' ? editCustomService.trim() || 'Other' : editService;
+      const resolvedStage =
+        editStage === '__CUSTOM__' ? editCustomStage.trim() || 'CUSTOM' : editStage;
+      const res = await fetch(`${API_BASE}/operations/leads/${editLead.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          fullName: editName.trim(),
+          phone: editPhone.trim(),
+          email: editEmail.trim() || null,
+          source: resolvedSource,
+          serviceInterest: resolvedService,
+          stage: resolvedStage,
+          followUpAt: editFollowUp ? new Date(editFollowUp).toISOString() : null,
+          lostReason: editNotes.trim() || null,
+        }),
+      });
+      if (res.ok) {
+        setEditLead(null);
+        await loadLeads();
+      }
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const stageCounts = useMemo(() => {
     const map: Record<string, number> = {};
@@ -614,6 +696,16 @@ export function LeadsPipelinePanel({
                             WhatsApp
                           </a>
                         )}
+                        {canEdit && (
+                          <button
+                            type="button"
+                            onClick={() => openEditLeadModal(lead)}
+                            aria-label="Edit lead"
+                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                          >
+                            <Pencil className="h-3 w-3" /> Edit
+                          </button>
+                        )}
                         {canCreate && (
                           <button
                             type="button"
@@ -644,6 +736,167 @@ export function LeadsPipelinePanel({
           </tbody>
         </table>
       </div>
+
+      {/* Full Edit Lead Modal (with Custom Options) */}
+      {editLead && (
+        <div
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setEditLead(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+        >
+          <form
+            onSubmit={submitEditLead}
+            className="w-full max-w-lg space-y-3 rounded-2xl bg-white p-6 text-xs shadow-xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  Edit Lead — {editLead.fullName}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Update contact details, custom source, service, stage or notes
+                </p>
+              </div>
+              <button type="button" aria-label="Close" onClick={() => setEditLead(null)}>
+                <X className="h-4 w-4 text-slate-500" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Full Name</label>
+                <input
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Phone</label>
+                <input
+                  required
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Email</label>
+                <input
+                  type="email"
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  placeholder="Optional"
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Follow-up Date</label>
+                <input
+                  type="date"
+                  value={editFollowUp}
+                  onChange={(e) => setEditFollowUp(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Lead Source</label>
+                <select
+                  value={editSource}
+                  onChange={(e) => setEditSource(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                >
+                  {PRESET_SOURCES.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                  <option value="__CUSTOM__">+ Custom Source...</option>
+                </select>
+                {editSource === '__CUSTOM__' && (
+                  <input
+                    required
+                    value={editCustomSource}
+                    onChange={(e) => setEditCustomSource(e.target.value)}
+                    placeholder="Type custom source..."
+                    className="mt-1.5 h-8 w-full rounded-xl border border-[#E2136E] px-2.5"
+                  />
+                )}
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Service Interest</label>
+                <select
+                  value={editService}
+                  onChange={(e) => setEditService(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                >
+                  {PRESET_SERVICES.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                  <option value="__CUSTOM__">+ Custom Service...</option>
+                </select>
+                {editService === '__CUSTOM__' && (
+                  <input
+                    required
+                    value={editCustomService}
+                    onChange={(e) => setEditCustomService(e.target.value)}
+                    placeholder="Type custom service..."
+                    className="mt-1.5 h-8 w-full rounded-xl border border-[#E2136E] px-2.5"
+                  />
+                )}
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Stage</label>
+                <select
+                  value={editStage}
+                  onChange={(e) => setEditStage(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                >
+                  {PRESET_STAGES.map((s) => (
+                    <option key={s} value={s}>{s}</option>
+                  ))}
+                  <option value="__CUSTOM__">+ Custom Stage...</option>
+                </select>
+                {editStage === '__CUSTOM__' && (
+                  <input
+                    required
+                    value={editCustomStage}
+                    onChange={(e) => setEditCustomStage(e.target.value)}
+                    placeholder="Type custom stage..."
+                    className="mt-1.5 h-8 w-full rounded-xl border border-[#E2136E] px-2.5"
+                  />
+                )}
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Notes / Lost Reason</label>
+                <input
+                  value={editNotes}
+                  onChange={(e) => setEditNotes(e.target.value)}
+                  placeholder="Optional notes..."
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditLead(null)}
+                className="h-9 rounded-xl border border-slate-200 px-4 font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="h-9 rounded-xl bg-[#E2136E] px-5 font-bold text-white hover:bg-[#c8105f] disabled:opacity-50"
+              >
+                {savingEdit ? 'Saving...' : 'Save Lead Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

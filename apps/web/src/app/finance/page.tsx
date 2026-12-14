@@ -25,10 +25,12 @@ import {
   FileSpreadsheet,
   Lock,
   MoreHorizontal,
+  Pencil,
   Plus,
   Printer,
   QrCode,
   RotateCcw,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
@@ -62,6 +64,14 @@ interface InvoiceRow {
   qrVerifyToken: string;
   issuedAt?: string | null;
   createdAt: string;
+  isCancelled?: boolean;
+  payments?: Array<{
+    id: string;
+    method: string;
+    amount: string;
+    referenceNo?: string | null;
+    receivedAt: string;
+  }>;
   serviceCase: {
     id: string;
     caseCode: string;
@@ -169,6 +179,101 @@ export default function FinancePage() {
   const [refundCustomMethod, setRefundCustomMethod] = useState('');
   const [refundAmount, setRefundAmount] = useState('0');
   const [refundReason, setRefundReason] = useState('');
+
+  // Edit Invoice & Correct Payment Modal
+  const [editInv, setEditInv] = useState<InvoiceRow | null>(null);
+  const [editSubtotal, setEditSubtotal] = useState('0');
+  const [editDiscount, setEditDiscount] = useState('0');
+  const [editTax, setEditTax] = useState('0');
+  const [editPaid, setEditPaid] = useState('0');
+  const [editConsultant, setEditConsultant] = useState('');
+  const [editCancelled, setEditCancelled] = useState(false);
+  const [savingEditInv, setSavingEditInv] = useState(false);
+  const [editingPayId, setEditingPayId] = useState<string | null>(null);
+  const [editingPayAmt, setEditingPayAmt] = useState('');
+  const [editingPayMethod, setEditingPayMethod] = useState('CASH');
+  const [editingPayRef, setEditingPayRef] = useState('');
+
+  const openEditInvoice = (inv: InvoiceRow) => {
+    setEditInv(inv);
+    setEditSubtotal(String(Number(inv.subtotal) || 0));
+    setEditDiscount(String(Number(inv.discount) || 0));
+    setEditTax(String(Number(inv.taxAmount) || 0));
+    setEditPaid(String(Number(inv.paidAmount) || 0));
+    setEditConsultant(inv.consultantName ?? '');
+    setEditCancelled(Boolean(inv.isCancelled || inv.status === 'CANCELLED'));
+    setEditingPayId(null);
+  };
+
+  const submitEditInvoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editInv) return;
+    setSavingEditInv(true);
+    setError(null);
+    try {
+      const res = await fetch(`${API_BASE}/finance/invoices/${editInv.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          subtotal: editSubtotal,
+          discount: editDiscount,
+          taxAmount: editTax,
+          paidAmount: editPaid,
+          consultantName: editConsultant.trim() || undefined,
+          isCancelled: editCancelled,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(body?.message || 'Failed to update invoice.');
+        return;
+      }
+      setNotice(`Invoice ${editInv.invoiceNumber} updated.`);
+      setEditInv(null);
+      await loadAll();
+    } finally {
+      setSavingEditInv(false);
+    }
+  };
+
+  const saveCorrectedPayment = async (paymentId: string) => {
+    setError(null);
+    const res = await fetch(`${API_BASE}/finance/payments/${paymentId}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({
+        amount: editingPayAmt,
+        method: editingPayMethod,
+        referenceNo: editingPayRef.trim() || null,
+      }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setError(body?.message || 'Failed to update payment.');
+      return;
+    }
+    setNotice('Payment corrected & invoice due recalculated.');
+    setEditingPayId(null);
+    setEditInv(null);
+    await loadAll();
+  };
+
+  const deleteMistakenPayment = async (paymentId: string) => {
+    setError(null);
+    const res = await fetch(`${API_BASE}/finance/payments/${paymentId}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (!res.ok) {
+      setError('Failed to remove payment.');
+      return;
+    }
+    setNotice('Payment removed & invoice due recalculated.');
+    setEditInv(null);
+    await loadAll();
+  };
 
   const submitRefund = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -839,6 +944,13 @@ export default function FinancePage() {
                             )}
                             <button
                               type="button"
+                              onClick={() => openEditInvoice(inv)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                            >
+                              <Pencil className="h-3 w-3" /> Edit
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => setPrintInv(inv)}
                               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-800 shadow-2xs hover:border-[#E2136E] hover:text-[#E2136E]"
                             >
@@ -952,6 +1064,235 @@ export default function FinancePage() {
               Confirm Payment
             </button>
           </form>
+        </div>
+      )}
+
+      {/* Edit Invoice & Correct Payment Modal */}
+      {editInv && (
+        <div
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setEditInv(null);
+          }}
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4 print:hidden"
+        >
+          <div className="my-6 w-full max-w-xl rounded-2xl bg-white p-6 text-xs shadow-xl">
+            <div className="mb-4 flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  Edit Invoice &amp; Adjust Due — {editInv.invoiceNumber}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  {editInv.serviceCase.customer.fullName} ({editInv.serviceCase.customer.customerCode})
+                </p>
+              </div>
+              <button type="button" aria-label="Close" onClick={() => setEditInv(null)}>
+                <X className="h-4 w-4 text-slate-500" />
+              </button>
+            </div>
+
+            <form onSubmit={submitEditInvoice} className="space-y-3">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
+                    Regular Price (৳)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editSubtotal}
+                    onChange={(e) => setEditSubtotal(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
+                    Discount (৳)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editDiscount}
+                    onChange={(e) => setEditDiscount(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
+                    Tax / Extra Fee (৳)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editTax}
+                    onChange={(e) => setEditTax(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
+                    Paid Amount (৳)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editPaid}
+                    onChange={(e) => setEditPaid(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3.5 py-2.5">
+                <div>
+                  <span className="text-slate-500">New Total Payable: </span>
+                  <strong className="text-slate-900">
+                    ৳{Math.max(0, Number(editSubtotal || 0) - Number(editDiscount || 0) + Number(editTax || 0)).toLocaleString()}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-500">Remaining Due: </span>
+                  <strong className="text-rose-600">
+                    ৳{Math.max(0, Number(editSubtotal || 0) - Number(editDiscount || 0) + Number(editTax || 0) - Number(editPaid || 0)).toLocaleString()}
+                  </strong>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
+                    Consultant Name
+                  </label>
+                  <input
+                    value={editConsultant}
+                    onChange={(e) => setEditConsultant(e.target.value)}
+                    placeholder="Consultant Name"
+                    className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  />
+                </div>
+                <label className="flex items-center gap-2 self-end rounded-xl border border-slate-200 px-3 py-2 font-semibold text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={editCancelled}
+                    onChange={(e) => setEditCancelled(e.target.checked)}
+                  />
+                  Mark Invoice as Cancelled
+                </label>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setEditInv(null)}
+                  className="h-9 rounded-xl border border-slate-200 px-4 font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEditInv}
+                  className="h-9 rounded-xl bg-[#E2136E] px-5 font-bold text-white hover:bg-[#c8105f] disabled:opacity-50"
+                >
+                  {savingEditInv ? 'Saving...' : 'Save Invoice Changes'}
+                </button>
+              </div>
+            </form>
+
+            {/* Recorded Payments History (Edit / Correct / Remove) */}
+            {(editInv.payments?.length ?? 0) > 0 && (
+              <div className="mt-5 border-t border-slate-200 pt-4">
+                <div className="mb-2 text-[10.5px] font-extrabold uppercase tracking-wider text-slate-500">
+                  Recorded Payments ({editInv.payments?.length}) — Correct or Remove Mistakes
+                </div>
+                <div className="space-y-2">
+                  {editInv.payments?.map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-2.5"
+                    >
+                      {editingPayId === p.id ? (
+                        <div className="flex w-full flex-wrap items-center gap-2">
+                          <input
+                            type="number"
+                            value={editingPayAmt}
+                            onChange={(e) => setEditingPayAmt(e.target.value)}
+                            className="h-8 w-24 rounded-lg border border-slate-300 bg-white px-2"
+                          />
+                          <input
+                            value={editingPayMethod}
+                            onChange={(e) => setEditingPayMethod(e.target.value)}
+                            placeholder="Method"
+                            className="h-8 w-28 rounded-lg border border-slate-300 bg-white px-2"
+                          />
+                          <input
+                            value={editingPayRef}
+                            onChange={(e) => setEditingPayRef(e.target.value)}
+                            placeholder="Ref No"
+                            className="h-8 flex-1 rounded-lg border border-slate-300 bg-white px-2"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => saveCorrectedPayment(p.id)}
+                            className="h-8 rounded-lg bg-emerald-600 px-3 font-bold text-white"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditingPayId(null)}
+                            className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-slate-600"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <div>
+                            <span className="font-bold text-emerald-700">
+                              ৳{Number(p.amount).toLocaleString()}
+                            </span>{' '}
+                            <span className="font-semibold text-slate-700">• {p.method}</span>
+                            {p.referenceNo && (
+                              <span className="ml-1 font-mono text-[10px] text-slate-500">
+                                ({p.referenceNo})
+                              </span>
+                            )}
+                            <div className="text-[10px] text-slate-400">
+                              {new Date(p.receivedAt).toLocaleString('en-GB')}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingPayId(p.id);
+                                setEditingPayAmt(String(Number(p.amount)));
+                                setEditingPayMethod(p.method);
+                                setEditingPayRef(p.referenceNo ?? '');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-[#E2136E]"
+                            >
+                              <Pencil className="h-3 w-3" /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteMistakenPayment(p.id)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10.5px] font-semibold text-rose-700 hover:bg-rose-100"
+                            >
+                              <Trash2 className="h-3 w-3" /> Remove
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 

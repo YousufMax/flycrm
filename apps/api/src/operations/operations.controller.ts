@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  NotFoundException,
   Param,
   Patch,
   Post,
@@ -13,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionAction } from '@fly-foreign/shared';
+import { Prisma } from '@prisma/client';
 import { Request, Response } from 'express';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
@@ -761,6 +763,197 @@ export class OperationsController {
       select: { id: true, caseCode: true, expectedCompletionAt: true },
     });
     return { ok: true, ...updated };
+  }
+
+  @Patch('cases/:id')
+  @RequirePermission('travel_ops', PermissionAction.EDIT)
+  async updateCase(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body()
+    body: {
+      category?: string;
+      subCategory?: string | null;
+      destination?: string | null;
+      priority?: string;
+      assignedStaffId?: string | null;
+      branchId?: string;
+      regularPrice?: string | number;
+      discount?: string | number;
+      sellingPrice?: string | number;
+      internalNotes?: string | null;
+      customFields?: Record<string, unknown>;
+    },
+  ) {
+    const existing = await this.prisma.serviceCase.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Application case not found');
+    }
+
+    const regular =
+      body.regularPrice !== undefined
+        ? new Prisma.Decimal(body.regularPrice)
+        : existing.regularPrice;
+    const disc =
+      body.discount !== undefined
+        ? new Prisma.Decimal(body.discount)
+        : existing.discount;
+    const selling =
+      body.sellingPrice !== undefined
+        ? new Prisma.Decimal(body.sellingPrice)
+        : regular.sub(disc);
+    const existingDetails =
+      existing.details && typeof existing.details === 'object' && !Array.isArray(existing.details)
+        ? (existing.details as Record<string, unknown>)
+        : {};
+    const nextDetails = body.customFields
+      ? { ...existingDetails, customFields: body.customFields }
+      : existing.details;
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.serviceCase.update({
+        where: { id: existing.id },
+        data: {
+          category: body.category ?? existing.category,
+          subCategory:
+            body.subCategory !== undefined ? body.subCategory : existing.subCategory,
+          destination:
+            body.destination !== undefined ? body.destination : existing.destination,
+          priority: body.priority ?? existing.priority,
+          assignedStaffId:
+            body.assignedStaffId !== undefined
+              ? body.assignedStaffId
+              : existing.assignedStaffId,
+          branchId: body.branchId ?? existing.branchId,
+          regularPrice: regular,
+          discount: disc,
+          sellingPrice: selling,
+          profitAmount: selling.sub(existing.supplierCost),
+          internalNotes:
+            body.internalNotes !== undefined
+              ? body.internalNotes
+              : existing.internalNotes,
+          details: (nextDetails ?? Prisma.JsonNull) as Prisma.InputJsonValue,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.user.tenantId,
+          actorId: req.user.userId,
+          action: 'CASE_UPDATED',
+          entityType: 'ServiceCase',
+          entityId: existing.id,
+          beforeJson: {
+            category: existing.category,
+            destination: existing.destination,
+            sellingPrice: existing.sellingPrice.toString(),
+          },
+          afterJson: {
+            category: updated.category,
+            destination: updated.destination,
+            sellingPrice: updated.sellingPrice.toString(),
+          },
+        },
+      });
+      return updated;
+    });
+  }
+
+  @Patch('applicants/:id')
+  @RequirePermission('crm', PermissionAction.EDIT)
+  async updateApplicantById(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body()
+    body: {
+      title?: string | null;
+      firstName?: string | null;
+      lastName?: string | null;
+      fullName?: string;
+      relationship?: string;
+      passportNumber?: string | null;
+      passportExpiry?: string | null;
+      dateOfBirth?: string | null;
+      gender?: string | null;
+      nationality?: string | null;
+      countryCode?: string | null;
+      phone?: string | null;
+      email?: string | null;
+    },
+  ) {
+    const existing = await this.prisma.applicant.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Applicant not found');
+    }
+
+    const nextFirst =
+      body.firstName !== undefined ? body.firstName : existing.firstName;
+    const nextLast =
+      body.lastName !== undefined ? body.lastName : existing.lastName;
+    const nextFull =
+      body.fullName?.trim() ||
+      [nextFirst, nextLast].filter(Boolean).join(' ').trim() ||
+      existing.fullName;
+
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.applicant.update({
+        where: { id: existing.id },
+        data: {
+          title: body.title !== undefined ? body.title : existing.title,
+          firstName: nextFirst,
+          lastName: nextLast,
+          fullName: nextFull,
+          relationship: body.relationship ?? existing.relationship,
+          passportNumber:
+            body.passportNumber !== undefined
+              ? body.passportNumber
+              : existing.passportNumber,
+          passportExpiry:
+            body.passportExpiry !== undefined
+              ? body.passportExpiry
+                ? new Date(body.passportExpiry)
+                : null
+              : existing.passportExpiry,
+          dateOfBirth:
+            body.dateOfBirth !== undefined
+              ? body.dateOfBirth
+                ? new Date(body.dateOfBirth)
+                : null
+              : existing.dateOfBirth,
+          gender: body.gender !== undefined ? body.gender : existing.gender,
+          nationality:
+            body.nationality !== undefined ? body.nationality : existing.nationality,
+          countryCode:
+            body.countryCode !== undefined ? body.countryCode : existing.countryCode,
+          phone: body.phone !== undefined ? body.phone : existing.phone,
+          email: body.email !== undefined ? body.email : existing.email,
+        },
+      });
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.user.tenantId,
+          actorId: req.user.userId,
+          action: 'APPLICANT_UPDATED',
+          entityType: 'Applicant',
+          entityId: existing.id,
+          beforeJson: {
+            fullName: existing.fullName,
+            relationship: existing.relationship,
+            passportNumber: existing.passportNumber,
+          },
+          afterJson: {
+            fullName: updated.fullName,
+            relationship: updated.relationship,
+            passportNumber: updated.passportNumber,
+          },
+        },
+      });
+      return updated;
+    });
   }
 
   @Delete('cases/:id')
