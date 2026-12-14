@@ -588,6 +588,18 @@ export class OperationsController {
           applicants: { include: { applicant: true } },
           statusHistory: { orderBy: { createdAt: 'desc' }, take: 5 },
           passportCustody: { orderBy: { createdAt: 'desc' }, take: 2 },
+          invoices: {
+            where: { isCancelled: false },
+            select: {
+              id: true,
+              invoiceNumber: true,
+              invoiceType: true,
+              totalAmount: true,
+              paidAmount: true,
+              status: true,
+            },
+            orderBy: { createdAt: 'asc' },
+          },
         },
         orderBy: { createdAt: 'desc' },
         take: 100,

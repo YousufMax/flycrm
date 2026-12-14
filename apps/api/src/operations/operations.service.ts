@@ -1784,6 +1784,34 @@ export class OperationsService {
         profit,
       });
 
+      const linkedInvs = await tx.invoice.findMany({
+        where: { serviceCaseId: existing.id, tenantId, isCancelled: false },
+        orderBy: { createdAt: 'asc' },
+      });
+      const mainInv =
+        linkedInvs.find((i) => i.invoiceType === 'MAIN') ??
+        (linkedInvs.length === 1 ? linkedInvs[0] : null);
+      if (mainInv) {
+        const nextInvPaid =
+          input.advancePayment !== undefined ? advance : mainInv.paidAmount;
+        const nextInvStatus =
+          nextInvPaid.gte(price) && price.gt(0)
+            ? 'PAID'
+            : nextInvPaid.gt(0)
+              ? 'PARTIALLY_PAID'
+              : 'ISSUED';
+        await tx.invoice.update({
+          where: { id: mainInv.id },
+          data: {
+            subtotal: regPrice,
+            discount: disc,
+            totalAmount: price,
+            paidAmount: nextInvPaid,
+            status: nextInvStatus,
+          },
+        });
+      }
+
       return sc;
     });
 

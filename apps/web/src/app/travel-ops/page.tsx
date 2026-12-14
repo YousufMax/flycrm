@@ -45,6 +45,7 @@ import {
   Search,
   Trash2,
   UserPlus,
+  Users,
   X,
 } from 'lucide-react';
 
@@ -1586,7 +1587,7 @@ function TravelOpsInner() {
 
       {/* Service Files Table (Desktop) */}
       <div className="hidden overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm md:block print:hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-x-auto md:overflow-visible">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>
@@ -1607,11 +1608,26 @@ function TravelOpsInner() {
                 </td>
               </tr>
             ) : (
-              visibleCases.map((c) => {
-                const selling = Number(c.sellingPrice) || 0;
-                const adv = Number(c.advancePayment) || 0;
+              visibleCases.map((c, rowIdx) => {
+                const invList = (c as unknown as {
+                  invoices?: Array<{
+                    id: string;
+                    invoiceType: string;
+                    totalAmount: string;
+                    paidAmount: string;
+                  }>;
+                }).invoices ?? [];
+                const mainInv =
+                  invList.find((i) => i.invoiceType === 'MAIN') ?? invList[0];
+                const selling = mainInv
+                  ? Number(mainInv.totalAmount) || 0
+                  : Number(c.sellingPrice) || 0;
+                const adv = mainInv
+                  ? Number(mainInv.paidAmount) || 0
+                  : Number(c.advancePayment) || 0;
                 const due = Math.max(0, selling - adv);
                 const margin = selling - Number(c.supplierCost);
+                const openUpward = rowIdx >= visibleCases.length - 2 && visibleCases.length > 2;
                 return (
                   <tr key={c.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3">
@@ -1707,6 +1723,13 @@ function TravelOpsInner() {
                         </button>
                         <button
                           type="button"
+                          onClick={() => openEditPriceModal(c)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                        >
+                          <Coins className="h-3 w-3" /> Price
+                        </button>
+                        <button
+                          type="button"
                           aria-label={`More actions for ${c.caseCode}`}
                           onClick={() =>
                             setOpenRowMenuId((prev) => (prev === c.id ? null : c.id))
@@ -1716,7 +1739,18 @@ function TravelOpsInner() {
                           <MoreHorizontal className="h-3.5 w-3.5" />
                         </button>
                         {openRowMenuId === c.id && (
-                          <div className="absolute right-0 top-8 z-30 w-44 rounded-xl border border-slate-200 bg-white p-1.5 text-left text-xs shadow-xl">
+                          <div
+                            className={`absolute right-0 z-40 w-48 rounded-xl border border-slate-200 bg-white p-1.5 text-left text-xs shadow-xl ${
+                              openUpward ? 'bottom-8' : 'top-8'
+                            }`}
+                          >
+                            <Link
+                              href={`/crm/${c.customer.id}`}
+                              onClick={() => setOpenRowMenuId(null)}
+                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-semibold text-[#E2136E] hover:bg-pink-50"
+                            >
+                              <Users className="h-3.5 w-3.5" /> Open Customer 360°
+                            </Link>
                             <button
                               type="button"
                               onClick={() => {
@@ -1725,7 +1759,7 @@ function TravelOpsInner() {
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                             >
-                              <Coins className="h-3.5 w-3.5 text-slate-500" /> Edit Price
+                              <Coins className="h-3.5 w-3.5 text-slate-500" /> Edit Price &amp; Commission
                             </button>
                             <button
                               type="button"
