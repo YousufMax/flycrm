@@ -6,6 +6,8 @@ import { useParams, useSearchParams } from 'next/navigation';
 import { PermissionAction } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
 import { BarcodeSvg } from '@/components/crm/BarcodeSvg';
+import { QrCodeImage } from '@/components/ui/QrCodeImage';
+import { downloadCustomerStatementPdf } from '@/lib/customer-statement-pdf';
 import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
 import type { RelationshipOptionItem } from '@/components/crm/CustomerRegistrationModal';
 import { usePermissions } from '@/lib/permissions';
@@ -2273,11 +2275,11 @@ export default function CustomerProfilePage() {
         </div>
       )}
 
-      {/* 2-Copy Photo-Free Customer Statement Modal */}
+      {/* 2-Copy Photo-Free Customer Statement Modal (Apple Corporate Design) */}
       {twoCopyPrintOpen && (
         <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 p-4 print:static print:bg-white print:p-0">
           <div className="mx-auto max-w-3xl space-y-6 rounded-2xl bg-white p-6 shadow-2xl print:space-y-0 print:p-0 print:shadow-none">
-            <div className="flex justify-end gap-2 print:hidden">
+            <div className="flex flex-wrap justify-end gap-2 print:hidden">
               <button
                 type="button"
                 onClick={() => setTwoCopyPrintOpen(false)}
@@ -2287,55 +2289,157 @@ export default function CustomerProfilePage() {
               </button>
               <button
                 type="button"
-                onClick={() => triggerLoggedPrint('ORIGINAL_AND_DUPLICATE_2_COPY')}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white"
+                onClick={async () => {
+                  const firstCaseCode = profile.serviceCases[0]?.caseCode ?? profile.customerCode;
+                  await downloadCustomerStatementPdf({
+                    customerCode: profile.customerCode,
+                    barcodeCode: profile.barcodeCode ?? profile.customerCode,
+                    customerName: `${profile.title ? `${profile.title} ` : ''}${profile.fullName}`,
+                    customerPhone: `${profile.countryCode ?? ''} ${profile.phone}`.trim(),
+                    customerWhatsapp: profile.whatsappNumber ?? profile.phone,
+                    customerEmail: profile.email,
+                    customerAddress: [profile.presentAddress, profile.city, profile.country].filter(Boolean).join(', ') || '—',
+                    branchName: profile.branchName || 'Head Office',
+                    branchCode: profile.branchCode || 'HQ',
+                    branchAddress: 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+                    assignedStaff: profile.assignedEmployeeName ?? null,
+                    status: profile.status || 'ACTIVE',
+                    totalBilled: fin.totalInvoiced,
+                    confirmedPaid: fin.totalPaid,
+                    outstandingDue: fin.outstandingDue,
+                    applicationsCount: profile.serviceCases.length,
+                    verifyUrl:
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}/track?code=${encodeURIComponent(firstCaseCode)}`
+                        : `/track?code=${encodeURIComponent(firstCaseCode)}`,
+                  });
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
               >
-                <Printer className="h-3.5 w-3.5" /> Print 2 Copies / Save PDF
+                <Download className="h-3.5 w-3.5" /> Download Corporate PDF
+              </button>
+              <button
+                type="button"
+                onClick={() => triggerLoggedPrint('ORIGINAL_AND_DUPLICATE_2_COPY')}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Printer className="h-3.5 w-3.5" /> Print 2 Copies
               </button>
             </div>
-            {['ORIGINAL COPY (Copy 1 of 2)', 'DUPLICATE COPY (Copy 2 of 2)'].map(
-              (copyLabel, idx) => (
+            {[0, 1].map((idx) => {
+              const firstCaseCode = profile.serviceCases[0]?.caseCode ?? profile.customerCode;
+              const verifyUrl =
+                typeof window !== 'undefined'
+                  ? `${window.location.origin}/track?code=${encodeURIComponent(firstCaseCode)}`
+                  : `/track?code=${encodeURIComponent(firstCaseCode)}`;
+              return (
                 <div
-                  key={copyLabel}
-                  className={`rounded-xl border border-slate-300 p-6 text-xs ${
+                  key={idx}
+                  className={`relative overflow-hidden rounded-xl border border-slate-300 bg-white p-6 text-xs ${
                     idx === 1 ? 'print:break-before-page' : ''
                   }`}
                 >
-                  <div className="mb-4 flex items-start justify-between border-b border-slate-200 pb-3">
-                    <div>
-                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
-                        Fly Foreign International • {copyLabel}
-                      </div>
-                      <h2 className="text-lg font-extrabold text-slate-900">
-                        CUSTOMER PROFILE &amp; STATEMENT — {profile.customerCode}
-                      </h2>
-                      <div className="text-[11px] text-slate-500">
-                        Printed: {new Date().toLocaleString('en-GB')}
-                      </div>
-                    </div>
-                    <BarcodeSvg
-                      value={profile.barcodeCode ?? profile.customerCode}
-                      height={38}
+                  <div className="mb-4 -mx-6 -mt-6 h-1.5 bg-gradient-to-r from-[#E2136E] via-[#c8105f] to-[#0f172a]" />
+
+                  <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center">
+                    <img
+                      src="/fly-foreign-logo.png"
+                      alt="Fly Foreign Watermark"
+                      className="w-[340px] max-w-[78%] select-none opacity-[0.11] sm:w-[400px]"
                     />
                   </div>
-                  <div className="grid grid-cols-2 gap-3">
+
+                  <div className="relative mb-5 flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
                     <div>
-                      <strong>Customer:</strong> {profile.title} {profile.fullName}
+                      <img
+                        src="/fly-foreign-logo.png"
+                        alt="Fly Foreign"
+                        className="mb-2 h-14 w-auto object-contain"
+                      />
+                      <div className="text-[11px] font-bold text-slate-800">
+                        {profile.branchName || 'Head Office'}
+                        {profile.branchCode ? ` (${profile.branchCode})` : ''}
+                      </div>
+                      <div className="text-[10.5px] text-slate-500">
+                        Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400 • Tel: 09696-709431
+                      </div>
                     </div>
-                    <div>
-                      <strong>Phone:</strong> {profile.countryCode} {profile.phone}
+                    <div className="flex flex-col items-end text-right">
+                      <BarcodeSvg
+                        value={profile.barcodeCode ?? profile.customerCode}
+                        height={36}
+                      />
                     </div>
+                  </div>
+
+                  <div className="relative mb-5 flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <strong>Total Billed:</strong> ৳{fin.totalInvoiced.toLocaleString()}
+                      <h2 className="text-lg font-extrabold tracking-tight text-slate-900">
+                        Customer Profile &amp; Statement — {profile.customerCode}
+                      </h2>
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        Official Statement • Issued{' '}
+                        {new Date().toLocaleDateString('en-GB', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </div>
                     </div>
-                    <div>
-                      <strong>Confirmed Paid / Due:</strong> ৳{fin.totalPaid.toLocaleString()} / Due ৳
-                      {fin.outstandingDue.toLocaleString()}
+                    <span className="rounded-full bg-emerald-50 px-3.5 py-1 text-[10.5px] font-extrabold uppercase tracking-wider text-emerald-700 ring-1 ring-emerald-200">
+                      {profile.status || 'ACTIVE'}
+                    </span>
+                  </div>
+
+                  <div className="relative mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+                      <div className="mb-2 text-[9.5px] font-extrabold uppercase tracking-wider text-slate-400">
+                        Customer Details
+                      </div>
+                      <div className="text-sm font-extrabold text-slate-900">
+                        {profile.title} {profile.fullName}
+                      </div>
+                      <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-600">
+                        <div>Phone: <span className="font-semibold text-slate-800">{profile.countryCode} {profile.phone}</span></div>
+                        <div>WhatsApp: <span className="font-semibold text-slate-800">{profile.whatsappNumber ?? profile.phone}</span></div>
+                        <div>Address: {[profile.presentAddress, profile.city, profile.country].filter(Boolean).join(', ') || '—'}</div>
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+                      <div className="mb-2 text-[9.5px] font-extrabold uppercase tracking-wider text-slate-400">
+                        Financial Summary
+                      </div>
+                      <div className="space-y-1 text-[11px]">
+                        <div className="flex justify-between">
+                          <span className="text-slate-600">Total Billed</span>
+                          <span className="font-extrabold text-slate-900">৳{fin.totalInvoiced.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-slate-600">Confirmed Paid</span>
+                          <span className="font-extrabold text-emerald-700">৳{fin.totalPaid.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between border-t border-slate-200 pt-1">
+                          <span className="font-bold text-rose-600">Outstanding Due</span>
+                          <span className="font-extrabold text-rose-600">৳{fin.outstandingDue.toLocaleString()}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="relative flex flex-wrap items-end justify-between gap-4 pt-2">
+                    <div className="inline-flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5">
+                      <QrCodeImage value={verifyUrl} size={64} alt="Statement Verify QR" />
+                      <span className="mt-1 text-[8.5px] font-extrabold uppercase tracking-widest text-slate-700">
+                        Scan to Verify
+                      </span>
+                    </div>
+                    <div className="w-48 border-t border-slate-400 pt-2 text-center text-[10px] font-bold tracking-wide text-slate-800">
+                      Authorized Corporate Signatory
                     </div>
                   </div>
                 </div>
-              ),
-            )}
+              );
+            })}
           </div>
         </div>
       )}
