@@ -13,7 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { PermissionAction } from '@fly-foreign/shared';
-import { usePermissions } from '@/lib/permissions';
+import { clearPermissionsCache, usePermissions } from '@/lib/permissions';
 import {
   NotificationsMenu,
   type BusinessNotification,
@@ -458,6 +458,7 @@ export function GlobalHeaderExtras() {
     } catch {
       // ignore
     }
+    clearPermissionsCache();
     router.push('/login');
   };
 

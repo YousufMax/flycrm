@@ -277,8 +277,7 @@ export class OrganizationController {
 
   @Get('branches')
   @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard, RbacGuard)
-  @RequirePermission('organization', PermissionAction.VIEW)
+  @UseGuards(JwtAuthGuard)
   listBranches(
     @Req() req: Request & { user: AuthenticatedUser },
     @Query('companyId') companyId?: string,

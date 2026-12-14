@@ -190,7 +190,14 @@ export class EmployeesService {
       where: { tenantId, userId: user.userId },
     });
     if (!emp) {
-      throw new NotFoundException('No employee profile linked to this account');
+      return {
+        id: null,
+        userId: user.userId,
+        username: user.username,
+        email: user.email,
+        fullName: user.username,
+        employeeProfile: null,
+      };
     }
     return this.getEmployeeById(tenantId, user, emp.id);
   }

@@ -15,7 +15,9 @@ export interface JoiningLetterData {
   nidOrPassport: string;
 }
 
-async function loadImageAsDataUrl(src: string): Promise<string | null> {
+async function loadImageWithMeta(
+  src: string,
+): Promise<{ dataUrl: string; width: number; height: number } | null> {
   if (typeof window === 'undefined') return null;
   return new Promise((resolve) => {
     const img = new Image();
@@ -28,7 +30,11 @@ async function loadImageAsDataUrl(src: string): Promise<string | null> {
         const ctx = canvas.getContext('2d');
         if (!ctx) return resolve(null);
         ctx.drawImage(img, 0, 0);
-        resolve(canvas.toDataURL('image/jpeg', 0.92));
+        resolve({
+          dataUrl: canvas.toDataURL('image/png'),
+          width: img.naturalWidth,
+          height: img.naturalHeight,
+        });
       } catch {
         resolve(null);
       }
@@ -53,49 +59,31 @@ export async function buildJoiningLetterPdf(
   const margin = 15;
   const contentW = pageW - margin * 2;
 
-  // 1. Subtle yet clearly visible Diagonal Watermark
-  doc.saveGraphicsState();
-  doc.setTextColor(246, 212, 228); // soft bKash-tinted watermark
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(46);
-  doc.text('FLY FOREIGN', pageW / 2, pageH / 2 + 12, {
-    align: 'center',
-    angle: 32,
-  });
-  doc.restoreGraphicsState();
+  const logoMeta =
+    (await loadImageWithMeta('/fly-foreign-logo.png')) ??
+    (await loadImageWithMeta('/assets/logo.jpg'));
 
-  // 2. Top Brand Accent Bar
+  [0, 1].forEach((pageIdx) => {
+    if (pageIdx > 0) doc.addPage();
+
+  // 1. Top Brand Accent Bar
   doc.setFillColor(226, 19, 110); // #E2136E
   doc.rect(0, 0, pageW, 3.5, 'F');
 
-  // 3. Company Logo + Letterhead
-  const logoDataUrl = await loadImageAsDataUrl('/assets/logo.jpg');
-  if (logoDataUrl) {
-    doc.addImage(logoDataUrl, 'JPEG', margin, 10, 18, 18);
+  // 2. Company Logo + Apple-Grade Corporate Letterhead
+  if (logoMeta) {
+    const logoH = 19;
+    const logoW = Math.min(64, (logoMeta.width / logoMeta.height) * logoH);
+    doc.addImage(logoMeta.dataUrl, 'PNG', margin, 6.5, logoW, logoH);
   }
-
-  const textStartX = logoDataUrl ? margin + 22 : margin;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(17);
-  doc.setTextColor(15, 23, 42);
-  doc.text('FLY FOREIGN', textStartX, 16);
-
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
-  doc.setTextColor(226, 19, 110);
-  doc.text(
-    'TRAVEL  •  VISA  •  STUDENT CONSULTANCY  •  AIR TICKETING',
-    textStartX,
-    21,
-  );
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
   doc.text(
     'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
-    textStartX,
-    26,
+    margin,
+    29.5,
   );
 
   // Right-aligned Contact Info
@@ -222,7 +210,7 @@ export async function buildJoiningLetterPdf(
   });
 
   // 9. Terms of Employment, Immediate Termination & Confidentiality
-  y += 7;
+  y += 18;
   doc.setFillColor(253, 242, 248);
   doc.setDrawColor(244, 182, 211);
   doc.roundedRect(margin, y, contentW, 44, 2, 2, 'FD');
@@ -280,15 +268,48 @@ export async function buildJoiningLetterPdf(
     doc.text(subtitles[i], sx + sigW / 2, sigY + 8.5, { align: 'center' });
   });
 
-  // Footer
+  // 11. Large Corporate-Grade Centered Company Image Watermark (opacity 0.14)
+  if (logoMeta) {
+    doc.saveGraphicsState();
+    const GStateCtor = (doc as unknown as { GState?: new (opts: { opacity: number }) => unknown }).GState;
+    if (GStateCtor) {
+      doc.setGState(new GStateCtor({ opacity: 0.14 }));
+    }
+    const wmW = 175;
+    const wmH = (logoMeta.height / logoMeta.width) * wmW;
+    const wmY = (pageH - wmH) / 2 + 4;
+    doc.addImage(
+      logoMeta.dataUrl,
+      'PNG',
+      (pageW - wmW) / 2,
+      wmY,
+      wmW,
+      wmH,
+    );
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(226, 19, 110);
+    doc.text(
+      'OFFICIAL CORPORATE RECORD  •  VERIFIED BY FLY FOREIGN',
+      pageW / 2,
+      wmY + wmH + 4,
+      { align: 'center' },
+    );
+    doc.restoreGraphicsState();
+  }
+
+  // 12. Footer & Bottom Brand Accent Bar
   doc.setFontSize(7);
   doc.setTextColor(148, 163, 184);
   doc.text(
-    'Fly Foreign • Jess Tower, Level-3, Office-309, Jessore-7400 • Tel: 09696-709431 • www.flyforeign.info',
+    `Fly Foreign • Jess Tower, Level-3, Office-309, Jessore-7400 • Tel: 09696-709431 • www.flyforeign.info`,
     pageW / 2,
-    286,
+    285,
     { align: 'center' },
   );
+  doc.setFillColor(226, 19, 110);
+  doc.rect(0, pageH - 2.5, pageW, 2.5, 'F');
+  });
 
   return doc;
 }

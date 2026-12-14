@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
+import { SlaTimerBadge } from './SlaTimerBadge';
 import {
   ArrowRight,
   CalendarClock,
@@ -544,14 +545,23 @@ export function LeadsPipelinePanel({
                       {lead.serviceInterest}
                     </td>
                     <td className="px-4 py-3 text-slate-600">
-                      {lead.followUpAt ? (
-                        <span className="inline-flex items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                          <CalendarClock className="h-3 w-3" />
-                          {new Date(lead.followUpAt).toLocaleDateString('en-GB')}
-                        </span>
-                      ) : (
-                        <span className="text-slate-400">—</span>
-                      )}
+                      <SlaTimerBadge
+                        deadlineIso={lead.followUpAt}
+                        status={lead.stage}
+                        label={lead.fullName}
+                        canEdit={canEdit}
+                        onSaveDeadline={async (nextIso) => {
+                          const res = await fetch(`${API_BASE}/operations/leads/${lead.id}`, {
+                            method: 'PATCH',
+                            credentials: 'include',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ followUpAt: nextIso }),
+                          });
+                          if (res.ok) {
+                            await loadLeads();
+                          }
+                        }}
+                      />
                     </td>
                     <td className="px-4 py-3">
                       {customStageRowId === lead.id ? (

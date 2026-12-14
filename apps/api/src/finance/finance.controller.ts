@@ -298,57 +298,68 @@ export class FinanceController {
 
   @Get('invoices')
   @RequirePermission('invoices', PermissionAction.VIEW)
-  listInvoices(
+  async listInvoices(
     @Req() req: Request & { user: AuthenticatedUser },
     @Query('branchId') branchId?: string,
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
   ) {
     const scope = resolveResourceScope(req.user, 'invoices', branchId);
-    return this.prisma.invoice.findMany({
-      where: {
-        tenantId: req.user.tenantId,
-        ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-        ...(scope.ownUserIdOnly
-          ? { serviceCase: { assignedStaffId: scope.ownUserIdOnly } }
-          : {}),
-        ...(dateFrom || dateTo
-          ? {
-              createdAt: {
-                ...(dateFrom ? { gte: new Date(dateFrom) } : {}),
-                ...(dateTo ? { lte: new Date(`${dateTo}T23:59:59.999Z`) } : {}),
-              },
-            }
-          : {}),
-      },
-      include: {
-        serviceCase: {
-          include: {
-            customer: {
-              select: {
-                id: true,
-                customerCode: true,
-                barcodeCode: true,
-                customerType: true,
-                title: true,
-                fullName: true,
-                countryCode: true,
-                phone: true,
-                whatsappNumber: true,
-                email: true,
-                presentAddress: true,
-                city: true,
-                country: true,
-              },
-            },
-            applicants: { include: { applicant: true } },
-          },
+    const [invoices, branches] = await Promise.all([
+      this.prisma.invoice.findMany({
+        where: {
+          tenantId: req.user.tenantId,
+          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+          ...(scope.ownUserIdOnly
+            ? { serviceCase: { assignedStaffId: scope.ownUserIdOnly } }
+            : {}),
+          ...(dateFrom || dateTo
+            ? {
+                createdAt: {
+                  ...(dateFrom ? { gte: new Date(dateFrom) } : {}),
+                  ...(dateTo ? { lte: new Date(`${dateTo}T23:59:59.999Z`) } : {}),
+                },
+              }
+            : {}),
         },
-        payments: true,
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 100,
-    });
+        include: {
+          serviceCase: {
+            include: {
+              customer: {
+                select: {
+                  id: true,
+                  customerCode: true,
+                  barcodeCode: true,
+                  customerType: true,
+                  title: true,
+                  fullName: true,
+                  countryCode: true,
+                  phone: true,
+                  whatsappNumber: true,
+                  email: true,
+                  presentAddress: true,
+                  city: true,
+                  country: true,
+                },
+              },
+              applicants: { include: { applicant: true } },
+            },
+          },
+          payments: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      this.prisma.branch.findMany({
+        where: { tenantId: req.user.tenantId },
+        select: { id: true, name: true, code: true, address: true },
+      }),
+    ]);
+    const branchMap = new Map(branches.map((b) => [b.id, b]));
+    return invoices.map((inv) => ({
+      ...inv,
+      branch: inv.branchId ? branchMap.get(inv.branchId) ?? null : null,
+    }));
   }
 
   @Post('invoices')
@@ -454,7 +465,7 @@ export class FinanceController {
   @Get('payroll')
   @RequirePermission('payroll', PermissionAction.VIEW)
   async listPayrollRuns(@Req() req: Request & { user: AuthenticatedUser }) {
-    const [runs, employees] = await Promise.all([
+    const [runs, employees, branches] = await Promise.all([
       this.prisma.payrollRun.findMany({
         where: { tenantId: req.user.tenantId },
         include: { items: true },
@@ -462,10 +473,29 @@ export class FinanceController {
       }),
       this.prisma.employeeProfile.findMany({
         where: { tenantId: req.user.tenantId },
-        select: { id: true, fullName: true, employeeCode: true, position: true },
+        select: {
+          id: true,
+          fullName: true,
+          employeeCode: true,
+          position: true,
+          branchId: true,
+        },
+      }),
+      this.prisma.branch.findMany({
+        where: { tenantId: req.user.tenantId },
+        select: { id: true, name: true, code: true, address: true },
       }),
     ]);
-    const empMap = new Map(employees.map((e) => [e.id, e]));
+    const branchMap = new Map(branches.map((b) => [b.id, b]));
+    const empMap = new Map(
+      employees.map((e) => [
+        e.id,
+        {
+          ...e,
+          branch: e.branchId ? branchMap.get(e.branchId) ?? null : null,
+        },
+      ]),
+    );
     return runs.map((r) => ({
       ...r,
       items: r.items.map((it) => ({
@@ -733,7 +763,12 @@ export class FinanceController {
       }),
       this.prisma.employeeProfile.findMany({
         where: { tenantId: req.user.tenantId },
-        select: { id: true, fullName: true, employeeCode: true, position: true },
+        select: {
+          id: true,
+          fullName: true,
+          employeeCode: true,
+          position: true,
+        },
       }),
     ]);
     const empMap = new Map(employees.map((e) => [e.id, e]));

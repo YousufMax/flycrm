@@ -12,6 +12,8 @@ import {
   PayrollGeneratorPanel,
 } from '@/components/finance/FinanceLiveSubTabs';
 import { BarcodeSvg } from '@/components/crm/BarcodeSvg';
+import { QrCodeImage } from '@/components/ui/QrCodeImage';
+import { downloadCorporateInvoicePdf } from '@/lib/invoice-pdf';
 import { ContourLineChart } from '@/components/ui/contour-line-chart';
 import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
 import { amountToWords } from '@/lib/number-to-words';
@@ -1042,6 +1044,71 @@ export default function FinancePage() {
               <button
                 type="button"
                 onClick={async () => {
+                  const subtotal = Number(printInv.subtotal);
+                  const total = Number(printInv.totalAmount);
+                  const storedDisc = Number(printInv.discount);
+                  const displayDisc =
+                    storedDisc > 0 ? storedDisc : subtotal > total ? subtotal - total : 0;
+                  const paid = Number(printInv.paidAmount);
+                  const due = Math.max(0, total - paid);
+                  const cust = printInv.serviceCase.customer as typeof printInv.serviceCase.customer & {
+                    branch?: { name?: string; code?: string; address?: string; phone?: string } | null;
+                  };
+                  const invBranch =
+                    (printInv as unknown as { branch?: { name?: string; code?: string; address?: string; phone?: string } | null }).branch ??
+                    cust.branch;
+                  await fetch(`${API_BASE}/finance/print-log`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    credentials: 'include',
+                    body: JSON.stringify({
+                      entityType: 'Invoice',
+                      entityId: printInv.id,
+                      documentNumber: printInv.invoiceNumber,
+                      copyLabel: 'CORPORATE_PDF_DOWNLOAD',
+                    }),
+                  }).catch(() => {});
+                  await downloadCorporateInvoicePdf({
+                    invoiceNumber: printInv.invoiceNumber,
+                    issuedAt: new Date(printInv.issuedAt ?? printInv.createdAt).toLocaleDateString('en-GB', {
+                      day: '2-digit',
+                      month: 'short',
+                      year: 'numeric',
+                    }),
+                    qrVerifyToken: printInv.qrVerifyToken,
+                    verifyUrl:
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}/verify/${printInv.qrVerifyToken}`
+                        : `/verify/${printInv.qrVerifyToken}`,
+                    subtotal,
+                    discount: displayDisc,
+                    totalAmount: total,
+                    paidAmount: paid,
+                    dueAmount: due,
+                    customerCode: cust.customerCode,
+                    barcodeCode: cust.barcodeCode ?? printInv.invoiceNumber,
+                    customerName: `${cust.title ? `${cust.title} ` : ''}${cust.fullName}`,
+                    customerPhone: `${cust.countryCode ?? ''} ${cust.phone}`.trim(),
+                    customerWhatsapp: cust.whatsappNumber ?? cust.phone,
+                    customerAddress: [cust.presentAddress, cust.city, cust.country].filter(Boolean).join(', ') || '—',
+                    orderCode: printInv.serviceCase.orderCode ?? printInv.serviceCase.caseCode,
+                    categoryLabel: formatFinEnum(printInv.serviceCase.category),
+                    destination: printInv.serviceCase.destination ?? 'Global',
+                    branchName: invBranch?.name || 'Head Office',
+                    branchCode: invBranch?.code || 'HQ',
+                    branchAddress:
+                      invBranch?.address ||
+                      'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+                    branchPhone: invBranch?.phone || '09696-709431',
+                  });
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
+              >
+                <Download className="h-3.5 w-3.5" /> Download Corporate PDF
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
                   await fetch(`${API_BASE}/finance/print-log`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
@@ -1055,13 +1122,13 @@ export default function FinancePage() {
                   }).catch(() => {});
                   window.print();
                 }}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
-                <Printer className="h-3.5 w-3.5" /> Download PDF / Print 2 Copies
+                <Printer className="h-3.5 w-3.5" /> Print 2 Copies
               </button>
             </div>
 
-            {['OFFICE COPY (1 of 2)', 'CLIENT COPY (2 of 2)'].map((copyLabel, idx) => {
+            {[0, 1].map((idx) => {
               const subtotal = Number(printInv.subtotal);
               const total = Number(printInv.totalAmount);
               const storedDisc = Number(printInv.discount);
@@ -1069,68 +1136,232 @@ export default function FinancePage() {
                 storedDisc > 0 ? storedDisc : subtotal > total ? subtotal - total : 0;
               const paid = Number(printInv.paidAmount);
               const due = Math.max(0, total - paid);
-              const cust = printInv.serviceCase.customer;
+              const cust = printInv.serviceCase.customer as typeof printInv.serviceCase.customer & {
+                branch?: { name?: string; code?: string; address?: string; phone?: string } | null;
+              };
+              const invBranch =
+                (printInv as unknown as { branch?: { name?: string; code?: string; address?: string; phone?: string } | null }).branch ??
+                cust.branch;
+              const verifyUrl =
+                typeof window !== 'undefined'
+                  ? `${window.location.origin}/verify/${printInv.qrVerifyToken}`
+                  : `/verify/${printInv.qrVerifyToken}`;
               return (
                 <div
-                  key={copyLabel}
-                  className={`rounded-xl border border-slate-300 p-6 text-xs ${idx === 1 ? 'print:break-before-page' : ''}`}
+                  key={idx}
+                  className={`relative overflow-hidden rounded-xl border border-slate-300 bg-white p-6 text-xs ${idx === 1 ? 'print:break-before-page' : ''}`}
                 >
-                  <div className="mb-4 flex items-start justify-between gap-4 border-b border-slate-200 pb-3">
+                  {/* Top Brand Accent Bar */}
+                  <div className="mb-4 -mx-6 -mt-6 h-1.5 bg-gradient-to-r from-[#E2136E] via-[#c8105f] to-[#0f172a]" />
+
+                  {/* Large Corporate Image Watermark */}
+                  <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center">
+                    <img
+                      src="/fly-foreign-logo.png"
+                      alt="Fly Foreign Watermark"
+                      className="w-[340px] max-w-[78%] select-none opacity-[0.11] sm:w-[400px]"
+                    />
+                    <span className="mt-1 select-none text-[10px] font-extrabold tracking-[0.22em] text-[#E2136E]/[0.16]">
+                      OFFICIAL CORPORATE INVOICE
+                    </span>
+                  </div>
+
+                  {/* Header: Logo + Branch Info on Left | Barcode on Right */}
+                  <div className="relative mb-5 flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
                     <div>
-                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
-                        Fly Foreign International • {copyLabel}
+                      <img
+                        src="/fly-foreign-logo.png"
+                        alt="Fly Foreign"
+                        className="mb-2 h-14 w-auto object-contain"
+                      />
+                      <div className="text-[11px] font-bold text-slate-800">
+                        {invBranch?.name || 'Head Office'}
+                        {invBranch?.code ? ` (${invBranch.code})` : ''}
                       </div>
-                      <h2 className="text-lg font-extrabold text-slate-900">
-                        OFFICIAL INVOICE — {printInv.invoiceNumber}
-                      </h2>
-                      <div className="font-mono text-[11px] text-slate-600">
-                        Order: {printInv.serviceCase.orderCode ?? printInv.serviceCase.caseCode} •{' '}
-                        Issued: {new Date(printInv.issuedAt ?? printInv.createdAt).toLocaleDateString()}
+                      <div className="text-[10.5px] text-slate-500">
+                        {invBranch?.address ||
+                          'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'}
+                        {invBranch?.phone ? ` • Tel: ${invBranch.phone}` : ' • Tel: 09696-709431'}
                       </div>
                     </div>
-                    <div className="flex items-center gap-3 text-right font-mono text-[11px]">
-                      <div className="flex flex-col items-end">
-                        <div className="font-bold text-slate-900">{cust.customerCode}</div>
-                        <BarcodeSvg
-                          value={cust.barcodeCode ?? printInv.invoiceNumber}
-                          height={28}
-                          showText={false}
-                          className="mt-1 max-w-[130px]"
-                        />
+                    <div className="flex flex-col items-end text-right">
+                      <BarcodeSvg
+                        value={cust.barcodeCode ?? printInv.invoiceNumber}
+                        height={34}
+                        showText={false}
+                        className="max-w-[165px]"
+                      />
+                      <div className="mt-1 font-mono text-[10px] font-bold tracking-wider text-slate-700">
+                        {printInv.invoiceNumber}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Title Row + Status Pill */}
+                  <div className="relative mb-5 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h2 className="text-lg font-extrabold tracking-tight text-slate-900">
+                        Official Service Invoice — {printInv.invoiceNumber}
+                      </h2>
+                      <div className="mt-0.5 text-[11px] text-slate-500">
+                        Official Invoice • Issued{' '}
+                        {new Date(printInv.issuedAt ?? printInv.createdAt).toLocaleDateString('en-GB', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </div>
+                    </div>
+                    <span
+                      className={`rounded-full px-3.5 py-1 text-[10.5px] font-extrabold uppercase tracking-wider ring-1 ${
+                        due <= 0
+                          ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                          : paid > 0
+                            ? 'bg-amber-50 text-amber-700 ring-amber-200'
+                            : 'bg-rose-50 text-rose-700 ring-rose-200'
+                      }`}
+                    >
+                      {due <= 0 ? 'PAID' : paid > 0 ? 'PARTIAL' : 'UNPAID'}
+                    </span>
+                  </div>
+
+                  {/* 2-Column Rounded Metadata Cards */}
+                  <div className="relative mb-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+                      <div className="mb-2 text-[9.5px] font-extrabold uppercase tracking-wider text-slate-400">
+                        Billed To / Recipient
+                      </div>
+                      <div className="text-sm font-extrabold text-slate-900">
+                        {cust.title} {cust.fullName}
+                      </div>
+                      <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-600">
+                        <div>
+                          Phone: <span className="font-semibold text-slate-800">{cust.countryCode} {cust.phone}</span>
+                        </div>
+                        <div>
+                          WhatsApp: <span className="font-semibold text-slate-800">{cust.whatsappNumber ?? cust.phone}</span>
+                        </div>
+                        <div>
+                          Address: {[cust.presentAddress, cust.city, cust.country].filter(Boolean).join(', ') || '—'}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
+                      <div className="mb-2 text-[9.5px] font-extrabold uppercase tracking-wider text-slate-400">
+                        Document &amp; Verification
+                      </div>
+                      <div className="space-y-1 text-[11px] text-slate-600">
+                        <div className="flex justify-between gap-2">
+                          <span>Document ID:</span>
+                          <span className="font-mono font-bold text-slate-900">{printInv.invoiceNumber}</span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span>Order / Case Ref:</span>
+                          <span className="font-mono font-bold text-[#E2136E]">
+                            {printInv.serviceCase.orderCode ?? printInv.serviceCase.caseCode}
+                          </span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span>Customer ID:</span>
+                          <span className="font-mono font-semibold text-slate-800">{cust.customerCode}</span>
+                        </div>
+                        <div className="flex justify-between gap-2">
+                          <span>Verification Token:</span>
+                          <span className="font-mono text-[10px] font-semibold text-indigo-700">
+                            {printInv.qrVerifyToken.slice(0, 14).toUpperCase()}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Clean Apple-Style Line-Item Table */}
+                  <div className="relative mb-5 overflow-hidden rounded-2xl border border-slate-200">
+                    <table className="w-full text-left text-[11px]">
+                      <thead className="bg-slate-50 text-[9.5px] font-extrabold uppercase tracking-wider text-slate-500">
+                        <tr>
+                          <th className="px-4 py-2.5">Description of Services</th>
+                          <th className="px-4 py-2.5">Destination</th>
+                          <th className="px-4 py-2.5">Status</th>
+                          <th className="px-4 py-2.5 text-right">Amount (BDT)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 bg-white">
+                        <tr>
+                          <td className="px-4 py-3">
+                            <div className="font-bold text-slate-900">
+                              {formatFinEnum(printInv.serviceCase.category)}
+                            </div>
+                            <div className="text-[10px] text-slate-500">
+                              Order Ref: {printInv.serviceCase.orderCode ?? printInv.serviceCase.caseCode}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-slate-700">
+                            {printInv.serviceCase.destination ?? 'Global'}
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-slate-700">
+                            {due <= 0 ? 'Completed' : 'In Progress'}
+                          </td>
+                          <td className="px-4 py-3 text-right font-extrabold tabular-nums text-slate-900">
+                            ৳{subtotal.toLocaleString()}
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {/* Bottom Split: Official Notice + Financial Summary Card */}
+                  <div className="relative mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div className="flex flex-col justify-between">
+                      <div>
+                        <div className="text-[10px] font-extrabold uppercase tracking-wider text-slate-800">
+                          Official Corporate Document
+                        </div>
+                        <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
+                          This document is digitally registered by Fly Foreign. Scan the QR code below to verify authenticity and real-time payment status.
+                        </p>
                       </div>
                       <Link
                         href={`/verify/${printInv.qrVerifyToken}`}
                         target="_blank"
-                        className="flex flex-col items-center rounded-xl border border-slate-200 bg-slate-50 px-2 py-1.5 text-[9.5px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                        className="mt-3 inline-flex w-fit flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/80 p-2.5 shadow-xs transition hover:border-[#E2136E] hover:bg-pink-50/40"
                       >
-                        <QrCode className="h-7 w-7 text-slate-900" />
-                        <span>Verify QR</span>
+                        <QrCodeImage value={verifyUrl} size={68} alt="Invoice Verify QR" />
+                        <span className="mt-1.5 text-[8.5px] font-extrabold uppercase tracking-widest text-slate-700">
+                          Scan to Verify
+                        </span>
                       </Link>
                     </div>
-                  </div>
 
-                  {/* Full Customer Details (NO customer photo on standard invoice) */}
-                  <div className="mb-4 grid grid-cols-2 gap-3 rounded-xl bg-slate-50 p-3">
-                    <div>
-                      <div>
-                        <strong>Customer:</strong> {cust.title} {cust.fullName} ({formatFinEnum(cust.customerType)})
+                    <div className="flex flex-col justify-between">
+                      <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4 text-[11px]">
+                        <div className="flex justify-between py-1 text-slate-600">
+                          <span>Regular Amount</span>
+                          <span className="font-bold tabular-nums text-slate-900">৳{subtotal.toLocaleString()}</span>
+                        </div>
+                        {displayDisc > 0 && (
+                          <div className="flex justify-between py-1 text-amber-700">
+                            <span>Corporate Discount</span>
+                            <span className="font-bold tabular-nums">-৳{displayDisc.toLocaleString()}</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between py-1 text-slate-700">
+                          <span className="font-semibold">Total Payable</span>
+                          <span className="font-extrabold tabular-nums text-slate-900">৳{total.toLocaleString()}</span>
+                        </div>
+                        <div className="flex justify-between py-1 text-emerald-700">
+                          <span>Paid Amount</span>
+                          <span className="font-bold tabular-nums">৳{paid.toLocaleString()}</span>
+                        </div>
+                        <div className="mt-2 flex justify-between border-t border-slate-200 pt-2 text-xs font-extrabold text-rose-600">
+                          <span>Remaining Balance</span>
+                          <span className="tabular-nums">৳{due.toLocaleString()}</span>
+                        </div>
                       </div>
-                      <div>
-                        <strong>Phone:</strong> {cust.countryCode} {cust.phone}
-                      </div>
-                      <div>
-                        <strong>WhatsApp:</strong> {cust.whatsappNumber ?? cust.phone}
-                      </div>
-                    </div>
-                    <div>
-                      <div>
-                        <strong>Application Category:</strong> {formatFinEnum(printInv.serviceCase.category)}
-                      </div>
-                      <div>
-                        <strong>Application Country:</strong> {printInv.serviceCase.destination ?? 'Global'}
-                      </div>
-                      <div>
-                        <strong>Address:</strong> {[cust.presentAddress, cust.city, cust.country].filter(Boolean).join(', ') || '—'}
+                      <div className="mt-6 text-right">
+                        <div className="ml-auto w-48 border-t border-slate-400 pt-2 text-[10px] font-bold tracking-wide text-slate-800">
+                          Authorized Corporate Signatory
+                        </div>
                       </div>
                     </div>
                   </div>

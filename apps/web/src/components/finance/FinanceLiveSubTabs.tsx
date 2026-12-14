@@ -818,13 +818,21 @@ export function PayrollGeneratorPanel({
   }): CorporatePayslipData => {
     const snap = ((entry.item as unknown as { policySnapshot?: Record<string, unknown> }).policySnapshot ?? {}) as Record<string, unknown>;
     const isPaid = snap.payoutStatus === 'PAID';
+    const empBranch = (
+      entry.item.employee as unknown as {
+        branch?: { name?: string; code?: string; address?: string; phone?: string } | null;
+      }
+    )?.branch;
     return {
       itemId: entry.item.id,
       periodMonth: entry.periodMonth,
       employeeName: entry.item.employee?.fullName ?? 'Employee',
       employeeCode: entry.item.employee?.employeeCode ?? 'STAFF',
       position: entry.item.employee?.position ?? 'Staff',
-      branchName: 'Fly Foreign',
+      branchName: empBranch?.name ?? 'Head Office',
+      branchCode: empBranch?.code ?? 'HQ',
+      branchAddress: empBranch?.address ?? null,
+      branchPhone: empBranch?.phone ?? null,
       basicSalary: Number(entry.item.basicSalary ?? 0),
       performanceAllowance: Number(entry.item.performanceAllowance ?? 0),
       advanceDeduction: Number(entry.item.advanceDeduction ?? 0),

@@ -27,21 +27,58 @@ export interface MyRbacContext {
   permissions: UserPermissionItem[];
 }
 
+let cachedRbacCtx: MyRbacContext | null = null;
+const RBAC_STORAGE_KEY = 'ff_rbac_ctx_v1';
+
+function readCachedCtx(): MyRbacContext | null {
+  if (cachedRbacCtx) return cachedRbacCtx;
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = sessionStorage.getItem(RBAC_STORAGE_KEY);
+    if (raw) {
+      cachedRbacCtx = JSON.parse(raw) as MyRbacContext;
+      return cachedRbacCtx;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+export function clearPermissionsCache() {
+  cachedRbacCtx = null;
+  if (typeof window !== 'undefined') {
+    try {
+      sessionStorage.removeItem(RBAC_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}
+
 export function usePermissions() {
-  const [ctx, setCtx] = useState<MyRbacContext | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [ctx, setCtx] = useState<MyRbacContext | null>(() => readCachedCtx());
+  const [loading, setLoading] = useState(() => !readCachedCtx());
 
   const refresh = useCallback(async () => {
-    setLoading(true);
+    if (!cachedRbacCtx) setLoading(true);
     try {
       const res = await fetch(`${API_BASE}/rbac/me`, { credentials: 'include' });
       if (res.ok) {
-        setCtx(await res.json());
+        const fresh = (await res.json()) as MyRbacContext;
+        cachedRbacCtx = fresh;
+        try {
+          sessionStorage.setItem(RBAC_STORAGE_KEY, JSON.stringify(fresh));
+        } catch {
+          // ignore
+        }
+        setCtx(fresh);
       } else {
+        clearPermissionsCache();
         setCtx(null);
       }
     } catch {
-      setCtx(null);
+      if (!cachedRbacCtx) setCtx(null);
     } finally {
       setLoading(false);
     }

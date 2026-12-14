@@ -1,8 +1,11 @@
 'use client';
 
 import React from 'react';
-import { CheckCircle2, Printer, X } from 'lucide-react';
+import { CheckCircle2, Download, Printer, X } from 'lucide-react';
 import { amountToWords } from '@/lib/number-to-words';
+import { QrCodeImage } from '@/components/ui/QrCodeImage';
+import { BarcodeSvg } from '@/components/crm/BarcodeSvg';
+import { downloadCorporatePayslipPdf } from '@/lib/payslip-pdf';
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
@@ -14,6 +17,9 @@ export interface CorporatePayslipData {
   employeeCode: string;
   position?: string | null;
   branchName?: string | null;
+  branchCode?: string | null;
+  branchAddress?: string | null;
+  branchPhone?: string | null;
   basicSalary: number;
   performanceAllowance: number;
   advanceDeduction: number;
@@ -73,41 +79,58 @@ export function CorporatePayslipModal({
         {/* Top Brand Accent Bar */}
         <div className="h-1.5 w-full bg-gradient-to-r from-[#E2136E] via-[#c8105f] to-[#0f172a]" />
 
-        {/* Subtle Corporate Watermark */}
-        <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-          <span className="rotate-[-26deg] select-none text-6xl font-black tracking-[0.2em] text-[#E2136E]/[0.05] sm:text-7xl">
-            {isPaid ? 'FLY FOREIGN • PAID' : 'FLY FOREIGN'}
+        {/* Large Corporate Image Watermark (never hidden by table fills) */}
+        <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center">
+          <img
+            src="/fly-foreign-logo.png"
+            alt="Fly Foreign Watermark"
+            className="w-[340px] max-w-[78%] select-none opacity-[0.12] sm:w-[400px]"
+          />
+          <span className="mt-1 select-none text-[10px] font-extrabold tracking-[0.22em] text-[#E2136E]/[0.18]">
+            {isPaid ? 'OFFICIAL CORPORATE PAYSLIP • PAID' : 'OFFICIAL CORPORATE PAYSLIP'}
           </span>
         </div>
 
         <div className="relative p-6 sm:p-8">
-          {/* Header: Brand Logo + Payslip Title */}
+          {/* Header: Brand Logo + Branch Info + Scannable QR */}
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-5">
-            <div className="flex items-center gap-3.5">
+            <div>
               <img
-                src="/assets/logo.jpg"
+                src="/fly-foreign-logo.png"
                 alt="Fly Foreign"
-                className="h-12 w-12 rounded-2xl object-cover ring-2 ring-[#E2136E]/20"
+                className="h-12 w-auto object-contain"
               />
-              <div>
-                <div className="text-lg font-black tracking-tight text-slate-900">
-                  FLY FOREIGN
-                </div>
-                <div className="text-[11px] font-medium text-slate-500">
-                  Official Corporate Salary Payslip • www.flyforeign.info
-                </div>
+              <div className="mt-1.5 text-[11px] font-semibold text-slate-700">
+                {slip.branchName || 'Head Office'}
+                {slip.branchCode ? ` (${slip.branchCode})` : ''}
+              </div>
+              <div className="text-[10.5px] text-slate-500">
+                {slip.branchAddress ||
+                  'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'}
+                {slip.branchPhone ? ` • Tel: ${slip.branchPhone}` : ' • Tel: 09696-709431'}
               </div>
             </div>
-            <div className="text-right">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200">
-                <CheckCircle2 className="h-3.5 w-3.5" />
-                {slip.status}
+            <div className="flex items-start gap-3">
+              <div className="flex flex-col items-end">
+                <BarcodeSvg
+                  value={slipNo}
+                  height={30}
+                  showText={false}
+                  className="max-w-[140px]"
+                />
+                <div className="mt-1 font-mono text-[10px] font-bold text-slate-700">
+                  {slipNo}
+                </div>
               </div>
-              <div className="mt-1.5 font-mono text-xs font-bold text-[#E2136E]">
-                {slipNo}
-              </div>
-              <div className="text-[11px] text-slate-500">
-                Pay Period: <strong className="text-slate-800">{slip.periodMonth}</strong>
+              <div className="flex flex-col items-center rounded-2xl border border-slate-200 bg-slate-50/80 p-1.5">
+                <QrCodeImage
+                  value={`FLY_FOREIGN|PAYSLIP|${slipNo}|${slip.employeeCode}|${slip.netPayable}BDT|${slip.branchName || 'HQ'}|${slip.status}`}
+                  size={56}
+                  alt="Payslip Verification QR"
+                />
+                <span className="mt-0.5 text-[8px] font-extrabold uppercase tracking-wider text-slate-600">
+                  Scan Verify
+                </span>
               </div>
             </div>
           </div>
@@ -262,19 +285,10 @@ export function CorporatePayslipModal({
             </div>
           </div>
 
-          {/* 3-Signature Corporate Authority Block */}
-          <div className="mt-10 grid grid-cols-3 gap-6 text-center text-[11px] text-slate-600">
-            <div className="border-t border-slate-300 pt-2">
-              <div className="font-bold text-slate-800">{slip.employeeName}</div>
-              <div>Employee Signature</div>
-            </div>
-            <div className="border-t border-slate-300 pt-2">
-              <div className="font-bold text-slate-800">Accounts &amp; HR Dept.</div>
-              <div>Prepared &amp; Verified By</div>
-            </div>
-            <div className="border-t border-slate-300 pt-2">
-              <div className="font-bold text-slate-800">CEO / Managing Director</div>
-              <div>Fly Foreign Authority</div>
+          {/* Corporate Authority Signature */}
+          <div className="mt-10 flex justify-end">
+            <div className="w-52 border-t border-slate-400 pt-2 text-center text-[11px] font-bold text-slate-800">
+              Authorized Corporate Signatory
             </div>
           </div>
 
@@ -283,7 +297,7 @@ export function CorporatePayslipModal({
           </div>
 
           {/* Action Buttons (Hidden in Print) */}
-          <div className="mt-5 flex items-center justify-end gap-2 print:hidden">
+          <div className="mt-5 flex flex-wrap items-center justify-end gap-2 print:hidden">
             <button
               type="button"
               onClick={onClose}
@@ -294,11 +308,45 @@ export function CorporatePayslipModal({
             </button>
             <button
               type="button"
-              onClick={handlePrint}
+              onClick={async () => {
+                await downloadCorporatePayslipPdf({
+                  slipNo,
+                  periodMonth: slip.periodMonth,
+                  employeeName: slip.employeeName,
+                  employeeCode: slip.employeeCode,
+                  position: slip.position || 'Staff',
+                  branchName: slip.branchName || 'Head Office',
+                  branchCode: slip.branchCode || 'HQ',
+                  branchAddress:
+                    slip.branchAddress ||
+                    'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+                  branchPhone: slip.branchPhone || '09696-709431',
+                  basicSalary: slip.basicSalary,
+                  performanceAllowance: slip.performanceAllowance,
+                  customBonus: slip.customBonus ?? 0,
+                  customBonusTitle: slip.customBonusTitle,
+                  advanceDeduction: slip.advanceDeduction,
+                  customDeduction: slip.customDeduction ?? 0,
+                  customDeductionTitle: slip.customDeductionTitle,
+                  netPayable: slip.netPayable,
+                  status: slip.status,
+                  paymentMethod: slip.paymentMethod,
+                  referenceNo: slip.referenceNo,
+                  paidAt: slip.paidAt,
+                });
+              }}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-5 text-xs font-bold text-white shadow-sm hover:bg-[#c8105f]"
             >
+              <Download className="h-3.5 w-3.5" />
+              Download Corporate PDF
+            </button>
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
               <Printer className="h-3.5 w-3.5" />
-              Print / Download Official PDF
+              Print
             </button>
           </div>
         </div>

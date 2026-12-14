@@ -739,6 +739,30 @@ export class OperationsController {
     return res.sendFile(filePath);
   }
 
+  @Patch('cases/:id/deadline')
+  @RequirePermission('crm', PermissionAction.EDIT)
+  async setCaseDeadline(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { expectedCompletionDate?: string | null },
+  ) {
+    const existing = await this.prisma.serviceCase.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+    });
+    if (!existing) {
+      return { ok: false, message: 'Service case not found' };
+    }
+    const nextDate = body.expectedCompletionDate
+      ? new Date(body.expectedCompletionDate)
+      : null;
+    const updated = await this.prisma.serviceCase.update({
+      where: { id: existing.id },
+      data: { expectedCompletionAt: nextDate },
+      select: { id: true, caseCode: true, expectedCompletionAt: true },
+    });
+    return { ok: true, ...updated };
+  }
+
   @Delete('cases/:id')
   @RequirePermission('travel_ops', PermissionAction.DELETE)
   deleteCase(

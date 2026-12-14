@@ -226,6 +226,7 @@ export class OperationsService {
               applicationType: true,
               category: true,
               status: true,
+              expectedCompletionAt: true,
               sellingPrice: true,
               advancePayment: true,
               createdAt: true,

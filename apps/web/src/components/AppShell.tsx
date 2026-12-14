@@ -44,7 +44,7 @@ import {
 import { GlobalHeaderExtras } from '@/components/GlobalHeaderExtras';
 import { LocaleCode, PermissionAction } from '@fly-foreign/shared';
 import { useI18n } from '@/lib/i18n';
-import { usePermissions } from '@/lib/permissions';
+import { clearPermissionsCache, usePermissions } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
 
 const API_BASE =
@@ -99,6 +99,7 @@ function AppShellInner({
     } catch {
       // ignore offline
     }
+    clearPermissionsCache();
     setAccountOpen(false);
     router.push('/login');
   };

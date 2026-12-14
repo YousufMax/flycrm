@@ -27,7 +27,6 @@ export class ConfigCenterController {
   constructor(private readonly configService: ConfigCenterService) {}
 
   @Get('categories')
-  @RequirePermission('organization', PermissionAction.VIEW)
   listCategories(@Req() req: Request & { user: AuthenticatedUser }) {
     return this.configService.listCategories(req.user.tenantId);
   }

@@ -11,6 +11,7 @@ import {
   type RelationshipOptionItem,
 } from '@/components/crm/CustomerRegistrationModal';
 import { LeadsPipelinePanel } from '@/components/crm/LeadsPipelinePanel';
+import { SlaTimerBadge } from '@/components/crm/SlaTimerBadge';
 import { usePermissions } from '@/lib/permissions';
 import {
   Archive,
@@ -72,6 +73,7 @@ interface DashboardCustomer {
     applicationType: string;
     category: string;
     status: string;
+    expectedCompletionAt?: string | null;
   }>;
 }
 
@@ -836,6 +838,7 @@ export default function CrmPage() {
                 {visibleCols.categories && <th className="px-2 py-2.5 whitespace-nowrap">Apps &amp; Sectors</th>}
                 {visibleCols.financials && <th className="px-2 py-2.5 text-right whitespace-nowrap">Paid / Due</th>}
                 {visibleCols.latestStatus && <th className="px-2 py-2.5">Stage</th>}
+                {visibleCols.latestStatus && <th className="px-2 py-2.5 whitespace-nowrap">SLA Timer</th>}
                 {visibleCols.branch && <th className="px-2 py-2.5">Branch</th>}
                 {visibleCols.assigned && <th className="px-2 py-2.5">Assigned</th>}
                 {visibleCols.registered && (
@@ -988,6 +991,34 @@ export default function CrmPage() {
                             </span>
                           ) : (
                             <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                      )}
+                      {visibleCols.latestStatus && (
+                        <td className="px-2 py-2.5">
+                          {latestCase ? (
+                            <SlaTimerBadge
+                              deadlineIso={latestCase.expectedCompletionAt}
+                              status={latestCase.status}
+                              label={`${c.fullName} (${latestCase.caseCode})`}
+                              canEdit={canEdit}
+                              onSaveDeadline={async (nextIso) => {
+                                const res = await fetch(
+                                  `${API_BASE}/operations/cases/${latestCase.id}/deadline`,
+                                  {
+                                    method: 'PATCH',
+                                    credentials: 'include',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ expectedCompletionDate: nextIso }),
+                                  },
+                                );
+                                if (res.ok) {
+                                  await loadDashboard();
+                                }
+                              }}
+                            />
+                          ) : (
+                            <span className="text-[11px] text-slate-400">—</span>
                           )}
                         </td>
                       )}
