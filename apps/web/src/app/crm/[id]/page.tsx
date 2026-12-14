@@ -9,6 +9,7 @@ import { BarcodeSvg } from '@/components/crm/BarcodeSvg';
 import { QrCodeImage } from '@/components/ui/QrCodeImage';
 import { downloadCustomerStatementPdf } from '@/lib/customer-statement-pdf';
 import { downloadCorporateInvoicePdf } from '@/lib/invoice-pdf';
+import { downloadPaymentLedgerPdf } from '@/lib/payment-ledger-pdf';
 import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
 import type { RelationshipOptionItem } from '@/components/crm/CustomerRegistrationModal';
 import { usePermissions } from '@/lib/permissions';
@@ -569,6 +570,48 @@ export default function CustomerProfilePage() {
         invoiceNumber: inv.invoiceNumber,
         caseCode: inv.caseCode,
       })),
+    );
+  }, [allInvoices]);
+
+  const paymentLedgerRows = useMemo(() => {
+    const rows: Array<{
+      id: string;
+      installmentNo: number;
+      invoiceNumber: string;
+      caseCode: string;
+      method: string;
+      amount: string;
+      referenceNo?: string | null;
+      receivedAt: string;
+      previousDue: number;
+      paidNum: number;
+      balanceAfter: number;
+    }> = [];
+
+    for (const inv of allInvoices) {
+      const invTotal = Number(inv.totalAmount) || 0;
+      const sorted = [...(inv.payments ?? [])].sort(
+        (a, b) => new Date(a.receivedAt).getTime() - new Date(b.receivedAt).getTime(),
+      );
+      let runningDue = invTotal;
+      sorted.forEach((pay, idx) => {
+        const paidNum = Number(pay.amount) || 0;
+        const prevDue = Math.max(0, runningDue);
+        const balAfter = Math.max(0, prevDue - paidNum);
+        runningDue = balAfter;
+        rows.push({
+          ...pay,
+          installmentNo: idx + 1,
+          invoiceNumber: inv.invoiceNumber,
+          caseCode: inv.caseCode,
+          previousDue: prevDue,
+          paidNum,
+          balanceAfter: balAfter,
+        });
+      });
+    }
+    return rows.sort(
+      (a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime(),
     );
   }, [allInvoices]);
 
@@ -1902,109 +1945,251 @@ export default function CustomerProfilePage() {
         </div>
       )}
 
-      {/* TAB 7: PAYMENTS */}
+      {/* TAB 7: PAYMENTS (APPLE RUNNING LEDGER) */}
       {activeTab === 'payments' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-extrabold text-slate-900">
-              Confirmed Payment Transactions ({allPayments.length})
-            </h2>
-            {canEdit && allInvoices.length > 0 && (
+        <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-extrabold text-slate-900">
+                Payment Running Ledger &amp; Installment History ({paymentLedgerRows.length})
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Chronological tracking of Previous Due → Paid Now → Remaining Balance
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => openWsPayModal(allInvoices[0])}
-                className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#E2136E] px-3.5 font-semibold text-white hover:bg-[#c8105f]"
+                onClick={async () => {
+                  const firstCaseCode = profile.serviceCases[0]?.caseCode ?? profile.customerCode;
+                  await downloadPaymentLedgerPdf({
+                    customerCode: profile.customerCode,
+                    barcodeCode: profile.barcodeCode ?? profile.customerCode,
+                    customerName: `${profile.title ? `${profile.title} ` : ''}${profile.fullName}`,
+                    customerPhone: `${profile.countryCode ?? ''} ${profile.phone}`.trim(),
+                    customerAddress:
+                      [profile.presentAddress, profile.city, profile.country]
+                        .filter(Boolean)
+                        .join(', ') || '—',
+                    branchName: profile.branchName || 'Head Office',
+                    branchCode: profile.branchCode || 'HQ',
+                    branchAddress: 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+                    totalBilled: fin.totalInvoiced,
+                    totalPaid: fin.totalPaid,
+                    outstandingDue: fin.outstandingDue,
+                    verifyUrl:
+                      typeof window !== 'undefined'
+                        ? `${window.location.origin}/track?code=${encodeURIComponent(firstCaseCode)}`
+                        : `/track?code=${encodeURIComponent(firstCaseCode)}`,
+                    rows: [...paymentLedgerRows]
+                      .reverse()
+                      .map((r, i) => ({
+                        installmentNo: i + 1,
+                        dateStr: new Date(r.receivedAt).toLocaleDateString('en-GB', {
+                          day: '2-digit',
+                          month: 'short',
+                        }),
+                        invoiceNumber: r.invoiceNumber,
+                        method: r.method,
+                        referenceNo: r.referenceNo,
+                        previousDue: r.previousDue,
+                        paidAmount: r.paidNum,
+                        balanceAfter: r.balanceAfter,
+                      })),
+                  });
+                }}
+                className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 font-semibold text-slate-800 hover:border-[#E2136E] hover:text-[#E2136E]"
               >
-                <Plus className="h-3.5 w-3.5" /> Record Payment
+                <Download className="h-3.5 w-3.5" /> Ledger PDF
               </button>
-            )}
+              {canEdit && allInvoices.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => openWsPayModal(allInvoices[0])}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#E2136E] px-3.5 font-semibold text-white hover:bg-[#c8105f]"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Record Payment
+                </button>
+              )}
+            </div>
           </div>
-          <div className="space-y-2">
-            {allPayments.map((p) => (
-              <div
-                key={p.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-emerald-50/40 px-3.5 py-2.5"
-              >
-                {wsEditingPayId === p.id ? (
-                  <div className="flex w-full flex-wrap items-center gap-2">
-                    <input
-                      type="number"
-                      value={wsEditingPayAmt}
-                      onChange={(e) => setWsEditingPayAmt(e.target.value)}
-                      className="h-8 w-24 rounded-lg border border-slate-300 bg-white px-2"
-                    />
-                    <input
-                      value={wsEditingPayMethod}
-                      onChange={(e) => setWsEditingPayMethod(e.target.value)}
-                      placeholder="Method"
-                      className="h-8 w-28 rounded-lg border border-slate-300 bg-white px-2"
-                    />
-                    <input
-                      value={wsEditingPayRef}
-                      onChange={(e) => setWsEditingPayRef(e.target.value)}
-                      placeholder="Ref No"
-                      className="h-8 flex-1 rounded-lg border border-slate-300 bg-white px-2"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => saveWsCorrectedPayment(p.id)}
-                      className="h-8 rounded-lg bg-emerald-600 px-3 font-bold text-white"
-                    >
-                      Save
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setWsEditingPayId(null)}
-                      className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-slate-600"
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <div>
-                      <span className="font-bold text-emerald-800">
-                        ৳{Number(p.amount).toLocaleString()}
-                      </span>{' '}
-                      via <strong>{p.method}</strong> • {p.invoiceNumber}
-                      {p.referenceNo ? ` (Ref: ${p.referenceNo})` : ''}
-                      <div className="text-[10.5px] text-slate-500">
-                        {new Date(p.receivedAt).toLocaleString('en-GB')}
-                      </div>
-                    </div>
-                    {canEdit && (
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWsEditingPayId(p.id);
-                            setWsEditingPayAmt(String(Number(p.amount)));
-                            setWsEditingPayMethod(p.method);
-                            setWsEditingPayRef(p.referenceNo ?? '');
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E]"
-                        >
-                          <Edit3 className="h-3 w-3" /> Edit
-                        </button>
-                        {canDelete && (
-                          <button
-                            type="button"
-                            onClick={() => deleteWsPayment(p.id)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
-                          >
-                            <Trash2 className="h-3 w-3" /> Remove
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </>
-                )}
+
+          {/* 4 Apple-Grade KPI Summary Cards + Collection Progress */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                Total Billed
               </div>
-            ))}
-            {allPayments.length === 0 && (
-              <p className="text-slate-400">No separate payment entries recorded yet.</p>
-            )}
+              <div className="mt-1 text-base font-extrabold tabular-nums text-slate-900">
+                ৳{fin.totalInvoiced.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">
+                Total Paid
+              </div>
+              <div className="mt-1 text-base font-extrabold tabular-nums text-emerald-700">
+                ৳{fin.totalPaid.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-rose-700">
+                Current Due
+              </div>
+              <div className="mt-1 text-base font-extrabold tabular-nums text-rose-600">
+                ৳{fin.outstandingDue.toLocaleString()}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-200 bg-white p-3">
+              <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                <span>Collected</span>
+                <span className="text-[#E2136E]">
+                  {fin.totalInvoiced > 0
+                    ? Math.min(100, Math.round((fin.totalPaid / fin.totalInvoiced) * 100))
+                    : 0}
+                  %
+                </span>
+              </div>
+              <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-[#E2136E] to-emerald-500 transition-all"
+                  style={{
+                    width: `${
+                      fin.totalInvoiced > 0
+                        ? Math.min(100, Math.round((fin.totalPaid / fin.totalInvoiced) * 100))
+                        : 0
+                    }%`,
+                  }}
+                />
+              </div>
+            </div>
           </div>
+
+          {/* Running Balance Ledger Table */}
+          {paymentLedgerRows.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 py-8 text-center text-slate-400">
+              No payment installments recorded yet. Click &ldquo;Record Payment&rdquo; to log the first payment.
+            </div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-slate-200">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-50 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2.5">#</th>
+                    <th className="px-3 py-2.5">Date &amp; Method</th>
+                    <th className="px-3 py-2.5 text-right">Previous Due</th>
+                    <th className="px-3 py-2.5 text-right">Paid Now</th>
+                    <th className="px-3 py-2.5 text-right">Balance After</th>
+                    {canEdit && <th className="px-3 py-2.5 text-right">Actions</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 bg-white">
+                  {paymentLedgerRows.map((p) => (
+                    <tr key={p.id} className="hover:bg-slate-50/70">
+                      <td className="px-3 py-2.5 font-mono font-bold text-slate-500">
+                        #{p.installmentNo}
+                      </td>
+                      <td className="px-3 py-2.5">
+                        {wsEditingPayId === p.id ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="number"
+                              value={wsEditingPayAmt}
+                              onChange={(e) => setWsEditingPayAmt(e.target.value)}
+                              className="h-8 w-24 rounded-lg border border-slate-300 px-2"
+                            />
+                            <input
+                              value={wsEditingPayMethod}
+                              onChange={(e) => setWsEditingPayMethod(e.target.value)}
+                              placeholder="Method"
+                              className="h-8 w-24 rounded-lg border border-slate-300 px-2"
+                            />
+                            <input
+                              value={wsEditingPayRef}
+                              onChange={(e) => setWsEditingPayRef(e.target.value)}
+                              placeholder="Ref"
+                              className="h-8 w-28 rounded-lg border border-slate-300 px-2"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => saveWsCorrectedPayment(p.id)}
+                              className="h-8 rounded-lg bg-emerald-600 px-2.5 font-bold text-white"
+                            >
+                              Save
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setWsEditingPayId(null)}
+                              className="h-8 rounded-lg border border-slate-200 px-2 text-slate-600"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <>
+                            <div className="font-semibold text-slate-900">
+                              {p.method}{' '}
+                              <span className="font-mono text-[10.5px] text-slate-500">
+                                • {p.invoiceNumber}
+                              </span>
+                            </div>
+                            <div className="text-[10.5px] text-slate-400">
+                              {new Date(p.receivedAt).toLocaleString('en-GB')}
+                              {p.referenceNo ? ` • Ref: ${p.referenceNo}` : ''}
+                            </div>
+                          </>
+                        )}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-medium tabular-nums text-slate-500">
+                        ৳{p.previousDue.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-extrabold tabular-nums text-emerald-700">
+                        +৳{p.paidNum.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2.5 text-right font-extrabold tabular-nums">
+                        {p.balanceAfter <= 0 ? (
+                          <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] text-emerald-700">
+                            ৳0 (PAID)
+                          </span>
+                        ) : (
+                          <span className="text-rose-600">
+                            ৳{p.balanceAfter.toLocaleString()}
+                          </span>
+                        )}
+                      </td>
+                      {canEdit && (
+                        <td className="px-3 py-2.5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setWsEditingPayId(p.id);
+                                setWsEditingPayAmt(String(p.paidNum));
+                                setWsEditingPayMethod(p.method);
+                                setWsEditingPayRef(p.referenceNo ?? '');
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-[#E2136E]"
+                            >
+                              <Edit3 className="h-3 w-3" /> Edit
+                            </button>
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => deleteWsPayment(p.id)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2 py-1 text-[10.5px] font-semibold text-rose-700 hover:bg-rose-100"
+                              >
+                                <Trash2 className="h-3 w-3" /> Remove
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       )}
 
