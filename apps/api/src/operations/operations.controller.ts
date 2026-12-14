@@ -838,6 +838,43 @@ export class OperationsController {
           details: (nextDetails ?? Prisma.JsonNull) as Prisma.InputJsonValue,
         },
       });
+
+      // Sync linked primary/MAIN invoice(s) whenever pricing changes so Overview, Dues & Finance always match
+      if (
+        body.regularPrice !== undefined ||
+        body.discount !== undefined ||
+        body.sellingPrice !== undefined
+      ) {
+        const linkedInvoices = await tx.invoice.findMany({
+          where: {
+            serviceCaseId: existing.id,
+            tenantId: req.user.tenantId,
+            isCancelled: false,
+          },
+          orderBy: { createdAt: 'asc' },
+        });
+        const targetInv =
+          linkedInvoices.find((i) => i.invoiceType === 'MAIN') ??
+          (linkedInvoices.length === 1 ? linkedInvoices[0] : null);
+        if (targetInv) {
+          const paid = targetInv.paidAmount;
+          const nextInvStatus =
+            paid.gte(selling) && selling.gt(0)
+              ? 'PAID'
+              : paid.gt(0)
+                ? 'PARTIALLY_PAID'
+                : 'ISSUED';
+          await tx.invoice.update({
+            where: { id: targetInv.id },
+            data: {
+              subtotal: regular,
+              discount: disc,
+              totalAmount: selling,
+              status: nextInvStatus,
+            },
+          });
+        }
+      }
       await tx.auditLog.create({
         data: {
           tenantId: req.user.tenantId,

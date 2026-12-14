@@ -533,6 +533,29 @@ export class FinanceController {
           status: nextStatus,
         },
       });
+
+      // Sync parent ServiceCase pricing if this is the MAIN invoice so CRM Applications & Overview always match
+      if (
+        existing.invoiceType === 'MAIN' &&
+        (body.subtotal !== undefined ||
+          body.discount !== undefined ||
+          body.totalAmount !== undefined)
+      ) {
+        const sc = await tx.serviceCase.findFirst({
+          where: { id: existing.serviceCaseId, tenantId: req.user.tenantId },
+        });
+        if (sc) {
+          await tx.serviceCase.update({
+            where: { id: sc.id },
+            data: {
+              regularPrice: sub,
+              discount: disc,
+              sellingPrice: total,
+              profitAmount: total.sub(sc.supplierCost),
+            },
+          });
+        }
+      }
       await tx.auditLog.create({
         data: {
           tenantId: req.user.tenantId,
