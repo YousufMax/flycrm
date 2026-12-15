@@ -67,7 +67,9 @@ export default function AdminConfigPage() {
     'categories' | 'fields' | 'templates' | 'partners' | 'settings' | 'backup'
   >('categories');
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   // Add Category form
   const [catCode, setCatCode] = useState('');
@@ -118,133 +120,200 @@ export default function AdminConfigPage() {
 
   const createCategory = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!catCode.trim() || !catName.trim()) return;
-    const res = await fetch(`${API_BASE}/config-center/categories`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        code: catCode.trim().toUpperCase().replace(/\s+/g, '_'),
-        name: catName.trim(),
-        description: catDesc.trim() || undefined,
-      }),
-    });
-    if (res.ok) {
-      setCatCode('');
-      setCatName('');
-      setCatDesc('');
-      setNotice('Business category saved.');
-      await loadCategories();
+    setError(null);
+    setNotice(null);
+    const resolvedName = catName.trim();
+    const resolvedCode = (catCode.trim() || resolvedName)
+      .toUpperCase()
+      .replace(/[^A-Z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (!resolvedName || !resolvedCode) {
+      setError('Please enter Display Name (and Category Code).');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}/config-center/categories`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          code: resolvedCode,
+          name: resolvedName,
+          description: catDesc.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setCatCode('');
+        setCatName('');
+        setCatDesc('');
+        setNotice(`Business category "${resolvedName}" saved.`);
+        await loadCategories();
+      } else {
+        setError(data?.message ?? 'Failed to add business category.');
+      }
+    } catch {
+      setError('Network error while adding category.');
+    } finally {
+      setSaving(false);
     }
   };
 
   const toggleCategory = async (cat: BusinessCategory) => {
-    const res = await fetch(
-      `${API_BASE}/config-center/categories/${cat.id}/toggle`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ isEnabled: !cat.isEnabled }),
-      },
-    );
-    if (res.ok) {
-      await loadCategories();
+    setError(null);
+    try {
+      const res = await fetch(
+        `${API_BASE}/config-center/categories/${cat.id}/toggle`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ isEnabled: !cat.isEnabled }),
+        },
+      );
+      if (res.ok) {
+        setNotice(`Category "${cat.name}" ${!cat.isEnabled ? 'enabled' : 'disabled'}.`);
+        await loadCategories();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setError(d?.message ?? 'Failed to update category status.');
+      }
+    } catch {
+      setError('Network error while updating category.');
     }
   };
 
   const togglePaymentUpload = async (cat: BusinessCategory) => {
-    const res = await fetch(
-      `${API_BASE}/config-center/categories/${cat.id}/payment-upload`,
-      {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          allowCustomerPaymentUpload: !cat.allowCustomerPaymentUpload,
-        }),
-      },
-    );
-    if (res.ok) {
-      setNotice(
-        `Customer Payment Upload for ${cat.name} turned ${!cat.allowCustomerPaymentUpload ? 'ON' : 'OFF'}.`,
+    setError(null);
+    try {
+      const res = await fetch(
+        `${API_BASE}/config-center/categories/${cat.id}/payment-upload`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            allowCustomerPaymentUpload: !cat.allowCustomerPaymentUpload,
+          }),
+        },
       );
-      await loadCategories();
+      if (res.ok) {
+        setNotice(
+          `Customer Payment Upload for ${cat.name} turned ${!cat.allowCustomerPaymentUpload ? 'ON' : 'OFF'}.`,
+        );
+        await loadCategories();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setError(d?.message ?? 'Failed to toggle payment upload.');
+      }
+    } catch {
+      setError('Network error while toggling payment upload.');
     }
   };
 
   const addCustomField = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedCategory || !fieldLabel.trim() || (!editingFieldId && !fieldKey.trim())) return;
+    setError(null);
+    if (!selectedCategory || !fieldLabel.trim() || (!editingFieldId && !fieldKey.trim())) {
+      setError('Please enter Field Key and Label.');
+      return;
+    }
     const url = editingFieldId
       ? `${API_BASE}/config-center/fields/${editingFieldId}`
       : `${API_BASE}/config-center/categories/${selectedCategory.id}/fields`;
-    const res = await fetch(url, {
-      method: editingFieldId ? 'PATCH' : 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(
-        editingFieldId
-          ? {
-              label: fieldLabel.trim(),
-              fieldType,
-              isRequired: fieldRequired,
-            }
-          : {
-              fieldKey: fieldKey.trim().toLowerCase().replace(/\s+/g, '_'),
-              label: fieldLabel.trim(),
-              fieldType,
-              isRequired: fieldRequired,
-              invoiceVisible: fieldInvoiceVisible,
-            },
-      ),
-    });
-    if (res.ok) {
-      setEditingFieldId(null);
-      setFieldKey('');
-      setFieldLabel('');
-      setNotice(editingFieldId ? 'Custom field updated.' : 'Custom field added to category.');
-      await loadCategories();
+    try {
+      const res = await fetch(url, {
+        method: editingFieldId ? 'PATCH' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(
+          editingFieldId
+            ? {
+                label: fieldLabel.trim(),
+                fieldType,
+                isRequired: fieldRequired,
+              }
+            : {
+                fieldKey: fieldKey.trim().toLowerCase().replace(/\s+/g, '_'),
+                label: fieldLabel.trim(),
+                fieldType,
+                isRequired: fieldRequired,
+                invoiceVisible: fieldInvoiceVisible,
+              },
+        ),
+      });
+      if (res.ok) {
+        setEditingFieldId(null);
+        setFieldKey('');
+        setFieldLabel('');
+        setNotice(editingFieldId ? 'Custom field updated.' : 'Custom field added to category.');
+        await loadCategories();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setError(d?.message ?? 'Failed to save custom field.');
+      }
+    } catch {
+      setError('Network error while saving custom field.');
     }
   };
 
   const deleteCustomField = async (fieldId: string, label: string) => {
     if (!window.confirm(`Delete custom field "${label}"?`)) return;
-    const res = await fetch(`${API_BASE}/config-center/fields/${fieldId}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    if (res.ok) {
-      setNotice(`Deleted custom field "${label}".`);
-      await loadCategories();
+    setError(null);
+    try {
+      const res = await fetch(`${API_BASE}/config-center/fields/${fieldId}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (res.ok) {
+        setNotice(`Deleted custom field "${label}".`);
+        await loadCategories();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setError(d?.message ?? 'Failed to delete custom field.');
+      }
+    } catch {
+      setError('Network error while deleting custom field.');
     }
   };
 
   const addTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedCategory || !tplName.trim()) return;
-    const res = await fetch(
-      `${API_BASE}/config-center/categories/${selectedCategory.id}/documents`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          sectionName: tplSection.trim() || undefined,
-          country: tplCountry.trim() || undefined,
-          name: tplName.trim(),
-          instructions: tplInstructions.trim() || undefined,
-          allowedFormats: tplFormats.trim() || 'PDF,JPG,JPEG,PNG',
-          maxSizeMb: Number(tplMaxMb) || 2,
-          hasExpiry: tplHasExpiry,
-        }),
-      },
-    );
-    if (res.ok) {
-      setTplName('');
-      setTplInstructions('');
-      setNotice('Document template added.');
-      await loadCategories();
+    setError(null);
+    if (!selectedCategory || !tplName.trim()) {
+      setError('Please enter Document Template Name.');
+      return;
+    }
+    try {
+      const res = await fetch(
+        `${API_BASE}/config-center/categories/${selectedCategory.id}/documents`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            sectionName: tplSection.trim() || undefined,
+            country: tplCountry.trim() || undefined,
+            name: tplName.trim(),
+            instructions: tplInstructions.trim() || undefined,
+            allowedFormats: tplFormats.trim() || 'PDF,JPG,JPEG,PNG',
+            maxSizeMb: Number(tplMaxMb) || 2,
+            hasExpiry: tplHasExpiry,
+          }),
+        },
+      );
+      if (res.ok) {
+        setTplName('');
+        setTplInstructions('');
+        setNotice('Document template added.');
+        await loadCategories();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setError(d?.message ?? 'Failed to add document template.');
+      }
+    } catch {
+      setError('Network error while adding document template.');
     }
   };
 
@@ -271,6 +340,14 @@ export default function AdminConfigPage() {
         <div className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{notice}</span>
+        </div>
+      )}
+      {error && (
+        <div className="mb-4 flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-800">
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="font-bold">
+            ×
+          </button>
         </div>
       )}
 
@@ -376,10 +453,11 @@ export default function AdminConfigPage() {
             />
             <button
               type="submit"
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
+              disabled={saving}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f] disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Plus className="h-3.5 w-3.5" />
-              Add Category
+              {saving ? 'Adding...' : 'Add Category'}
             </button>
           </form>
 

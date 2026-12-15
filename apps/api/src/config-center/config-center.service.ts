@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { AuditService } from '../audit/audit.service';
@@ -322,12 +322,28 @@ export class ConfigCenterService {
     actorId: string,
     input: { code: string; name: string; description?: string; sortOrder?: number },
   ) {
+    const cleanName = (input.name || '').trim();
+    const cleanCode = (input.code || cleanName)
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_]+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (!cleanCode || !cleanName) {
+      throw new BadRequestException('Category Code and Display Name are required.');
+    }
+    const duplicate = await this.prisma.businessCategory.findFirst({
+      where: { tenantId, code: cleanCode },
+      select: { id: true },
+    });
+    if (duplicate) {
+      throw new ConflictException(`Category code "${cleanCode}" already exists.`);
+    }
     const cat = await this.prisma.businessCategory.create({
       data: {
         tenantId,
-        code: input.code.toUpperCase().replace(/\s+/g, '_'),
-        name: input.name,
-        description: input.description,
+        code: cleanCode,
+        name: cleanName,
+        description: input.description?.trim() || undefined,
         sortOrder: input.sortOrder ?? 99,
       },
     });
