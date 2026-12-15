@@ -115,7 +115,13 @@ export default function ManagementDashboardPage() {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
 
+  const canViewReports =
+    !permsLoading &&
+    !!ctx &&
+    (ctx.isOwnership || canAny(['reports'], PermissionAction.VIEW));
+
   useEffect(() => {
+    if (permsLoading || !ctx) return;
     let cancelled = false;
     setLoading(true);
     const q = new URLSearchParams();
@@ -128,9 +134,11 @@ export default function ManagementDashboardPage() {
       fetch(`${API_BASE}/operations/cases${qs}`, { credentials: 'include' }).then((r) =>
         r.ok ? r.json() : [],
       ),
-      fetch(`${API_BASE}/reports/kpis${qs}`, { credentials: 'include' }).then((r) =>
-        r.ok ? r.json() : null,
-      ),
+      canViewReports
+        ? fetch(`${API_BASE}/reports/kpis${qs}`, { credentials: 'include' }).then((r) =>
+            r.ok ? r.json() : null,
+          )
+        : Promise.resolve(null),
       fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }).then((r) =>
         r.ok ? r.json() : [],
       ),
@@ -149,7 +157,7 @@ export default function ManagementDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [branchId, dateFrom, dateTo]);
+  }, [branchId, dateFrom, dateTo, permsLoading, ctx, canViewReports]);
 
   const revenue = kpis?.totalRevenue ?? 0;
   const profit = kpis?.grossProfit ?? 0;
@@ -642,7 +650,7 @@ export default function ManagementDashboardPage() {
       </div>
 
       {/* Company-Wide Live Employee Duty & Performance Leaderboard */}
-      <TeamPerformanceBoard />
+      {canViewReports && <TeamPerformanceBoard />}
     </AppShell>
   );
 }

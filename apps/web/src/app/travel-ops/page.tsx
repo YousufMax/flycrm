@@ -28,7 +28,17 @@ import {
 } from '@/components/crm/PricingAndCommissionSection';
 import { SearchableCountrySelect } from '@/components/ui/country-phone-input';
 import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
+import {
+  CustodyPhotoPreview,
+  CustodyStatusBadge,
+  getCustodyState,
+} from '@/components/ui/custody-badge';
 import { amountToWords } from '@/lib/number-to-words';
+import {
+  buildCode39Bars,
+  downloadCustodyBarcodeStickerPdf,
+  downloadServiceFile2CopyPdf,
+} from '@/lib/service-file-pdf';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -171,7 +181,16 @@ interface ServiceCaseRow {
   branchId?: string;
   branchName?: string | null;
   branchCode?: string | null;
+  branchAddress?: string | null;
+  branchPhone?: string | null;
   details?: Record<string, unknown>;
+  invoices?: Array<{
+    id: string;
+    invoiceNumber: string;
+    totalAmount: string;
+    paidAmount: string;
+    status: string;
+  }>;
   customer: {
     id: string;
     customerCode: string;
@@ -195,8 +214,11 @@ interface ServiceCaseRow {
     barcodeCode: string;
     officeHoldsPassport: boolean;
     officeHoldsDocs: boolean;
+    deliveredDate?: string | null;
     deliveryMethod?: string | null;
     deliveryPhotoUrl?: string | null;
+    receiverName?: string | null;
+    receiverPhone?: string | null;
   }>;
 }
 
@@ -224,6 +246,7 @@ function TravelOpsInner() {
   const [employees, setEmployees] = useState<EmployeeSelectOption[]>([]);
   const [branches, setBranches] = useState<Array<{ id: string; code: string; name: string; city: string; isActive?: boolean }>>([]);
   const [branchFilter, setBranchFilter] = useState<string>('ALL');
+  const [custodyFilter, setCustodyFilter] = useState<string>('ALL');
   const [createBranchId, setCreateBranchId] = useState<string>('');
   const [cases, setCases] = useState<ServiceCaseRow[]>([]);
   const [activeCat, setActiveCat] = useState<string>(urlCat || 'ALL');
@@ -310,12 +333,25 @@ function TravelOpsInner() {
   const [deliveryMethod, setDeliveryMethod] = useState('OFFICE_PICKUP');
   const [customDeliveryMethod, setCustomDeliveryMethod] = useState('');
   const [deliveryPhotoDataUrl, setDeliveryPhotoDataUrl] = useState<string | null>(null);
+  const [savedCustodyPhotoUrl, setSavedCustodyPhotoUrl] = useState<string | null>(null);
+  const [custodyMarkDelivered, setCustodyMarkDelivered] = useState(false);
+  const [custodyReceiverName, setCustodyReceiverName] = useState('');
+  const [custodyReceiverPhone, setCustodyReceiverPhone] = useState('');
   const [latestBarcode, setLatestBarcode] = useState<string | null>(null);
+  const [savingCustody, setSavingCustody] = useState(false);
+  const [custodyModalError, setCustodyModalError] = useState<string | null>(null);
+  const [custodyModalNotice, setCustodyModalNotice] = useState<string | null>(null);
+  const [printing2Copy, setPrinting2Copy] = useState(false);
 
   // 2 MB Document Checklist Drawer
   const [docsCase, setDocsCase] = useState<ServiceCaseRow | null>(null);
   const [caseDocs, setCaseDocs] = useState<CaseDocumentItem[]>([]);
+  const [loadingDocs, setLoadingDocs] = useState(false);
   const [uploadingDoc, setUploadingDoc] = useState<string | null>(null);
+  const [docsModalError, setDocsModalError] = useState<string | null>(null);
+  const [docsModalNotice, setDocsModalNotice] = useState<string | null>(null);
+  const [customDocType, setCustomDocType] = useState('');
+  const [previewDoc, setPreviewDoc] = useState<CaseDocumentItem | null>(null);
 
   // 2-Copy Print Modal
   const [printCase, setPrintCase] = useState<ServiceCaseRow | null>(null);
@@ -623,11 +659,15 @@ function TravelOpsInner() {
       },
     );
     if (res.ok) {
-      setNotice(`Removed "${fileName}".`);
-      await openDocsDrawer(docsCase);
+      const msg = `Removed "${fileName}".`;
+      setNotice(msg);
+      setDocsModalNotice(msg);
+      await openDocsDrawer(docsCase, true);
     } else {
       const data = await res.json().catch(() => null);
-      setError(data?.message ?? 'Could not remove document.');
+      const msg = data?.message ?? 'Could not remove document.';
+      setError(msg);
+      setDocsModalError(msg);
     }
   };
 
@@ -663,53 +703,127 @@ function TravelOpsInner() {
     }
   };
 
+  const openCustodyModal = (c: ServiceCaseRow) => {
+    const existing = c.passportCustody?.[0];
+    setCustodyCase(c);
+    setCustodyName(existing?.applicantName || c.customer?.fullName || '');
+    setCustodyPassport(existing?.passportNumber ?? '');
+    setOfficeHoldsPassport(existing ? Boolean(existing.officeHoldsPassport) : true);
+    setOfficeHoldsDocs(existing ? Boolean(existing.officeHoldsDocs) : true);
+    const dm = existing?.deliveryMethod || 'OFFICE_PICKUP';
+    if (dm === 'OFFICE_PICKUP' || dm === 'COURIER' || dm === 'BY_HAND') {
+      setDeliveryMethod(dm);
+      setCustomDeliveryMethod('');
+    } else {
+      setDeliveryMethod('__CUSTOM__');
+      setCustomDeliveryMethod(dm);
+    }
+    setDeliveryPhotoDataUrl(null);
+    setSavedCustodyPhotoUrl(existing?.deliveryPhotoUrl ?? null);
+    setCustodyMarkDelivered(Boolean(existing?.deliveredDate));
+    setCustodyReceiverName(existing?.receiverName ?? '');
+    setCustodyReceiverPhone(existing?.receiverPhone ?? '');
+    setLatestBarcode(existing?.barcodeCode ?? null);
+    setCustodyModalError(null);
+    setCustodyModalNotice(null);
+  };
+
   const saveCustody = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!custodyCase || !custodyName.trim()) return;
+    if (!custodyCase || !custodyName.trim()) {
+      setCustodyModalError('Applicant Full Name is required.');
+      return;
+    }
     setError(null);
+    setCustodyModalError(null);
+    setCustodyModalNotice(null);
+    setSavingCustody(true);
     const resolvedDelivery =
       deliveryMethod === '__CUSTOM__'
         ? customDeliveryMethod.trim() || 'CUSTOM_DELIVERY'
         : deliveryMethod;
-    const res = await fetch(
-      `${API_BASE}/operations/cases/${custodyCase.id}/custody`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({
-          applicantName: custodyName.trim(),
-          passportNumber: custodyPassport.trim() || undefined,
-          passportReceived: officeHoldsPassport,
-          docsReceivedInOffice: officeHoldsDocs,
-          officeHoldsPassport,
-          officeHoldsDocs,
-          deliveryRequired: resolvedDelivery !== 'OFFICE_PICKUP',
-          deliveryMethod: resolvedDelivery,
-          deliveryPhotoDataUrl: deliveryPhotoDataUrl || undefined,
-        }),
-      },
-    );
-    if (res.ok) {
-      const saved = await res.json();
-      setLatestBarcode(saved.barcodeCode);
-      setDeliveryPhotoDataUrl(null);
-      setNotice(`Physical custody recorded (${saved.barcodeCode}).`);
-      await loadAll();
-    } else {
-      const data = await res.json();
-      setError(data?.message ?? 'Failed to save custody.');
+    try {
+      const res = await fetch(
+        `${API_BASE}/operations/cases/${custodyCase.id}/custody`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({
+            applicantName: custodyName.trim(),
+            passportNumber: custodyPassport.trim() || undefined,
+            passportReceived: officeHoldsPassport,
+            docsReceivedInOffice: officeHoldsDocs,
+            officeHoldsPassport,
+            officeHoldsDocs,
+            deliveryRequired: resolvedDelivery !== 'OFFICE_PICKUP',
+            deliveryMethod: resolvedDelivery,
+            deliveryPhotoDataUrl: deliveryPhotoDataUrl || undefined,
+            markDelivered: custodyMarkDelivered,
+            receiverName: custodyMarkDelivered
+              ? custodyReceiverName.trim() || undefined
+              : undefined,
+            receiverPhone: custodyMarkDelivered
+              ? custodyReceiverPhone.trim() || undefined
+              : undefined,
+          }),
+        },
+      );
+      if (res.ok) {
+        const saved = await res.json();
+        setLatestBarcode(saved.barcodeCode);
+        setSavedCustodyPhotoUrl(saved.deliveryPhotoUrl ?? savedCustodyPhotoUrl);
+        setDeliveryPhotoDataUrl(null);
+        const msg = `Custody saved & barcode verified (${saved.barcodeCode}).`;
+        setNotice(msg);
+        setCustodyModalNotice(msg);
+        await loadAll();
+      } else {
+        const data = await res.json().catch(() => ({}));
+        const msg = data?.message ?? 'Failed to save custody.';
+        setError(msg);
+        setCustodyModalError(msg);
+      }
+    } catch {
+      const msg = 'Network error while saving custody.';
+      setError(msg);
+      setCustodyModalError(msg);
+    } finally {
+      setSavingCustody(false);
     }
   };
 
-  const openDocsDrawer = async (c: ServiceCaseRow) => {
+  const matchesTemplateDoc = (docType: string, tplName: string) => {
+    const d = docType.trim().toLowerCase();
+    const t = tplName.trim().toLowerCase();
+    return d === t || d.endsWith(`— ${t}`) || d.endsWith(`- ${t}`);
+  };
+
+  const openDocsDrawer = async (c: ServiceCaseRow, preserveFeedback = false) => {
     setDocsCase(c);
+    setCaseDocs([]);
+    setLoadingDocs(true);
     setError(null);
-    const res = await fetch(`${API_BASE}/operations/cases/${c.id}/documents`, {
-      credentials: 'include',
-    });
-    if (res.ok) {
-      setCaseDocs(await res.json());
+    if (!preserveFeedback) {
+      setDocsModalError(null);
+      setDocsModalNotice(null);
+      setCustomDocType('');
+      setPreviewDoc(null);
+    }
+    try {
+      const res = await fetch(`${API_BASE}/operations/cases/${c.id}/documents`, {
+        credentials: 'include',
+      });
+      if (res.ok) {
+        setCaseDocs(await res.json());
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setDocsModalError(data?.message ?? `Failed to load documents (HTTP ${res.status}).`);
+      }
+    } catch {
+      setDocsModalError('Network error while loading documents.');
+    } finally {
+      setLoadingDocs(false);
     }
   };
 
@@ -719,35 +833,60 @@ function TravelOpsInner() {
     maxSizeMb = 2,
   ) => {
     if (!docsCase || !file) return;
+    const cleanType = templateName.trim();
+    if (!cleanType) {
+      setDocsModalError('Please enter a document name before uploading.');
+      return;
+    }
     if (file.size > maxSizeMb * 1024 * 1024) {
-      setError(`"${file.name}" exceeds the ${maxSizeMb} MB maximum upload limit.`);
+      const msg = `"${file.name}" exceeds the ${maxSizeMb} MB maximum upload limit.`;
+      setDocsModalError(msg);
+      setError(msg);
       return;
     }
     setError(null);
-    setUploadingDoc(templateName);
+    setDocsModalError(null);
+    setDocsModalNotice(null);
+    setUploadingDoc(cleanType);
     const reader = new FileReader();
-    reader.onload = async () => {
-      const res = await fetch(
-        `${API_BASE}/operations/cases/${docsCase.id}/documents`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({
-            documentType: templateName,
-            fileName: file.name,
-            dataUrl: String(reader.result),
-            maxSizeMb,
-          }),
-        },
-      );
+    reader.onerror = () => {
       setUploadingDoc(null);
-      if (res.ok) {
-        setNotice(`Uploaded ${templateName} (${file.name}).`);
-        await openDocsDrawer(docsCase);
-      } else {
-        const data = await res.json();
-        setError(data?.message ?? 'Document upload failed.');
+      setDocsModalError(`Could not read "${file.name}". Please try again.`);
+    };
+    reader.onload = async () => {
+      try {
+        const res = await fetch(
+          `${API_BASE}/operations/cases/${docsCase.id}/documents`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+              documentType: cleanType,
+              fileName: file.name,
+              dataUrl: String(reader.result),
+              maxSizeMb,
+            }),
+          },
+        );
+        if (res.ok) {
+          const msg = `Uploaded ${cleanType} (${file.name}).`;
+          setNotice(msg);
+          setDocsModalNotice(msg);
+          setCustomDocType('');
+          await openDocsDrawer(docsCase, true);
+        } else {
+          const data = await res.json().catch(() => ({}));
+          const msg = data?.message ?? `Document upload failed (HTTP ${res.status}).`;
+          setError(msg);
+          setDocsModalError(msg);
+        }
+      } catch {
+        const msg = 'Network error while uploading document.';
+        setError(msg);
+        setDocsModalError(msg);
+      } finally {
+        setUploadingDoc(null);
       }
     };
     reader.readAsDataURL(file);
@@ -755,29 +894,49 @@ function TravelOpsInner() {
 
   const handleUpdateDocReviewStatus = async (docId: string, reviewStatus: string) => {
     if (!docsCase) return;
-    const res = await fetch(`${API_BASE}/documents/${docId}/review-status`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ reviewStatus }),
-    });
-    if (res.ok) {
-      setNotice(`Updated document status to ${reviewStatus}.`);
-      await openDocsDrawer(docsCase);
+    setDocsModalError(null);
+    try {
+      const res = await fetch(`${API_BASE}/documents/${docId}/review-status`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ reviewStatus }),
+      });
+      if (res.ok) {
+        const msg = `Updated document status to ${reviewStatus}.`;
+        setNotice(msg);
+        setDocsModalNotice(msg);
+        await openDocsDrawer(docsCase, true);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setDocsModalError(data?.message ?? 'Failed to update review status.');
+      }
+    } catch {
+      setDocsModalError('Network error while updating review status.');
     }
   };
 
   const handleRestoreDocVersion = async (docId: string) => {
     if (!docsCase) return;
-    const res = await fetch(`${API_BASE}/documents/${docId}/restore-version`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ reason: 'Restored via Travel Ops checklist' }),
-    });
-    if (res.ok) {
-      setNotice('Restored selected document version.');
-      await openDocsDrawer(docsCase);
+    setDocsModalError(null);
+    try {
+      const res = await fetch(`${API_BASE}/documents/${docId}/restore-version`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ reason: 'Restored via Travel Ops checklist' }),
+      });
+      if (res.ok) {
+        const msg = 'Restored selected document version.';
+        setNotice(msg);
+        setDocsModalNotice(msg);
+        await openDocsDrawer(docsCase, true);
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setDocsModalError(data?.message ?? 'Failed to restore document version.');
+      }
+    } catch {
+      setDocsModalError('Network error while restoring document version.');
     }
   };
 
@@ -800,9 +959,13 @@ function TravelOpsInner() {
       activeCat === 'ALL' ? cases : cases.filter((c) => c.category === activeCat);
     const byBranch =
       branchFilter === 'ALL' ? byCat : byCat.filter((c) => c.branchId === branchFilter);
+    const byCustody =
+      custodyFilter === 'ALL'
+        ? byBranch
+        : byBranch.filter((c) => getCustodyState(c.passportCustody?.[0]) === custodyFilter);
     const q = tableSearch.trim().toLowerCase();
-    if (!q) return byBranch;
-    return byBranch.filter(
+    if (!q) return byCustody;
+    return byCustody.filter(
       (c) =>
         c.caseCode.toLowerCase().includes(q) ||
         (c.orderCode ?? '').toLowerCase().includes(q) ||
@@ -813,7 +976,7 @@ function TravelOpsInner() {
         (c.branchName ?? '').toLowerCase().includes(q) ||
         (c.branchCode ?? '').toLowerCase().includes(q),
     );
-  }, [cases, activeCat, branchFilter, tableSearch]);
+  }, [cases, activeCat, branchFilter, custodyFilter, tableSearch]);
 
   const kpiStats = useMemo(() => {
     const norm = (s: string) => s.trim().toUpperCase().replace(/\s+/g, '_');
@@ -1044,6 +1207,18 @@ function TravelOpsInner() {
               ))}
             </select>
           )}
+          <select
+            aria-label="Filter by Passport Custody"
+            value={custodyFilter}
+            onChange={(e) => setCustodyFilter(e.target.value)}
+            className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-sm outline-none focus:border-[#E2136E]"
+          >
+            <option value="ALL">All Custody Status</option>
+            <option value="PASSPORT_IN_OFFICE">Passport In Office</option>
+            <option value="DOCS_IN_OFFICE">Docs In Office</option>
+            <option value="DELIVERED">Passport Delivered</option>
+            <option value="NOT_IN_OFFICE">Not With Office</option>
+          </select>
           <div className="relative w-full sm:w-64">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
             <input
@@ -1615,18 +1790,20 @@ function TravelOpsInner() {
                     invoiceType: string;
                     totalAmount: string;
                     paidAmount: string;
+                    status?: string;
                   }>;
                 }).invoices ?? [];
                 const mainInv =
                   invList.find((i) => i.invoiceType === 'MAIN') ?? invList[0];
+                const isInvRefunded = mainInv?.status === 'REFUNDED';
                 const selling = mainInv
                   ? Number(mainInv.totalAmount) || 0
                   : Number(c.sellingPrice) || 0;
                 const adv = mainInv
                   ? Number(mainInv.paidAmount) || 0
                   : Number(c.advancePayment) || 0;
-                const due = Math.max(0, selling - adv);
-                const margin = selling - Number(c.supplierCost);
+                const due = isInvRefunded ? 0 : Math.max(0, selling - adv);
+                const margin = isInvRefunded ? 0 : selling - Number(c.supplierCost);
                 const openUpward = rowIdx >= visibleCases.length - 2 && visibleCases.length > 2;
                 return (
                   <tr key={c.id} className="hover:bg-slate-50/70">
@@ -1698,9 +1875,16 @@ function TravelOpsInner() {
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      <span className="whitespace-nowrap rounded-full bg-pink-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#E2136E]">
-                        {formatEnumLabel(c.status)}
-                      </span>
+                      <div className="flex flex-col items-start gap-1">
+                        <span className="whitespace-nowrap rounded-full bg-pink-50 px-2.5 py-0.5 text-[11px] font-semibold text-[#E2136E]">
+                          {formatEnumLabel(c.status)}
+                        </span>
+                        <CustodyStatusBadge
+                          custody={c.passportCustody?.[0]}
+                          compact
+                          onClick={() => openCustodyModal(c)}
+                        />
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="relative inline-flex items-center justify-end gap-1.5">
@@ -1765,9 +1949,7 @@ function TravelOpsInner() {
                               type="button"
                               onClick={() => {
                                 setOpenRowMenuId(null);
-                                setCustodyCase(c);
-                                setCustodyName(c.customer?.fullName ?? '');
-                                setLatestBarcode(c.passportCustody?.[0]?.barcodeCode ?? null);
+                                openCustodyModal(c);
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                             >
@@ -1878,6 +2060,26 @@ function TravelOpsInner() {
               </button>
             </div>
             <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
+              {docsModalError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                  {docsModalError}
+                </div>
+              )}
+              {docsModalNotice && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700">
+                  {docsModalNotice}
+                </div>
+              )}
+              {loadingDocs && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-center text-xs font-semibold text-slate-500">
+                  Loading uploaded documents...
+                </div>
+              )}
+              {!loadingDocs && caseDocs.length === 0 && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-800">
+                  No active uploaded files found for <strong>{docsCase.caseCode}</strong>. Upload files using the checklist below or add a custom document.
+                </div>
+              )}
               {caseDocs.length > 0 && (
                 <div className="space-y-2">
                   <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
@@ -1928,13 +2130,20 @@ function TravelOpsInner() {
                               Restore
                             </button>
                           )}
+                          <button
+                            type="button"
+                            onClick={() => setPreviewDoc(d)}
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                          >
+                            Preview
+                          </button>
                           <a
-                            href={`${API_BASE}/documents/${d.id}/file`}
+                            href={`${API_BASE}/documents/${d.id}/file?download=1`}
                             target="_blank"
                             rel="noreferrer"
-                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700"
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-50"
                           >
-                            View
+                            Download
                           </a>
                           <button
                             type="button"
@@ -1951,19 +2160,101 @@ function TravelOpsInner() {
                   </div>
                 </div>
               )}
+
+              {previewDoc && (
+                <div className="rounded-xl border border-slate-200 bg-slate-900/5 p-3">
+                  <div className="mb-2 flex items-center justify-between">
+                    <div className="font-bold text-slate-800">
+                      Preview: {previewDoc.documentType} ({previewDoc.fileName})
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <a
+                        href={`${API_BASE}/documents/${previewDoc.id}/file`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-[11px] font-semibold text-[#E2136E] hover:underline"
+                      >
+                        Open in New Tab
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setPreviewDoc(null)}
+                        className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 border border-slate-200"
+                      >
+                        Close Preview
+                      </button>
+                    </div>
+                  </div>
+                  {previewDoc.fileName.toLowerCase().endsWith('.pdf') ? (
+                    <iframe
+                      title={previewDoc.fileName}
+                      src={`${API_BASE}/documents/${previewDoc.id}/file`}
+                      className="h-72 w-full rounded-lg border border-slate-200 bg-white"
+                    />
+                  ) : (
+                    <img
+                      src={`${API_BASE}/documents/${previewDoc.id}/file`}
+                      alt={previewDoc.fileName}
+                      className="mx-auto max-h-72 rounded-lg border border-slate-200 bg-white object-contain"
+                    />
+                  )}
+                </div>
+              )}
+
+              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3">
+                <div className="mb-2 text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
+                  + Upload Custom Document
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    value={customDocType}
+                    onChange={(e) => setCustomDocType(e.target.value)}
+                    placeholder="Document name (e.g. Invitation Letter, Sponsor NID)"
+                    className="h-8 flex-1 min-w-[200px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+                  />
+                  <label
+                    className={`cursor-pointer rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white ${
+                      customDocType.trim()
+                        ? 'bg-[#E2136E] hover:bg-[#c8105f]'
+                        : 'bg-slate-400 cursor-not-allowed'
+                    }`}
+                  >
+                    {uploadingDoc && uploadingDoc === customDocType.trim()
+                      ? 'Uploading...'
+                      : 'Choose File (≤2MB)'}
+                    <input
+                      type="file"
+                      accept=".pdf,.jpg,.jpeg,.png"
+                      disabled={!customDocType.trim()}
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        e.target.value = '';
+                        handleChecklistUpload(customDocType.trim(), file, 2);
+                      }}
+                    />
+                  </label>
+                </div>
+              </div>
+
               {Object.entries(groupedTemplates).map(([section, tpls]) => (
                 <div key={section} className="space-y-2">
                   <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#E2136E]">
                     {section}
                   </div>
                   {tpls.map((tpl) => {
-                    const uploaded = caseDocs.filter(
-                      (d) => d.documentType === tpl.name,
+                    const uploaded = caseDocs.filter((d) =>
+                      matchesTemplateDoc(d.documentType, tpl.name),
                     );
                     return (
                       <div
                         key={tpl.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3"
+                        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 ${
+                          uploaded.length > 0
+                            ? 'border-emerald-200 bg-emerald-50/40'
+                            : 'border-slate-200 bg-slate-50'
+                        }`}
                       >
                         <div>
                           <div className="font-bold text-slate-900">
@@ -1985,9 +2276,11 @@ function TravelOpsInner() {
                             type="file"
                             accept=".pdf,.jpg,.jpeg,.png"
                             className="hidden"
-                            onChange={(e) =>
-                              handleChecklistUpload(tpl.name, e.target.files?.[0], tpl.maxSizeMb)
-                            }
+                            onChange={(e) => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              handleChecklistUpload(tpl.name, file, tpl.maxSizeMb);
+                            }}
                           />
                         </label>
                       </div>
@@ -2096,40 +2389,58 @@ function TravelOpsInner() {
         </div>
       )}
 
-      {/* Passport Custody, Sticker & Delivery Picture Modal */}
+      {/* Passport Custody, Barcode Sticker & Delivery Picture Modal */}
       {custodyCase && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 print:bg-white print:p-0">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
           <form
             onSubmit={saveCustody}
-            className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-2xl print:shadow-none"
+            className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl bg-white p-6 shadow-2xl"
           >
-            <div className="mb-4 flex items-center justify-between print:hidden">
-              <h3 className="text-sm font-bold text-slate-900">
-                Passport Receive / Delivery Sticker — {custodyCase.caseCode}
-              </h3>
-              <button type="button" onClick={() => setCustodyCase(null)}>
-                <X className="h-4 w-4 text-slate-400" />
+            <div className="mb-4 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Passport Custody &amp; Barcode — {custodyCase.caseCode}
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  Permanent scannable custody barcode (stays fixed on update)
+                </p>
+              </div>
+              <button type="button" aria-label="Close" onClick={() => setCustodyCase(null)}>
+                <X className="h-4 w-4 text-slate-400 hover:text-slate-700" />
               </button>
             </div>
             <div className="space-y-3 text-xs">
+              {custodyModalError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 font-semibold text-rose-700">
+                  {custodyModalError}
+                </div>
+              )}
+              {custodyModalNotice && (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 font-semibold text-emerald-700">
+                  {custodyModalNotice}
+                </div>
+              )}
               <input
                 value={custodyName}
                 onChange={(e) => setCustodyName(e.target.value)}
                 placeholder="Applicant Full Name *"
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 print:hidden"
+                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
               />
               <input
                 value={custodyPassport}
                 onChange={(e) => setCustodyPassport(e.target.value)}
                 placeholder="Passport Number"
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 print:hidden"
+                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
               />
-              <div className="flex flex-wrap gap-4 print:hidden">
+              <div className="flex flex-wrap gap-4">
                 <label className="inline-flex items-center gap-1.5">
                   <input
                     type="checkbox"
                     checked={officeHoldsPassport}
-                    onChange={(e) => setOfficeHoldsPassport(e.target.checked)}
+                    onChange={(e) => {
+                      setOfficeHoldsPassport(e.target.checked);
+                      if (e.target.checked) setCustodyMarkDelivered(false);
+                    }}
                   />
                   Office Holds Passport (Yes/No)
                 </label>
@@ -2137,7 +2448,10 @@ function TravelOpsInner() {
                   <input
                     type="checkbox"
                     checked={officeHoldsDocs}
-                    onChange={(e) => setOfficeHoldsDocs(e.target.checked)}
+                    onChange={(e) => {
+                      setOfficeHoldsDocs(e.target.checked);
+                      if (e.target.checked) setCustodyMarkDelivered(false);
+                    }}
                   />
                   Office Holds Original Docs (Yes/No)
                 </label>
@@ -2145,7 +2459,7 @@ function TravelOpsInner() {
               <select
                 value={deliveryMethod}
                 onChange={(e) => setDeliveryMethod(e.target.value)}
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 print:hidden"
+                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
               >
                 <option value="OFFICE_PICKUP">Office Pickup (Receive in Office)</option>
                 <option value="COURIER">Courier Dispatch (Deliver Passport &amp; Docs)</option>
@@ -2158,10 +2472,10 @@ function TravelOpsInner() {
                   value={customDeliveryMethod}
                   onChange={(e) => setCustomDeliveryMethod(e.target.value)}
                   placeholder="Type custom delivery method (e.g. DHL, Sundarban)..."
-                  className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3 print:hidden"
+                  className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
                 />
               )}
-              <div className="print:hidden">
+              <div>
                 <label className="mb-1 block text-[11px] font-semibold text-slate-600">
                   Documents Delivery Picture (Optional, ≤2 MB)
                 </label>
@@ -2170,116 +2484,282 @@ function TravelOpsInner() {
                   accept="image/jpeg,image/png,image/webp"
                   onChange={(e) => {
                     const f = e.target.files?.[0];
-                    if (!f || f.size > 2 * 1024 * 1024) return;
+                    if (!f) return;
+                    if (f.size > 2 * 1024 * 1024) {
+                      setCustodyModalError(`"${f.name}" exceeds 2 MB limit.`);
+                      e.target.value = '';
+                      return;
+                    }
                     const r = new FileReader();
                     r.onload = () => setDeliveryPhotoDataUrl(String(r.result));
                     r.readAsDataURL(f);
                   }}
                   className="text-[11px]"
                 />
+                <CustodyPhotoPreview
+                  savedPhotoUrl={savedCustodyPhotoUrl}
+                  pendingDataUrl={deliveryPhotoDataUrl}
+                  label="Custody / Delivery Photo"
+                />
+              </div>
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
+                <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-slate-800">
+                  <input
+                    type="checkbox"
+                    checked={custodyMarkDelivered}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setCustodyMarkDelivered(checked);
+                      if (checked) {
+                        setOfficeHoldsPassport(false);
+                        setOfficeHoldsDocs(false);
+                      }
+                    }}
+                  />
+                  Mark Passport / Docs as Delivered to Client
+                </label>
+                {custodyMarkDelivered && (
+                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      value={custodyReceiverName}
+                      onChange={(e) => setCustodyReceiverName(e.target.value)}
+                      placeholder="Receiver Name"
+                      className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+                    />
+                    <input
+                      value={custodyReceiverPhone}
+                      onChange={(e) => setCustodyReceiverPhone(e.target.value)}
+                      placeholder="Receiver Phone"
+                      className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+                    />
+                  </div>
+                )}
               </div>
               <button
                 type="submit"
-                className="h-9 w-full rounded-xl bg-[#E2136E] font-semibold text-white print:hidden"
+                disabled={savingCustody}
+                className="h-9 w-full rounded-xl bg-[#E2136E] font-semibold text-white hover:bg-[#c8105f] disabled:opacity-60"
               >
-                Save Custody &amp; Generate Sticker
+                {savingCustody ? 'Saving Custody...' : 'Save Custody & Barcode'}
               </button>
 
-              {latestBarcode && (
-                <div className="mt-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-4 text-center">
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
-                    Fly Foreign Passport Receive / Delivery Sticker
-                  </p>
-                  <p className="mt-1 font-mono text-base font-extrabold tracking-widest text-slate-900">
-                    {latestBarcode}
-                  </p>
-                  <p className="text-[11px] text-slate-600">
-                    {custodyCase.caseCode} • {custodyName} • Hold Passport:{' '}
-                    {officeHoldsPassport ? 'YES' : 'NO'}
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => window.print()}
-                    className="mt-2 inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-3 py-1 text-[11px] font-semibold text-slate-700 print:hidden"
-                  >
-                    <Printer className="h-3 w-3" /> Print Sticker
-                  </button>
-                </div>
-              )}
+              {latestBarcode && (() => {
+                const { rects, totalWidth } = buildCode39Bars(latestBarcode);
+                const resolvedDelivery =
+                  deliveryMethod === '__CUSTOM__'
+                    ? customDeliveryMethod.trim() || 'CUSTOM_DELIVERY'
+                    : deliveryMethod;
+                const verifyUrl =
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}/track?code=${encodeURIComponent(custodyCase.caseCode)}`
+                    : `https://flyforeign.com/track?code=${encodeURIComponent(custodyCase.caseCode)}`;
+                return (
+                  <div className="mt-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-center">
+                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
+                      Fly Foreign Corporate Custody Barcode
+                    </p>
+                    <div className="mx-auto mt-2 max-w-[260px] rounded-lg border border-slate-200 bg-white px-4 py-2.5">
+                      <svg
+                        viewBox={`0 0 ${totalWidth} 48`}
+                        className="h-12 w-full"
+                        preserveAspectRatio="none"
+                        aria-label={`Barcode ${latestBarcode}`}
+                      >
+                        {rects.map((r, i) => (
+                          <rect
+                            key={i}
+                            x={r.rx}
+                            y={0}
+                            width={r.rw}
+                            height={48}
+                            fill="#0f172a"
+                          />
+                        ))}
+                      </svg>
+                      <p className="mt-1 font-mono text-sm font-extrabold tracking-widest text-slate-900">
+                        {latestBarcode}
+                      </p>
+                    </div>
+                    <p className="mt-2 text-[11px] text-slate-600">
+                      {custodyCase.caseCode} • {custodyName} • Hold Passport:{' '}
+                      <strong>{officeHoldsPassport ? 'YES' : 'NO'}</strong>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        downloadCustodyBarcodeStickerPdf({
+                          barcodeCode: latestBarcode,
+                          caseCode: custodyCase.caseCode,
+                          orderCode: custodyCase.orderCode ?? custodyCase.caseCode,
+                          applicantName: custodyName.trim() || custodyCase.customer?.fullName || '',
+                          passportNumber: custodyPassport.trim() || null,
+                          officeHoldsPassport,
+                          officeHoldsDocs,
+                          deliveryMethod: resolvedDelivery,
+                          branchName: custodyCase.branchName,
+                          branchCode: custodyCase.branchCode,
+                          verifyUrl,
+                        })
+                      }
+                      className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800"
+                    >
+                      <Printer className="h-3.5 w-3.5" /> Download Barcode Sticker PDF
+                    </button>
+                  </div>
+                );
+              })()}
             </div>
           </form>
         </div>
       )}
 
-      {/* 2-Copy File Print Modal (#13) */}
-      {printCase && (
-        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 p-4 print:static print:bg-white print:p-0">
-          <div className="mx-auto max-w-3xl space-y-6 rounded-2xl bg-white p-6 shadow-2xl print:space-y-0 print:p-0 print:shadow-none">
-            <div className="flex justify-end gap-2 print:hidden">
-              <button
-                type="button"
-                onClick={() => setPrintCase(null)}
-                className="h-9 rounded-xl border border-slate-200 px-4 text-xs font-semibold"
-              >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white"
-              >
-                <Printer className="h-3.5 w-3.5" /> Print 2 Copies (Office + Client)
-              </button>
-            </div>
+      {/* 2-Copy Corporate PDF Print Modal (#13) */}
+      {printCase && (() => {
+        const selling = Number(printCase.sellingPrice || 0);
+        const invList = printCase.invoices ?? [];
+        const confirmedPaid =
+          invList.length > 0
+            ? invList.reduce((acc, inv) => acc + Number(inv.paidAmount || 0), 0)
+            : Number(printCase.advancePayment || 0);
+        const outstandingDue = Math.max(0, selling - confirmedPaid);
+        const custody = printCase.passportCustody?.[0];
+        const verifyUrl =
+          typeof window !== 'undefined'
+            ? `${window.location.origin}/track?code=${encodeURIComponent(printCase.caseCode)}`
+            : `https://flyforeign.com/track?code=${encodeURIComponent(printCase.caseCode)}`;
+        const barcodeVal = custody?.barcodeCode || printCase.caseCode;
+        const { rects, totalWidth } = buildCode39Bars(barcodeVal);
 
-            {['COPY 1 OF 2 — OFFICE COPY', 'COPY 2 OF 2 — CLIENT COPY'].map(
-              (copyLabel, idx) => (
+        const handleDownload2CopyPdf = async () => {
+          setPrinting2Copy(true);
+          try {
+            await downloadServiceFile2CopyPdf({
+              caseCode: printCase.caseCode,
+              orderCode: printCase.orderCode ?? printCase.caseCode,
+              applicationType: printCase.applicationType,
+              customerName: printCase.customer?.fullName ?? 'Customer',
+              customerCode: printCase.customer?.customerCode ?? '—',
+              customerPhone: printCase.customer?.phone ?? '—',
+              sector: formatEnumLabel(printCase.category),
+              destination: printCase.destination ?? '—',
+              stage: formatEnumLabel(printCase.status),
+              branchName: printCase.branchName,
+              branchCode: printCase.branchCode,
+              branchAddress: printCase.branchAddress,
+              branchPhone: printCase.branchPhone,
+              regularPrice: Number(printCase.regularPrice || selling),
+              discount: Number(printCase.discount || 0),
+              sellingPrice: selling,
+              confirmedPaid,
+              outstandingDue,
+              custodyBarcode: custody?.barcodeCode ?? null,
+              passportNumber: custody?.passportNumber ?? null,
+              verifyUrl,
+            });
+          } finally {
+            setPrinting2Copy(false);
+          }
+        };
+
+        return (
+          <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/60 p-4 print:hidden">
+            <div className="mx-auto max-w-3xl space-y-5 rounded-2xl bg-white p-6 shadow-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    2-Copy Corporate Application File — {printCase.caseCode}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Generates 2-page Apple-grade PDF (Office Copy + Client Copy) with Logo, Watermark, Branch Info, Barcode &amp; QR
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPrintCase(null)}
+                    className="h-9 rounded-xl border border-slate-200 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    disabled={printing2Copy}
+                    onClick={handleDownload2CopyPdf}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f] disabled:opacity-60"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    {printing2Copy ? 'Generating PDF...' : 'Download 2-Copy Corporate PDF'}
+                  </button>
+                </div>
+              </div>
+
+              {['COPY 1 OF 2 — OFFICE COPY', 'COPY 2 OF 2 — CLIENT COPY'].map((copyLabel) => (
                 <div
                   key={copyLabel}
-                  className={`rounded-xl border border-slate-300 p-6 ${idx === 1 ? 'print:break-before-page' : ''}`}
+                  className="rounded-xl border border-slate-200 bg-slate-50/50 p-5"
                 >
-                  <div className="mb-3 flex items-center justify-between border-b border-slate-200 pb-2">
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
                     <div>
                       <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
                         {copyLabel}
                       </div>
-                      <h3 className="text-base font-extrabold text-slate-900">
+                      <h4 className="text-base font-extrabold text-slate-900">
                         Fly Foreign — Client Application File
-                      </h3>
+                      </h4>
+                      <div className="text-[11px] text-slate-500">
+                        {printCase.branchName || 'Dhaka Head Office'}
+                        {printCase.branchCode ? ` (${printCase.branchCode})` : ''}
+                      </div>
                     </div>
-                    <div className="text-right font-mono text-xs">
-                      <div>{printCase.caseCode}</div>
-                      <div>{printCase.orderCode}</div>
+                    <div className="text-right">
+                      <svg
+                        viewBox={`0 0 ${totalWidth} 30`}
+                        className="ml-auto h-7 w-36"
+                        preserveAspectRatio="none"
+                      >
+                        {rects.map((r, i) => (
+                          <rect key={i} x={r.rx} y={0} width={r.rw} height={30} fill="#0f172a" />
+                        ))}
+                      </svg>
+                      <div className="mt-0.5 font-mono text-[10px] font-bold text-slate-700">
+                        {printCase.caseCode} • {printCase.orderCode}
+                      </div>
                     </div>
                   </div>
-                  <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
                     <div>
-                      <strong>Customer:</strong> {printCase.customer?.fullName} (
-                      {printCase.customer?.customerCode})
+                      <span className="text-slate-500">Customer:</span>{' '}
+                      <strong>{printCase.customer?.fullName}</strong> ({printCase.customer?.customerCode})
                     </div>
                     <div>
-                      <strong>Phone:</strong> {printCase.customer?.phone ?? '—'}
+                      <span className="text-slate-500">Phone:</span>{' '}
+                      <strong>{printCase.customer?.phone ?? '—'}</strong>
                     </div>
                     <div>
-                      <strong>Sector:</strong> {printCase.category}
+                      <span className="text-slate-500">Sector:</span>{' '}
+                      <strong>{formatEnumLabel(printCase.category)}</strong>
                     </div>
                     <div>
-                      <strong>Destination:</strong> {printCase.destination ?? '—'}
+                      <span className="text-slate-500">Destination:</span>{' '}
+                      <strong>{printCase.destination ?? '—'}</strong>
                     </div>
                     <div>
-                      <strong>Stage:</strong> {printCase.status}
+                      <span className="text-slate-500">Stage:</span>{' '}
+                      <strong>{formatEnumLabel(printCase.status)}</strong>
                     </div>
                     <div>
-                      <strong>Total Price:</strong> ৳
-                      {Number(printCase.sellingPrice).toLocaleString()}
+                      <span className="text-slate-500">Selling / Paid / Due:</span>{' '}
+                      <strong>৳{selling.toLocaleString()}</strong> /{' '}
+                      <span className="font-bold text-emerald-700">৳{confirmedPaid.toLocaleString()}</span> /{' '}
+                      <span className="font-bold text-rose-600">৳{outstandingDue.toLocaleString()}</span>
                     </div>
                   </div>
                 </div>
-              ),
-            )}
+              ))}
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
       <CustomerRegistrationModal
         open={showAddClient}
         onClose={() => setShowAddClient(false)}

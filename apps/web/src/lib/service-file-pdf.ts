@@ -1,0 +1,742 @@
+import { jsPDF } from 'jspdf';
+import { generateBrandedQrDataUrl } from './branded-qr';
+import { amountToWords } from './number-to-words';
+import { renderTermsBoxDataUrl } from './pdf-terms-box';
+
+const CODE39_MAP: Record<string, string> = {
+  '0': 'nnnwwnwnn',
+  '1': 'wnnwnnnnw',
+  '2': 'nnwwnnnnw',
+  '3': 'wnwwnnnnn',
+  '4': 'nnnwwnnnw',
+  '5': 'wnnwwnnnn',
+  '6': 'nnwwwnnnn',
+  '7': 'nnnwnnwnw',
+  '8': 'wnnwnnwnn',
+  '9': 'nnwwnnwnn',
+  A: 'wnnnnwnnw',
+  B: 'nnwnnwnnw',
+  C: 'wnwnnwnnn',
+  D: 'nnnnwwnnw',
+  E: 'wnnnwwnnn',
+  F: 'nnwnwwnnn',
+  G: 'nnnnnwwnw',
+  H: 'wnnnnwwnn',
+  I: 'nnwnnwwnn',
+  J: 'nnnnwwwnn',
+  K: 'wnnnnnnww',
+  L: 'nnwnnnnww',
+  M: 'wnwnnnnwn',
+  N: 'nnnnwnnww',
+  O: 'wnnnwnnwn',
+  P: 'nnwnwnnwn',
+  Q: 'nnnnnnwww',
+  R: 'wnnnnnwwn',
+  S: 'nnwnnnwwn',
+  T: 'nnnnwnwwn',
+  U: 'wwnnnnnnw',
+  V: 'nwwnnnnnw',
+  W: 'wwwnnnnnn',
+  X: 'nwnnwnnnw',
+  Y: 'wwnnwnnnn',
+  Z: 'nwwnwnnnn',
+  '-': 'nwnnnnwnw',
+  '.': 'wwnnnnwnn',
+  ' ': 'nwwnnnwnn',
+  '*': 'nwnnwnwnn',
+};
+
+export function buildCode39Bars(value: string): {
+  rects: Array<{ rx: number; rw: number }>;
+  totalWidth: number;
+} {
+  const clean = `*${(value || 'FF-DOC-000000')
+    .toUpperCase()
+    .replace(/[^0-9A-Z\-. ]/g, '-')}*`;
+  const narrow = 2;
+  const wide = 5;
+  const gap = 2;
+  const rects: Array<{ rx: number; rw: number }> = [];
+  let cursor = 0;
+
+  for (let c = 0; c < clean.length; c++) {
+    const pattern = CODE39_MAP[clean[c]] ?? CODE39_MAP['-'];
+    for (let i = 0; i < pattern.length; i++) {
+      const w = pattern[i] === 'w' ? wide : narrow;
+      if (i % 2 === 0) rects.push({ rx: cursor, rw: w });
+      cursor += w;
+    }
+    cursor += gap;
+  }
+
+  return { rects, totalWidth: Math.max(1, cursor) };
+}
+
+function drawVectorCode39Barcode(
+  doc: jsPDF,
+  value: string,
+  x: number,
+  y: number,
+  targetW: number,
+  barH: number,
+) {
+  const { rects, totalWidth } = buildCode39Bars(value);
+  const scale = targetW / totalWidth;
+  doc.setFillColor(15, 23, 42);
+  for (const r of rects) {
+    doc.rect(x + r.rx * scale, y, r.rw * scale, barH, 'F');
+  }
+}
+
+async function loadLogoMeta(
+  src: string,
+): Promise<{ dataUrl: string; width: number; height: number } | null> {
+  if (typeof window === 'undefined') return null;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return resolve(null);
+        ctx.drawImage(img, 0, 0);
+        resolve({
+          dataUrl: canvas.toDataURL('image/png'),
+          width: img.naturalWidth,
+          height: img.naturalHeight,
+        });
+      } catch {
+        resolve(null);
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function fmtBdt(amount: number): string {
+  return `BDT ${Math.round(amount).toLocaleString('en-US')}`;
+}
+
+export interface ServiceFile2CopyPdfInput {
+  caseCode: string;
+  orderCode: string;
+  applicationType?: string;
+  customerName: string;
+  customerCode: string;
+  customerPhone?: string | null;
+  customerAddress?: string | null;
+  sector: string;
+  destination?: string | null;
+  stage: string;
+  branchName?: string | null;
+  branchCode?: string | null;
+  branchAddress?: string | null;
+  branchPhone?: string | null;
+  regularPrice?: number;
+  discount?: number;
+  sellingPrice: number;
+  confirmedPaid: number;
+  outstandingDue: number;
+  custodyBarcode?: string | null;
+  passportNumber?: string | null;
+  verifyUrl: string;
+}
+
+export async function downloadServiceFile2CopyPdf(
+  input: ServiceFile2CopyPdfInput,
+) {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+    compress: true,
+  });
+
+  const pageW = 210;
+  const pageH = 297;
+  const margin = 15;
+  const contentW = pageW - margin * 2;
+
+  const logoMeta =
+    (await loadLogoMeta('/fly-foreign-logo.png')) ??
+    (await loadLogoMeta('/assets/logo.jpg'));
+  const qrDataUrl = await generateBrandedQrDataUrl(input.verifyUrl, 360);
+  const termsBoxUrl = renderTermsBoxDataUrl(contentW, 16);
+
+  const issuedDate = new Date().toLocaleDateString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+
+  const regular = Math.max(input.regularPrice ?? input.sellingPrice, input.sellingPrice);
+  const discount = Math.max(0, input.discount ?? regular - input.sellingPrice);
+  const paymentStatus =
+    input.outstandingDue <= 0
+      ? 'PAID'
+      : input.confirmedPaid > 0
+        ? 'PARTIAL'
+        : 'UNPAID';
+  const barcodeVal = input.custodyBarcode || input.caseCode;
+  const branchLabel = input.branchName || 'Dhaka Head Office';
+
+  const copies = [
+    { badge: 'COPY 1 OF 2 — OFFICE COPY' },
+    { badge: 'COPY 2 OF 2 — CLIENT COPY' },
+  ];
+
+  copies.forEach((copy, idx) => {
+    if (idx > 0) doc.addPage();
+
+    // 1. Top Corporate Pink Accent Bar
+    doc.setFillColor(226, 19, 110);
+    doc.rect(0, 0, pageW, 2.5, 'F');
+
+    // 2. Header Left: Big Logo + Branch Info (matching Invoice PDF)
+    if (logoMeta) {
+      const logoH = 21;
+      const logoW = Math.min(68, (logoMeta.width / logoMeta.height) * logoH);
+      doc.addImage(logoMeta.dataUrl, 'PNG', margin, 6.5, logoW, logoH);
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `${branchLabel}${input.branchCode ? ` (${input.branchCode})` : ''}`,
+      margin,
+      30.5,
+    );
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.6);
+    doc.setTextColor(71, 85, 105);
+    doc.text(
+      `${input.branchAddress || 'Corporate Head Office'}${input.branchPhone ? ` • Tel: ${input.branchPhone}` : ''}`,
+      margin,
+      34.5,
+    );
+
+    // 3. Header Right: Scannable Code-39 Barcode
+    const bcW = 52;
+    const bcX = pageW - margin - bcW;
+    drawVectorCode39Barcode(doc, barcodeVal, bcX, 9.5, bcW, 12.5);
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(barcodeVal, bcX + bcW / 2, 26, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(`Scannable ID (${barcodeVal})`, bcX + bcW / 2, 29.5, {
+      align: 'center',
+    });
+
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.35);
+    doc.line(margin, 37.5, pageW - margin, 37.5);
+
+    // 4. Title Row + Copy Badge + Payment Status Pill
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`Official Application File — ${input.caseCode}`, margin, 46.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(226, 19, 110);
+    doc.text(
+      `${copy.badge}  •  Issued ${issuedDate}`,
+      margin,
+      51.8,
+    );
+
+    if (paymentStatus === 'PAID') {
+      doc.setFillColor(236, 253, 245);
+      doc.setDrawColor(167, 243, 208);
+      doc.setTextColor(4, 120, 87);
+    } else if (paymentStatus === 'PARTIAL') {
+      doc.setFillColor(255, 251, 235);
+      doc.setDrawColor(253, 230, 138);
+      doc.setTextColor(180, 83, 9);
+    } else {
+      doc.setFillColor(255, 241, 242);
+      doc.setDrawColor(254, 205, 211);
+      doc.setTextColor(190, 18, 60);
+    }
+    doc.roundedRect(pageW - margin - 26, 41.5, 26, 7.5, 3.5, 3.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.text(paymentStatus, pageW - margin - 13, 46.5, { align: 'center' });
+
+    // 5. 2-Column Rounded Metadata Cards
+    const cardY = 57;
+    const cardW = (contentW - 6) / 2;
+    const cardH = 34;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(margin, cardY, cardW, cardH, 3, 3, 'FD');
+    doc.roundedRect(margin + cardW + 6, cardY, cardW, cardH, 3, 3, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(148, 163, 184);
+    doc.text('APPLICANT / RECIPIENT', margin + 5, cardY + 6.5);
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(input.customerName, margin + 5, cardY + 13);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Phone: ${input.customerPhone || '—'}`, margin + 5, cardY + 18.5);
+    doc.text(
+      `Passport: ${input.passportNumber || 'Not Recorded'}`,
+      margin + 5,
+      cardY + 23.5,
+    );
+    doc.text(
+      doc.splitTextToSize(
+        `Address: ${input.customerAddress || branchLabel}`,
+        cardW - 10,
+      )[0] ?? '',
+      margin + 5,
+      cardY + 28.5,
+    );
+
+    const rx = margin + cardW + 11;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(148, 163, 184);
+    doc.text('DOCUMENT & VERIFICATION', rx, cardY + 6.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text('App ID:', rx, cardY + 13);
+    doc.setFont('courier', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(input.caseCode, rx + 26, cardY + 13);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text('Order Ref:', rx, cardY + 18.5);
+    doc.setFont('courier', 'bold');
+    doc.setTextColor(226, 19, 110);
+    doc.text(input.orderCode, rx + 26, cardY + 18.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text('Customer ID:', rx, cardY + 23.5);
+    doc.setFont('courier', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(input.customerCode, rx + 26, cardY + 23.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text('Custody ID:', rx, cardY + 28.5);
+    doc.setFont('courier', 'bold');
+    doc.setTextColor(67, 56, 202);
+    doc.text(input.custodyBarcode || 'PENDING', rx + 26, cardY + 28.5);
+
+    // 6. Service Line-Item Table
+    const tblY = 97;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(margin, tblY, contentW, 24, 3, 3, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text('DESCRIPTION OF SERVICES', margin + 5, tblY + 6.5);
+    doc.text('DESTINATION', margin + 92, tblY + 6.5);
+    doc.text('STAGE', margin + 128, tblY + 6.5);
+    doc.text('AMOUNT (BDT)', pageW - margin - 5, tblY + 6.5, { align: 'right' });
+    doc.line(margin, tblY + 9.5, pageW - margin, tblY + 9.5);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(15, 23, 42);
+    doc.text(`${input.sector} (${input.applicationType || 'SINGLE'})`, margin + 5, tblY + 15.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`Order Ref: ${input.orderCode}`, margin + 5, tblY + 20.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(15, 23, 42);
+    doc.text((input.destination || 'Global').slice(0, 20), margin + 92, tblY + 17);
+    doc.text(input.stage.slice(0, 18), margin + 128, tblY + 17);
+    doc.setFont('helvetica', 'bold');
+    doc.text(fmtBdt(regular), pageW - margin - 5, tblY + 17, { align: 'right' });
+
+    // 7. Mid Split: Official Document + Framed QR (Left) & Totals Card (Right)
+    const sumY = 128;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('OFFICIAL CORPORATE DOCUMENT', margin, sumY + 5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.6);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      'This document is digitally registered by Fly Foreign.',
+      margin,
+      sumY + 10,
+    );
+    doc.text(
+      'Scan the QR code below to verify live application & payment status.',
+      margin,
+      sumY + 14,
+    );
+
+    // Framed Branded Pink QR Card
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.35);
+    doc.roundedRect(margin, sumY + 18, 34, 40, 3, 3, 'FD');
+    if (qrDataUrl) {
+      doc.addImage(qrDataUrl, 'PNG', margin + 3, sumY + 21, 28, 28);
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text('SCAN TO VERIFY', margin + 17, sumY + 54, { align: 'center' });
+
+    // Summary Totals Card on Right
+    const sCardX = margin + cardW + 6;
+    const sCardH = discount > 0 ? 41 : 35;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(sCardX, sumY, cardW, sCardH, 3, 3, 'FD');
+    let sy = sumY + 7.5;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Regular Amount', sCardX + 5, sy);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(fmtBdt(regular), pageW - margin - 5, sy, { align: 'right' });
+    sy += 6;
+    if (discount > 0) {
+      doc.setFont('helvetica', 'normal');
+      doc.setTextColor(180, 83, 9);
+      doc.text('Corporate Discount', sCardX + 5, sy);
+      doc.setFont('helvetica', 'bold');
+      doc.text(`-${fmtBdt(discount)}`, pageW - margin - 5, sy, {
+        align: 'right',
+      });
+      sy += 6;
+    }
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text('Total Payable', sCardX + 5, sy);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(fmtBdt(input.sellingPrice), pageW - margin - 5, sy, {
+      align: 'right',
+    });
+    sy += 6;
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text('Confirmed Paid', sCardX + 5, sy);
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(5, 150, 105);
+    doc.text(fmtBdt(input.confirmedPaid), pageW - margin - 5, sy, {
+      align: 'right',
+    });
+    sy += 4;
+    doc.setDrawColor(226, 232, 240);
+    doc.line(sCardX + 5, sy, pageW - margin - 5, sy);
+    sy += 5.5;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.2);
+    doc.setTextColor(225, 29, 72);
+    doc.text('Remaining Balance', sCardX + 5, sy);
+    doc.text(fmtBdt(input.outstandingDue), pageW - margin - 5, sy, {
+      align: 'right',
+    });
+
+    // Authorized Corporate Signatory right below summary card
+    doc.setDrawColor(100, 116, 139);
+    doc.setLineWidth(0.4);
+    doc.line(pageW - margin - 52, sumY + 53, pageW - margin, sumY + 53);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Authorized Corporate Signatory', pageW - margin - 26, sumY + 57.5, {
+      align: 'center',
+    });
+
+    // 8. 5-Column KPI Summary Strip (matching Invoice Preview)
+    const stripY = 193;
+    const stripW = (contentW - 8) / 5;
+    const kpis = [
+      { label: 'Regular Price', val: fmtBdt(regular), color: [15, 23, 42] as const },
+      { label: 'Discount', val: `-${fmtBdt(discount)}`, color: [180, 83, 9] as const },
+      { label: 'Total Payable', val: fmtBdt(input.sellingPrice), color: [15, 23, 42] as const },
+      { label: 'Advance / Paid', val: fmtBdt(input.confirmedPaid), color: [5, 150, 105] as const },
+      { label: 'Due Balance', val: fmtBdt(input.outstandingDue), color: [226, 19, 110] as const },
+    ];
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(margin, stripY, contentW, 17, 2.5, 2.5, 'FD');
+    kpis.forEach((k, ki) => {
+      const kx = margin + 4 + ki * (stripW + 1.5) + stripW / 2;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(k.label, kx, stripY + 6, { align: 'center' });
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(k.color[0], k.color[1], k.color[2]);
+      doc.text(k.val, kx, stripY + 12.5, { align: 'center' });
+    });
+
+    // 9. Amount In Words
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `Total Amount (In Words): ${amountToWords(input.sellingPrice, 'BDT')}`,
+      margin,
+      218,
+    );
+
+    // 10. Soft Yellow Terms & Conditions Box (Bengali + English)
+    if (termsBoxUrl) {
+      doc.addImage(termsBoxUrl, 'PNG', margin, 223, contentW, 16);
+    } else {
+      doc.setFillColor(254, 252, 232);
+      doc.setDrawColor(254, 240, 138);
+      doc.roundedRect(margin, 223, contentW, 16, 2.5, 2.5, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.5);
+      doc.setTextColor(133, 77, 14);
+      doc.text('Terms & Conditions:', margin + 4, 229);
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      const tcLines = doc.splitTextToSize(
+        'Any visa refusal, embassy decision, or authority processing delay depends solely on the respective Embassy/Authority; Fly Foreign is not responsible.',
+        contentW - 36,
+      );
+      doc.text(tcLines, margin + 32, 229);
+    }
+
+    // 11. 3-Column Corporate Signature Footer
+    const sigY = 256;
+    const sigW = 46;
+    const sigPositions = [
+      { x: margin + 2, title: 'Fly Foreign Desk', sub: 'Consultant Signature' },
+      { x: (pageW - sigW) / 2, title: 'CEO — Fly Foreign', sub: 'CEO Signature' },
+      { x: pageW - margin - sigW - 2, title: 'Office Admin / Authority', sub: 'Office Admin / Authorities' },
+    ];
+    sigPositions.forEach((sp) => {
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.35);
+      doc.line(sp.x, sigY, sp.x + sigW, sigY);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(15, 23, 42);
+      doc.text(sp.title, sp.x + sigW / 2, sigY + 4.5, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(sp.sub, sp.x + sigW / 2, sigY + 8.5, { align: 'center' });
+    });
+
+    // 12. Large Centered Corporate Image Watermark (same opacity 0.11 as Invoice PDF)
+    if (logoMeta) {
+      doc.saveGraphicsState();
+      const GStateCtor = (
+        doc as unknown as {
+          GState?: new (opts: { opacity: number }) => unknown;
+        }
+      ).GState;
+      if (GStateCtor) {
+        doc.setGState(new GStateCtor({ opacity: 0.11 }));
+      }
+      const wmW = 165;
+      const wmH = (logoMeta.height / logoMeta.width) * wmW;
+      doc.addImage(
+        logoMeta.dataUrl,
+        'PNG',
+        (pageW - wmW) / 2,
+        (pageH - wmH) / 2 + 5,
+        wmW,
+        wmH,
+      );
+      doc.restoreGraphicsState();
+    }
+
+    // 13. Corporate Footer
+    doc.setDrawColor(226, 232, 240);
+    doc.line(margin, 274, pageW - margin, 274);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `FLY FOREIGN • ${branchLabel}${input.branchCode ? ` (${input.branchCode})` : ''}`,
+      margin,
+      279,
+    );
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(input.branchAddress || 'Corporate Head Office', margin, 283.5);
+    doc.text(`Document ID: ${input.caseCode}`, pageW - margin, 279, {
+      align: 'right',
+    });
+    doc.text(`Page ${idx + 1} of 2`, pageW - margin, 283.5, {
+      align: 'right',
+    });
+  });
+
+  doc.save(`${input.caseCode}-2Copy-Application.pdf`);
+}
+
+export interface CustodyStickerPdfInput {
+  barcodeCode: string;
+  caseCode: string;
+  orderCode: string;
+  applicantName: string;
+  passportNumber?: string | null;
+  officeHoldsPassport: boolean;
+  officeHoldsDocs: boolean;
+  deliveryMethod: string;
+  branchName?: string | null;
+  branchCode?: string | null;
+  verifyUrl: string;
+}
+
+export async function downloadCustodyBarcodeStickerPdf(
+  input: CustodyStickerPdfInput,
+) {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: [105, 148],
+    compress: true,
+  });
+
+  const pageW = 105;
+  const pageH = 148;
+  const margin = 8;
+  const contentW = pageW - margin * 2;
+
+  const logoMeta =
+    (await loadLogoMeta('/fly-foreign-logo.png')) ??
+    (await loadLogoMeta('/assets/logo.jpg'));
+  const qrDataUrl = await generateBrandedQrDataUrl(input.verifyUrl, 240);
+
+  doc.setFillColor(226, 19, 110);
+  doc.rect(0, 0, pageW, 2.5, 'F');
+
+  if (logoMeta) {
+    const logoH = 12;
+    const logoW = Math.min(40, (logoMeta.width / logoMeta.height) * logoH);
+    doc.addImage(logoMeta.dataUrl, 'PNG', margin, 5.5, logoW, logoH);
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  doc.setTextColor(226, 19, 110);
+  doc.text('OFFICIAL CUSTODY BARCODE', pageW - margin, 9.5, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.8);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `${input.branchName || 'Fly Foreign'}${input.branchCode ? ` (${input.branchCode})` : ''}`,
+    pageW - margin,
+    14,
+    { align: 'right' },
+  );
+
+  // Scannable Barcode Box
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(margin, 21, contentW, 26, 2.5, 2.5, 'FD');
+
+  drawVectorCode39Barcode(
+    doc,
+    input.barcodeCode,
+    margin + 6,
+    24.5,
+    contentW - 12,
+    13,
+  );
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(input.barcodeCode, pageW / 2, 43.5, { align: 'center' });
+
+  // Details Card
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(226, 232, 240);
+  doc.roundedRect(margin, 51, contentW, 47, 2.5, 2.5, 'FD');
+
+  let y = 57.5;
+  const rows: Array<[string, string]> = [
+    ['Applicant:', input.applicantName],
+    ['App / Order:', `${input.caseCode} / ${input.orderCode}`],
+    ['Passport No:', input.passportNumber || 'Not Provided'],
+    ['Holds Passport:', input.officeHoldsPassport ? 'YES (In Office)' : 'NO'],
+    ['Holds Orig. Docs:', input.officeHoldsDocs ? 'YES (In Office)' : 'NO'],
+    ['Delivery Method:', input.deliveryMethod],
+  ];
+
+  rows.forEach(([lbl, val]) => {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(lbl, margin + 3.5, y);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(val, margin + 30, y);
+    y += 7;
+  });
+
+  // Framed QR + Footer
+  if (qrDataUrl) {
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect((pageW - 30) / 2, 102, 30, 34, 2.5, 2.5, 'FD');
+    doc.addImage(qrDataUrl, 'PNG', (pageW - 24) / 2, 104.5, 24, 24);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6);
+    doc.setTextColor(15, 23, 42);
+    doc.text('SCAN TO VERIFY', pageW / 2, 133, { align: 'center' });
+  }
+
+  // Watermark
+  if (logoMeta) {
+    doc.saveGraphicsState();
+    const GStateCtor = (
+      doc as unknown as {
+        GState?: new (opts: { opacity: number }) => unknown;
+      }
+    ).GState;
+    if (GStateCtor) {
+      doc.setGState(new GStateCtor({ opacity: 0.08 }));
+    }
+    const wmW = 72;
+    const wmH = (logoMeta.height / logoMeta.width) * wmW;
+    doc.addImage(
+      logoMeta.dataUrl,
+      'PNG',
+      (pageW - wmW) / 2,
+      (pageH - wmH) / 2,
+      wmW,
+      wmH,
+    );
+    doc.restoreGraphicsState();
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(6.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `Fly Foreign • Recorded ${new Date().toLocaleDateString('en-GB')}`,
+    pageW / 2,
+    142.5,
+    { align: 'center' },
+  );
+
+  doc.save(`${input.barcodeCode}-Custody-Barcode-Sticker.pdf`);
+}

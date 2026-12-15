@@ -606,7 +606,7 @@ export class OperationsController {
       }),
       this.prisma.branch.findMany({
         where: { tenantId: req.user.tenantId },
-        select: { id: true, name: true, code: true, city: true },
+        select: { id: true, name: true, code: true, city: true, address: true },
       }),
     ]);
 
@@ -617,6 +617,7 @@ export class OperationsController {
         ...sc,
         branchName: br?.name ?? null,
         branchCode: br?.code ?? null,
+        branchAddress: br?.address ?? null,
       };
     });
   }

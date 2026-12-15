@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
   Award,
+  Calendar,
   CheckCircle2,
   Clock,
   Coffee,
@@ -70,6 +71,13 @@ interface EmployeeDashboardData {
     pendingCommission: number;
     totalSalaryPaid: number;
   };
+  salarySchedule?: {
+    payDayOfMonth: number;
+    payTiming: 'NEXT_MONTH' | 'SAME_MONTH';
+    currentMonth: string;
+    nextScheduledPayDate: string;
+    joiningDate?: string | null;
+  };
   history: HistoryItem[];
 }
 
@@ -119,6 +127,7 @@ export function EmployeeWorkspaceDashboard({
   const [historyFilter, setHistoryFilter] = useState<'ALL' | 'COMMISSION' | 'SALARY' | 'PAID' | 'PENDING'>('ALL');
   const [historySearch, setHistorySearch] = useState('');
   const [activePayslip, setActivePayslip] = useState<CorporatePayslipData | null>(null);
+  const [scheduleYear, setScheduleYear] = useState<number>(() => new Date().getFullYear());
 
   const loadDashboard = async () => {
     try {
@@ -570,6 +579,97 @@ export function EmployeeWorkspaceDashboard({
           ))}
         </div>
       </div>
+
+      {/* 12-Month Salary Schedule & Payout Status */}
+      {(() => {
+        const baseYear = new Date().getFullYear();
+        const salaryRows = (data?.history ?? []).filter((h) => h.type === 'SALARY');
+        const yearSet = new Set<number>([baseYear - 1, baseYear, baseYear + 1]);
+        salaryRows.forEach((r) => {
+          const y = Number(String(r.payslip?.periodMonth ?? '').slice(0, 4));
+          if (y >= 2020 && y <= 2099) yearSet.add(y);
+        });
+        const years = Array.from(yearSet).sort((a, b) => a - b);
+        const curYear = scheduleYear;
+        return (
+          <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Calendar className="h-4 w-4 text-[#E2136E]" />
+                <h2 className="text-sm font-bold text-slate-900">
+                  Monthly Salary Schedule ({curYear}) — কোন মাসের স্যালারি কবে
+                </h2>
+                <select
+                  aria-label="Select Salary Schedule Year"
+                  value={curYear}
+                  onChange={(e) => setScheduleYear(Number(e.target.value))}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-bold text-slate-700 outline-none focus:border-[#E2136E]"
+                >
+                  {years.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {data?.salarySchedule && (
+                <div className="text-[11px] text-slate-500">
+                  Pay Day: <strong className="text-slate-800">Day {data.salarySchedule.payDayOfMonth}</strong> (
+                  {data.salarySchedule.payTiming === 'NEXT_MONTH' ? 'Next Month' : 'Same Month'}) • Next Pay Date:{' '}
+                  <strong className="text-[#E2136E]">
+                    {fmtDate(data.salarySchedule.nextScheduledPayDate)}
+                  </strong>
+                </div>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 lg:grid-cols-12">
+              {Array.from({ length: 12 }, (_, mIdx) => {
+                const ym = `${curYear}-${String(mIdx + 1).padStart(2, '0')}`;
+                const mLabel = new Date(curYear, mIdx, 1).toLocaleDateString('en-US', { month: 'short' });
+                const match = salaryRows.find((r) => r.payslip?.periodMonth === ym);
+                const st = match?.status ?? 'UPCOMING';
+                const isPaid = st === 'PAID';
+                const isApproved = st === 'APPROVED';
+                return (
+                  <button
+                    key={ym}
+                    type="button"
+                    disabled={!match?.payslip}
+                    onClick={() => {
+                      if (match?.payslip) setActivePayslip(match.payslip);
+                    }}
+                    className={`rounded-xl border p-2 text-center transition ${
+                      isPaid
+                        ? 'border-emerald-200 bg-emerald-50/70 hover:border-emerald-400 cursor-pointer'
+                        : isApproved
+                          ? 'border-sky-200 bg-sky-50/70 hover:border-sky-400 cursor-pointer'
+                          : match
+                            ? 'border-amber-200 bg-amber-50/70 cursor-pointer'
+                            : 'border-slate-200 bg-slate-50/60 cursor-default'
+                    }`}
+                    title={match ? `Click to view ${ym} Payslip` : `No salary sheet for ${ym}`}
+                  >
+                    <div className="text-[11px] font-extrabold text-slate-900">{mLabel}</div>
+                    <div
+                      className={`mt-0.5 text-[9.5px] font-bold ${
+                        isPaid
+                          ? 'text-emerald-700'
+                          : isApproved
+                            ? 'text-sky-700'
+                            : match
+                              ? 'text-amber-700'
+                              : 'text-slate-400'
+                      }`}
+                    >
+                      {isPaid ? 'Paid' : isApproved ? 'Pending' : match ? 'Draft' : '—'}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Apollo-Style Searchable & Filterable Salary & Commission History Table */}
       <div className="overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-sm">

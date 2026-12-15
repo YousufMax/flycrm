@@ -190,6 +190,7 @@ export class EmployeesController {
       policy,
       commissions,
       payrollItems,
+      scheduleSetting,
     ] = await Promise.all([
       emp?.branchId
         ? this.prisma.branch.findUnique({
@@ -252,6 +253,14 @@ export class EmployeesController {
             take: 24,
           })
         : [],
+      this.prisma.systemSetting.findUnique({
+        where: {
+          tenantId_settingKey: {
+            tenantId,
+            settingKey: 'FINANCE_PAYROLL_SCHEDULE',
+          },
+        },
+      }),
     ]);
 
     const myCases = commissions
@@ -270,8 +279,31 @@ export class EmployeesController {
       .reduce((s, c) => s + Number(c.commissionAmt ?? 0), 0);
     const pendingCommission = Math.max(0, totalCommissionEarned - paidCommission);
     const totalSalaryPaid = payrollItems
-      .filter((i) => i.payrollRun?.status === 'APPROVED' || i.payrollRun?.status === 'PAID')
+      .filter((i) => {
+        const snap = (i.policySnapshot ?? {}) as Record<string, unknown>;
+        return snap.payoutStatus === 'PAID' || i.payrollRun?.status === 'PAID';
+      })
       .reduce((s, i) => s + Number(i.netPayable ?? 0), 0);
+
+    const schRaw = (scheduleSetting?.valueJson ?? {}) as Record<string, unknown>;
+    const payDayOfMonth = Math.min(31, Math.max(1, Number(schRaw.payDayOfMonth || 5)));
+    const payTiming: 'NEXT_MONTH' | 'SAME_MONTH' =
+      schRaw.payTiming === 'SAME_MONTH' ? 'SAME_MONTH' : 'NEXT_MONTH';
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    const [cYrStr, cMoStr] = currentMonth.split('-');
+    let pYr = Number(cYrStr);
+    let pMo = Number(cMoStr);
+    if (payTiming === 'NEXT_MONTH') {
+      pMo += 1;
+      if (pMo > 12) {
+        pMo = 1;
+        pYr += 1;
+      }
+    }
+    const pLastDay = new Date(Date.UTC(pYr, pMo, 0)).getUTCDate();
+    const nextScheduledPayDate = `${pYr}-${String(pMo).padStart(2, '0')}-${String(
+      Math.min(payDayOfMonth, pLastDay),
+    ).padStart(2, '0')}`;
 
     const presentDays = monthAttendance.filter((a) => a.status !== 'ABSENT').length;
     const lateDays = monthAttendance.filter((a) => a.status === 'LATE').length;
@@ -406,6 +438,13 @@ export class EmployeesController {
         paidCommission,
         pendingCommission,
         totalSalaryPaid,
+      },
+      salarySchedule: {
+        payDayOfMonth,
+        payTiming,
+        currentMonth,
+        nextScheduledPayDate,
+        joiningDate: emp?.joiningDate ? emp.joiningDate.toISOString().slice(0, 10) : null,
       },
       history,
     };

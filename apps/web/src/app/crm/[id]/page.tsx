@@ -11,6 +11,11 @@ import { downloadCustomerStatementPdf } from '@/lib/customer-statement-pdf';
 import { downloadCorporateInvoicePdf } from '@/lib/invoice-pdf';
 import { downloadPaymentLedgerPdf } from '@/lib/payment-ledger-pdf';
 import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
+import {
+  CustodyPhotoPreview,
+  CustodyStatusBadge,
+  type PassportCustodySummary,
+} from '@/components/ui/custody-badge';
 import type { RelationshipOptionItem } from '@/components/crm/CustomerRegistrationModal';
 import { usePermissions } from '@/lib/permissions';
 import {
@@ -1107,9 +1112,21 @@ export default function CustomerProfilePage() {
                       • <strong>{sc.category.replace(/_/g, ' ')}</strong>{' '}
                       {sc.destination ? `(${sc.destination})` : ''}
                     </div>
-                    <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-700 border border-slate-200">
-                      {sc.status}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <CustodyStatusBadge
+                        custody={
+                          (
+                            sc as unknown as {
+                              passportCustody?: PassportCustodySummary[];
+                            }
+                          ).passportCustody?.[0]
+                        }
+                        compact
+                      />
+                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-700 border border-slate-200">
+                        {sc.status}
+                      </span>
+                    </div>
                   </div>
                 ))}
                 {profile.serviceCases.length === 0 && (
@@ -1507,8 +1524,29 @@ export default function CustomerProfilePage() {
                     </div>
                   );
                 })()}
+                {(() => {
+                  const pc = (sc as unknown as { passportCustody?: PassportCustodySummary[] }).passportCustody?.[0];
+                  if (!pc?.deliveryPhotoUrl) return null;
+                  return (
+                    <div className="mt-2 max-w-xs">
+                      <CustodyPhotoPreview
+                        savedPhotoUrl={pc.deliveryPhotoUrl}
+                        label={`Custody Photo (${pc.barcodeCode || sc.caseCode})`}
+                      />
+                    </div>
+                  );
+                })()}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <CustodyStatusBadge
+                  custody={
+                    (
+                      sc as unknown as {
+                        passportCustody?: PassportCustodySummary[];
+                      }
+                    ).passportCustody?.[0]
+                  }
+                />
                 <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 font-bold text-slate-800">
                   {sc.status}
                 </span>

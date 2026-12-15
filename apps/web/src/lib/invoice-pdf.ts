@@ -1,5 +1,7 @@
 import { jsPDF } from 'jspdf';
 import { generateBrandedQrDataUrl } from './branded-qr';
+import { amountToWords } from './number-to-words';
+import { renderTermsBoxDataUrl } from './pdf-terms-box';
 
 const CODE39_MAP: Record<string, string> = {
   '0': 'nnnwwnwnn',
@@ -152,6 +154,7 @@ export async function downloadCorporateInvoicePdf(
     (await loadLogoMeta('/assets/logo.jpg'));
 
   const qrDataUrl = await generateBrandedQrDataUrl(inv.verifyUrl, 360);
+  const termsBoxUrl = renderTermsBoxDataUrl(contentW, 16);
 
   const statusLabel =
     inv.dueAmount <= 0 ? 'PAID' : inv.paidAmount > 0 ? 'PARTIAL' : 'UNPAID';
@@ -409,6 +412,19 @@ export async function downloadCorporateInvoicePdf(
       sy,
       { align: 'right' },
     );
+
+    // Total Amount (In Words) + Bengali & English Terms & Conditions Box
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      `Total Amount (In Words): ${amountToWords(inv.totalAmount, 'BDT')}`,
+      margin,
+      188,
+    );
+    if (termsBoxUrl) {
+      doc.addImage(termsBoxUrl, 'PNG', margin, 192, contentW, 16);
+    }
 
     // Bottom QR Card (Apple-style framed) + Signature (ONLY Authorized Corporate Signatory)
     doc.setFillColor(248, 250, 252);

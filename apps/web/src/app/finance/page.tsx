@@ -529,21 +529,27 @@ export default function FinancePage() {
                 data={[
                   {
                     label: 'Collected (Paid)',
-                    value: invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0),
+                    value: invoices
+                      .filter((i) => i.status !== 'REFUNDED')
+                      .reduce((s, i) => s + Number(i.paidAmount || 0), 0),
                     color: '#10b981',
                   },
                   {
                     label: 'Outstanding Due',
-                    value: invoices.reduce(
-                      (s, i) =>
-                        s + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)),
-                      0,
-                    ),
+                    value: invoices
+                      .filter((i) => i.status !== 'REFUNDED')
+                      .reduce(
+                        (s, i) =>
+                          s + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)),
+                        0,
+                      ),
                     color: '#E2136E',
                   },
                   {
                     label: 'Discount Given',
-                    value: invoices.reduce((s, i) => s + Number(i.discount || 0), 0),
+                    value: invoices
+                      .filter((i) => i.status !== 'REFUNDED')
+                      .reduce((s, i) => s + Number(i.discount || 0), 0),
                     color: '#f59e0b',
                   },
                 ]}
@@ -564,6 +570,7 @@ export default function FinancePage() {
                   <div className="mt-1 text-2xl font-extrabold tabular-nums text-emerald-600">
                     ৳
                     {invoices
+                      .filter((i) => i.status !== 'REFUNDED')
                       .reduce((s, i) => s + Number(i.paidAmount || 0), 0)
                       .toLocaleString()}
                   </div>
@@ -575,6 +582,7 @@ export default function FinancePage() {
                   <div className="mt-1 text-2xl font-extrabold tabular-nums text-[#E2136E]">
                     ৳
                     {invoices
+                      .filter((i) => i.status !== 'REFUNDED')
                       .reduce(
                         (s, i) =>
                           s + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)),
@@ -765,7 +773,8 @@ export default function FinancePage() {
               invoices.map((inv) => {
                 const total = Number(inv.totalAmount);
                 const paid = Number(inv.paidAmount);
-                const due = Math.max(0, total - paid);
+                const isRefunded = inv.status === 'REFUNDED';
+                const due = isRefunded ? 0 : Math.max(0, total - paid);
                 return (
                   <div
                     key={`mob-${inv.id}`}
@@ -865,7 +874,8 @@ export default function FinancePage() {
                   invoices.map((inv) => {
                     const total = Number(inv.totalAmount);
                     const paid = Number(inv.paidAmount);
-                    const due = Math.max(0, total - paid);
+                    const isRefunded = inv.status === 'REFUNDED';
+                    const due = isRefunded ? 0 : Math.max(0, total - paid);
                     const catCfg = catSettings.find(
                       (c) => c.code === inv.serviceCase?.category,
                     );
@@ -904,15 +914,31 @@ export default function FinancePage() {
                           <div className="font-bold text-slate-900">
                             ৳{total.toLocaleString()}
                           </div>
-                          <div className="text-[11px] text-emerald-700">
-                            Paid: ৳{paid.toLocaleString()} •{' '}
-                            <span className="text-rose-600">
-                              Due: ৳{due.toLocaleString()}
-                            </span>
-                          </div>
+                          {isRefunded ? (
+                            <div className="text-[11px] font-semibold text-slate-500">
+                              Refunded • Due: ৳0
+                            </div>
+                          ) : (
+                            <div className="text-[11px] text-emerald-700">
+                              Paid: ৳{paid.toLocaleString()} •{' '}
+                              <span className="text-rose-600">
+                                Due: ৳{due.toLocaleString()}
+                              </span>
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-3">
-                          <span className="whitespace-nowrap rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-700">
+                          <span
+                            className={`whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                              inv.status === 'PAID'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : isRefunded
+                                  ? 'bg-slate-200 text-slate-700'
+                                  : inv.status === 'PARTIALLY_PAID'
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-slate-100 text-slate-700'
+                            }`}
+                          >
                             {formatFinEnum(inv.status)}
                           </span>
                         </td>
@@ -920,11 +946,12 @@ export default function FinancePage() {
                           <div className="inline-flex flex-wrap justify-end gap-1.5">
                             <button
                               type="button"
+                              disabled={isRefunded}
                               onClick={() => {
                                 setPayInv(inv);
                                 setPayAmount(String(due));
                               }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E] disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               <CreditCard className="h-3 w-3" /> Pay
                             </button>

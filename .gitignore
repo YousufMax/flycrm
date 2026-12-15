@@ -14,3 +14,6 @@ prisma/migrations/*_tmp/
 .pgdata/
 uploads/
 apps/api/uploads/
+test-results/
+tests/e2e/zap-report.html
+tests/e2e/lighthouse-login.json

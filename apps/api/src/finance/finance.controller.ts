@@ -757,10 +757,118 @@ export class FinanceController {
     });
   }
 
+  private async getPayrollScheduleConfig(tenantId: string) {
+    const setting = await this.prisma.systemSetting.findUnique({
+      where: {
+        tenantId_settingKey: {
+          tenantId,
+          settingKey: 'FINANCE_PAYROLL_SCHEDULE',
+        },
+      },
+    });
+    const raw = (setting?.valueJson ?? {}) as Record<string, unknown>;
+    const payDayOfMonth = Math.min(31, Math.max(1, Number(raw.payDayOfMonth || 5)));
+    const payTiming: 'NEXT_MONTH' | 'SAME_MONTH' =
+      raw.payTiming === 'SAME_MONTH' ? 'SAME_MONTH' : 'NEXT_MONTH';
+    const cycleStartDay = Math.min(28, Math.max(1, Number(raw.cycleStartDay || 1)));
+    const proRataEnabled = raw.proRataEnabled !== false;
+    const autoAttendanceSummary = raw.autoAttendanceSummary !== false;
+    const customNote = typeof raw.customNote === 'string' ? raw.customNote : '';
+    return {
+      payDayOfMonth,
+      payTiming,
+      cycleStartDay,
+      proRataEnabled,
+      autoAttendanceSummary,
+      customNote,
+    };
+  }
+
+  private computeScheduledPayDate(
+    periodMonth: string,
+    cfg: { payDayOfMonth: number; payTiming: 'NEXT_MONTH' | 'SAME_MONTH' },
+  ): string {
+    const [yrStr, moStr] = periodMonth.split('-');
+    let yr = Number(yrStr) || new Date().getFullYear();
+    let mo = Number(moStr) || 1;
+    if (cfg.payTiming === 'NEXT_MONTH') {
+      mo += 1;
+      if (mo > 12) {
+        mo = 1;
+        yr += 1;
+      }
+    }
+    const lastDay = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+    const day = Math.min(cfg.payDayOfMonth, lastDay);
+    return `${yr}-${String(mo).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  }
+
+  @Get('payroll/schedule')
+  @RequirePermission('payroll', PermissionAction.VIEW)
+  async getPayrollSchedule(@Req() req: Request & { user: AuthenticatedUser }) {
+    const cfg = await this.getPayrollScheduleConfig(req.user.tenantId);
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    return {
+      ...cfg,
+      currentMonth,
+      nextScheduledPayDate: this.computeScheduledPayDate(currentMonth, cfg),
+    };
+  }
+
+  @Post('payroll/schedule')
+  @RequirePermission('payroll', PermissionAction.EDIT)
+  async savePayrollSchedule(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body()
+    body: {
+      payDayOfMonth?: number;
+      payTiming?: 'NEXT_MONTH' | 'SAME_MONTH';
+      cycleStartDay?: number;
+      proRataEnabled?: boolean;
+      autoAttendanceSummary?: boolean;
+      customNote?: string;
+    },
+  ) {
+    const payTiming: 'NEXT_MONTH' | 'SAME_MONTH' =
+      body.payTiming === 'SAME_MONTH' ? 'SAME_MONTH' : 'NEXT_MONTH';
+    const valueJson = {
+      payDayOfMonth: Math.min(31, Math.max(1, Number(body.payDayOfMonth || 5))),
+      payTiming,
+      cycleStartDay: Math.min(28, Math.max(1, Number(body.cycleStartDay || 1))),
+      proRataEnabled: body.proRataEnabled !== false,
+      autoAttendanceSummary: body.autoAttendanceSummary !== false,
+      customNote: typeof body.customNote === 'string' ? body.customNote.trim().slice(0, 300) : '',
+    };
+    await this.prisma.systemSetting.upsert({
+      where: {
+        tenantId_settingKey: {
+          tenantId: req.user.tenantId,
+          settingKey: 'FINANCE_PAYROLL_SCHEDULE',
+        },
+      },
+      update: {
+        valueJson: valueJson as unknown as Prisma.InputJsonValue,
+        updatedById: req.user.userId,
+      },
+      create: {
+        tenantId: req.user.tenantId,
+        settingKey: 'FINANCE_PAYROLL_SCHEDULE',
+        valueJson: valueJson as unknown as Prisma.InputJsonValue,
+        updatedById: req.user.userId,
+      },
+    });
+    const currentMonth = new Date().toISOString().slice(0, 7);
+    return {
+      ...valueJson,
+      currentMonth,
+      nextScheduledPayDate: this.computeScheduledPayDate(currentMonth, valueJson),
+    };
+  }
+
   @Get('payroll')
   @RequirePermission('payroll', PermissionAction.VIEW)
   async listPayrollRuns(@Req() req: Request & { user: AuthenticatedUser }) {
-    const [runs, employees, branches] = await Promise.all([
+    const [runs, employees, branches, scheduleCfg] = await Promise.all([
       this.prisma.payrollRun.findMany({
         where: { tenantId: req.user.tenantId },
         include: { items: true },
@@ -774,12 +882,14 @@ export class FinanceController {
           employeeCode: true,
           position: true,
           branchId: true,
+          joiningDate: true,
         },
       }),
       this.prisma.branch.findMany({
         where: { tenantId: req.user.tenantId },
         select: { id: true, name: true, code: true, address: true },
       }),
+      this.getPayrollScheduleConfig(req.user.tenantId),
     ]);
     const branchMap = new Map(branches.map((b) => [b.id, b]));
     const empMap = new Map(
@@ -793,6 +903,7 @@ export class FinanceController {
     );
     return runs.map((r) => ({
       ...r,
+      scheduledPayDate: this.computeScheduledPayDate(r.periodMonth, scheduleCfg),
       items: r.items.map((it) => ({
         ...it,
         employee: empMap.get(it.employeeId) ?? null,
@@ -823,6 +934,77 @@ export class FinanceController {
       ...r,
       claimedAmount: String(r.amount),
     }));
+  }
+
+  @Patch('benefits/:claimId')
+  @RequirePermission('payroll', PermissionAction.EDIT)
+  async updateBiWeeklyBenefitStatus(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('claimId') claimId: string,
+    @Body() body: { status: 'APPROVED' | 'PAID' | 'REJECTED'; notes?: string },
+  ) {
+    const claim = await this.prisma.benefitClaim.findFirst({
+      where: { id: claimId, tenantId: req.user.tenantId },
+      include: {
+        employee: { select: { id: true, fullName: true, companyId: true } },
+      },
+    });
+    if (!claim) throw new NotFoundException('Benefit claim not found');
+    const nextStatus = body.status;
+    if (!['APPROVED', 'PAID', 'REJECTED'].includes(nextStatus)) {
+      throw new BadRequestException('Invalid benefit claim status.');
+    }
+    const alreadyPaid = claim.status === 'PAID';
+    const updated = await this.prisma.benefitClaim.update({
+      where: { id: claim.id },
+      data: {
+        status: nextStatus,
+        ...(nextStatus === 'APPROVED' || nextStatus === 'PAID'
+          ? { reviewedById: claim.reviewedById ?? req.user.userId }
+          : {}),
+        ...(body.notes !== undefined ? { notes: body.notes } : {}),
+      },
+    });
+
+    const amt = Number(claim.amount ?? 0);
+    if (nextStatus === 'PAID' && !alreadyPaid && amt > 0) {
+      const companyId = claim.employee.companyId;
+      const [cashAcc, benAcc] = await Promise.all([
+        this.prisma.account.upsert({
+          where: { companyId_code: { companyId, code: '1010-CASH' } },
+          update: {},
+          create: {
+            tenantId: req.user.tenantId,
+            companyId,
+            code: '1010-CASH',
+            name: 'CASH Account',
+            type: 'ASSET',
+          },
+        }),
+        this.prisma.account.upsert({
+          where: { companyId_code: { companyId, code: '5000-BENEFITS' } },
+          update: {},
+          create: {
+            tenantId: req.user.tenantId,
+            companyId,
+            code: '5000-BENEFITS',
+            name: '15-Day Staff Benefits',
+            type: 'EXPENSE',
+          },
+        }),
+      ]);
+      await this.financeService.postJournalEntry(req.user.tenantId, req.user.userId, {
+        companyId,
+        entryDate: new Date().toISOString().slice(0, 10),
+        description: `[EXPENSE] 15-Day Benefit Claim — ${claim.employee.fullName}`,
+        lines: [
+          { accountId: benAcc.id, debit: amt.toFixed(2), credit: '0' },
+          { accountId: cashAcc.id, debit: '0', credit: amt.toFixed(2) },
+        ],
+      });
+    }
+
+    return { ...updated, claimedAmount: String(updated.amount) };
   }
 
   @Post('payroll/generate')
@@ -856,21 +1038,89 @@ export class FinanceController {
       await this.prisma.payrollRun.delete({ where: { id: existing.id } });
     }
 
-    const employees = await this.prisma.employeeProfile.findMany({
-      where: { tenantId: req.user.tenantId, isActive: true },
+    const [yrStr, moStr] = month.split('-');
+    const yr = Number(yrStr);
+    const mo = Number(moStr);
+    const monthStart = new Date(Date.UTC(yr, mo - 1, 1));
+    const daysInMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
+    const monthEnd = new Date(Date.UTC(yr, mo - 1, daysInMonth, 23, 59, 59, 999));
+
+    const [allEmployees, scheduleCfg, attendanceRows] = await Promise.all([
+      this.prisma.employeeProfile.findMany({
+        where: { tenantId: req.user.tenantId, isActive: true },
+      }),
+      this.getPayrollScheduleConfig(req.user.tenantId),
+      this.prisma.attendanceRecord.findMany({
+        where: {
+          tenantId: req.user.tenantId,
+          workDate: { gte: monthStart, lte: monthEnd },
+        },
+        select: { employeeId: true, status: true },
+      }),
+    ]);
+
+    const employees = allEmployees.filter((emp) => {
+      if (emp.joiningDate && emp.joiningDate > monthEnd) return false;
+      if (emp.resignedAt && emp.resignedAt < monthStart) return false;
+      return true;
     });
+
+    const attMap = new Map<
+      string,
+      { present: number; late: number; absent: number; leave: number }
+    >();
+    for (const a of attendanceRows) {
+      const cur = attMap.get(a.employeeId) ?? {
+        present: 0,
+        late: 0,
+        absent: 0,
+        leave: 0,
+      };
+      const st = (a.status || '').toUpperCase();
+      if (st === 'PRESENT') cur.present += 1;
+      else if (st === 'LATE' || st === 'HALF_DAY') cur.late += 1;
+      else if (st === 'ABSENT') cur.absent += 1;
+      else if (st === 'LEAVE') cur.leave += 1;
+      attMap.set(a.employeeId, cur);
+    }
+
+    const scheduledPayDate = this.computeScheduledPayDate(month, scheduleCfg);
     const bonus = new Prisma.Decimal(body.customBonus || '0');
     const deduct = new Prisma.Decimal(body.customDeduction || '0');
 
     let totalNet = new Prisma.Decimal(0);
     const itemPayloads = employees.map((emp) => {
-      const basic = emp.basicSalary ?? new Prisma.Decimal(0);
-      const allow = (emp.allowancesTotal ?? new Prisma.Decimal(0)).add(bonus);
+      let basic = emp.basicSalary ?? new Prisma.Decimal(0);
+      let baseAllow = emp.allowancesTotal ?? new Prisma.Decimal(0);
+      let isProRata = false;
+      let workedDays = daysInMonth;
+
+      if (
+        scheduleCfg.proRataEnabled &&
+        emp.joiningDate &&
+        emp.joiningDate > monthStart &&
+        emp.joiningDate <= monthEnd
+      ) {
+        const joinDay = emp.joiningDate.getUTCDate();
+        workedDays = Math.max(1, daysInMonth - joinDay + 1);
+        const ratio = workedDays / daysInMonth;
+        basic = new Prisma.Decimal(Math.round(Number(basic) * ratio));
+        baseAllow = new Prisma.Decimal(Math.round(Number(baseAllow) * ratio));
+        isProRata = true;
+      }
+
+      const allow = baseAllow.add(bonus);
       const net = Prisma.Decimal.max(
         new Prisma.Decimal(0),
         basic.add(allow).sub(deduct),
       );
       totalNet = totalNet.add(net);
+      const att = attMap.get(emp.id) ?? {
+        present: 0,
+        late: 0,
+        absent: 0,
+        leave: 0,
+      };
       return {
         employeeId: emp.id,
         basicSalary: basic,
@@ -878,6 +1128,12 @@ export class FinanceController {
         advanceDeduction: deduct,
         netPayable: net,
         policySnapshot: {
+          salaryForMonth: month,
+          scheduledPayDate,
+          isProRata,
+          workedDays,
+          daysInMonth,
+          attendanceSummary: att,
           customBonusTitle: body.customBonusTitle || null,
           customBonus: bonus.toString(),
           customDeductionTitle: body.customDeductionTitle || null,
@@ -932,6 +1188,7 @@ export class FinanceController {
       paymentMethod?: string;
       referenceNo?: string;
       remarks?: string;
+      paidDate?: string;
     },
   ) {
     const item = await this.prisma.payrollItem.findFirst({
@@ -941,13 +1198,22 @@ export class FinanceController {
     if (!item || item.payrollRun.tenantId !== req.user.tenantId) {
       throw new NotFoundException('Payroll item not found');
     }
+    if (item.payrollRun.status === 'DRAFT') {
+      throw new BadRequestException(
+        'Please approve the payroll run before paying salaries.',
+      );
+    }
     const existingSnap = (item.policySnapshot ?? {}) as Record<string, unknown>;
     const alreadyPaid = existingSnap.payoutStatus === 'PAID';
     const method = (body.paymentMethod || 'BANK_TRANSFER').trim().toUpperCase();
-    const paidAtIso = new Date().toISOString();
+    const paidAtIso =
+      body.paidDate && /^\d{4}-\d{2}-\d{2}$/.test(body.paidDate.trim())
+        ? `${body.paidDate.trim()}T12:00:00.000Z`
+        : new Date().toISOString();
 
     const nextSnap = {
       ...existingSnap,
+      salaryForMonth: item.payrollRun.periodMonth,
       payoutStatus: 'PAID',
       paymentMethod: method,
       referenceNo: (body.referenceNo || '').trim() || `SAL-${item.payrollRun.periodMonth}-${Date.now().toString().slice(-4)}`,
@@ -1001,7 +1267,7 @@ export class FinanceController {
       await this.financeService.postJournalEntry(req.user.tenantId, req.user.userId, {
         companyId,
         entryDate: paidAtIso.slice(0, 10),
-        description: `[EXPENSE] Staff Salary Payout — ${emp?.fullName ?? 'Employee'} (${item.payrollRun.periodMonth}) [${method}]`,
+        description: `[EXPENSE] Staff Salary Payout (For ${item.payrollRun.periodMonth}) — ${emp?.fullName ?? 'Employee'} [${method}]`,
         lines: [
           { accountId: salAcc.id, debit: netAmt.toFixed(2), credit: '0' },
           { accountId: cashAcc.id, debit: '0', credit: netAmt.toFixed(2) },
@@ -1043,16 +1309,26 @@ export class FinanceController {
       ownEmpProfileId = ep?.id ?? scope.ownUserIdOnly;
     }
 
-    const [list, employees] = await Promise.all([
+      const [list, employees] = await Promise.all([
       this.prisma.commissionSnapshot.findMany({
         where: {
           tenantId: req.user.tenantId,
+          status: { not: 'VOIDED' },
           ...(scope.enforcedBranchId
             ? { serviceCase: { branchId: scope.enforcedBranchId } }
             : {}),
           ...(ownEmpProfileId ? { beneficiaryId: ownEmpProfileId } : {}),
         },
-        include: { serviceCase: true },
+        include: {
+          serviceCase: {
+            include: {
+              invoices: {
+                where: { isCancelled: false },
+                select: { status: true },
+              },
+            },
+          },
+        },
         orderBy: { createdAt: 'desc' },
         take: 100,
       }),
@@ -1067,10 +1343,17 @@ export class FinanceController {
       }),
     ]);
     const empMap = new Map(employees.map((e) => [e.id, e]));
-    return list.map((c) => ({
-      ...c,
-      employee: empMap.get(c.beneficiaryId) ?? null,
-    }));
+    return list
+      .filter((c) => {
+        const invs = c.serviceCase?.invoices ?? [];
+        const allRefunded =
+          invs.length > 0 && invs.every((i) => i.status === 'REFUNDED');
+        return !(allRefunded && c.status !== 'SETTLED');
+      })
+      .map((c) => ({
+        ...c,
+        employee: empMap.get(c.beneficiaryId) ?? null,
+      }));
   }
 
   @Patch('commissions/:id/settle')
@@ -1078,12 +1361,30 @@ export class FinanceController {
   async settleCommission(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
+    @Body() body?: { paymentMethod?: string },
   ) {
     const snap = await this.prisma.commissionSnapshot.findFirst({
       where: { id, tenantId: req.user.tenantId },
-      include: { serviceCase: { select: { caseCode: true, companyId: true } } },
+      include: {
+        serviceCase: {
+          select: {
+            caseCode: true,
+            companyId: true,
+            invoices: { where: { isCancelled: false }, select: { status: true } },
+          },
+        },
+      },
     });
     if (!snap) throw new NotFoundException('Commission record not found');
+    if (snap.status === 'VOIDED') {
+      throw new BadRequestException('Cannot settle a voided commission.');
+    }
+    const scInvs = snap.serviceCase?.invoices ?? [];
+    if (scInvs.length > 0 && scInvs.every((i) => i.status === 'REFUNDED')) {
+      throw new BadRequestException(
+        'Cannot settle commission for a refunded service case.',
+      );
+    }
     const updated = await this.prisma.commissionSnapshot.update({
       where: { id: snap.id },
       data: { status: 'SETTLED' },
@@ -1093,6 +1394,8 @@ export class FinanceController {
     const amt = Number(snap.commissionAmt ?? 0);
     if (snap.status !== 'SETTLED' && amt > 0 && snap.serviceCase?.companyId) {
       const companyId = snap.serviceCase.companyId;
+      const method = (body?.paymentMethod || 'CASH').trim().toUpperCase();
+      const cashCode = `1010-${method.replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'CASH'}`;
       const emp = await this.prisma.employeeProfile.findFirst({
         where: {
           tenantId: req.user.tenantId,
@@ -1102,13 +1405,13 @@ export class FinanceController {
       });
       const [cashAcc, commAcc] = await Promise.all([
         this.prisma.account.upsert({
-          where: { companyId_code: { companyId, code: '1010-CASH' } },
+          where: { companyId_code: { companyId, code: cashCode } },
           update: {},
           create: {
             tenantId: req.user.tenantId,
             companyId,
-            code: '1010-CASH',
-            name: 'CASH Account',
+            code: cashCode,
+            name: `${method} Account`,
             type: 'ASSET',
           },
         }),
@@ -1195,6 +1498,11 @@ export class FinanceController {
       where: { id, tenantId: req.user.tenantId },
     });
     if (!invoice) throw new NotFoundException('Invoice not found');
+    if (invoice.isCancelled || invoice.status === 'REFUNDED') {
+      throw new BadRequestException(
+        'This invoice is already refunded or cancelled.',
+      );
+    }
 
     const kind = body.kind ?? 'REFUND';
     const method = (body.method || 'CASH').trim().toUpperCase();
@@ -1279,6 +1587,39 @@ export class FinanceController {
         },
       });
 
+      if (invoice.serviceCaseId) {
+        const sc = await tx.serviceCase.findUnique({
+          where: { id: invoice.serviceCaseId },
+          select: { id: true, supplierCost: true },
+        });
+        if (sc) {
+          if (kind === 'REFUND') {
+            await tx.serviceCase.update({
+              where: { id: sc.id },
+              data: { advancePayment: nextPaid },
+            });
+            if (nextStatus === 'REFUNDED') {
+              await tx.commissionSnapshot.updateMany({
+                where: {
+                  tenantId: req.user.tenantId,
+                  serviceCaseId: sc.id,
+                  status: { not: 'SETTLED' },
+                },
+                data: { status: 'VOIDED' },
+              });
+            }
+          } else if (invoice.invoiceType === 'MAIN') {
+            await tx.serviceCase.update({
+              where: { id: sc.id },
+              data: {
+                sellingPrice: nextTotal,
+                profitAmount: nextTotal.sub(sc.supplierCost),
+              },
+            });
+          }
+        }
+      }
+
       return { creditNote: cn, invoice: updatedInvoice };
     });
 
@@ -1332,6 +1673,13 @@ export class FinanceController {
         this.prisma.serviceCase.findMany({
           where: {
             tenantId: req.user.tenantId,
+            status: { notIn: ['CANCELLED', 'REFUNDED'] },
+            NOT: {
+              invoices: {
+                some: { status: 'REFUNDED' },
+                none: { status: { not: 'REFUNDED' }, isCancelled: false },
+              },
+            },
             ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
             ...(dateFilter ? { createdAt: dateFilter } : {}),
           },
@@ -1340,6 +1688,7 @@ export class FinanceController {
           where: {
             tenantId: req.user.tenantId,
             isCancelled: false,
+            status: { not: 'REFUNDED' },
             ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
             ...(dateFilter ? { createdAt: dateFilter } : {}),
           },
@@ -1347,9 +1696,11 @@ export class FinanceController {
         this.prisma.payment.findMany({
           where: {
             tenantId: req.user.tenantId,
-            ...(scope.enforcedBranchId
-              ? { invoice: { branchId: scope.enforcedBranchId } }
-              : {}),
+            invoice: {
+              isCancelled: false,
+              status: { not: 'REFUNDED' },
+              ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+            },
             ...(dateFilter ? { receivedAt: dateFilter } : {}),
           },
         }),
@@ -1371,6 +1722,16 @@ export class FinanceController {
         this.prisma.commissionSnapshot.findMany({
           where: {
             tenantId: req.user.tenantId,
+            status: { in: ['APPROVED', 'SETTLED'] },
+            serviceCase: {
+              status: { notIn: ['CANCELLED', 'REFUNDED'] },
+              NOT: {
+                invoices: {
+                  some: { status: 'REFUNDED' },
+                  none: { status: { not: 'REFUNDED' }, isCancelled: false },
+                },
+              },
+            },
             ...(scope.enforcedBranchId
               ? { serviceCase: { branchId: scope.enforcedBranchId } }
               : {}),
@@ -1393,7 +1754,17 @@ export class FinanceController {
     for (const p of payments) {
       const m = (p.method || 'CASH').toUpperCase();
       const val = Number(p.amount || 0);
-      if (m in methodTotals) methodTotals[m] += val;
+      if (m === 'CASH') methodTotals.CASH += val;
+      else if (m === 'BANK' || m === 'BANK_TRANSFER') methodTotals.BANK += val;
+      else if (
+        m === 'MOBILE_BANKING' ||
+        m === 'BKASH' ||
+        m === 'NAGAD' ||
+        m === 'ROCKET' ||
+        m === 'UPAY'
+      ) {
+        methodTotals.MOBILE_BANKING += val;
+      } else if (m === 'CARD') methodTotals.CARD += val;
       else methodTotals.OTHER += val;
       if (new Date(p.receivedAt).toISOString().slice(0, 10) === todayStr) {
         dailyCollections += val;
@@ -1402,12 +1773,19 @@ export class FinanceController {
 
     let glOtherIncome = 0;
     let glOperatingExpenses = 0;
+    let glSalaryExpenses = 0;
     for (const j of journals) {
       for (const l of j.lines) {
         if (l.account.type === 'REVENUE') {
           glOtherIncome += Number(l.credit || 0) - Number(l.debit || 0);
-        } else if (l.account.type === 'EXPENSE') {
-          glOperatingExpenses += Number(l.debit || 0) - Number(l.credit || 0);
+        } else if (
+          l.account.type === 'EXPENSE' &&
+          l.account.code !== '4900-REFUNDS' &&
+          l.account.code !== '5000-COMMISSION'
+        ) {
+          const val = Number(l.debit || 0) - Number(l.credit || 0);
+          if (l.account.code === '5000-SALARY') glSalaryExpenses += val;
+          else glOperatingExpenses += val;
         }
       }
     }
@@ -1439,7 +1817,20 @@ export class FinanceController {
 
     const grossProfit = totalSalesRevenue - totalSupplierCost;
     const netProfit =
-      grossProfit + glOtherIncome - glOperatingExpenses - totalCommissions - totalRefunds;
+      grossProfit +
+      glOtherIncome -
+      glOperatingExpenses -
+      glSalaryExpenses -
+      totalCommissions -
+      totalRefunds;
+
+    const paymentTableTotal =
+      methodTotals.CASH +
+      methodTotals.BANK +
+      methodTotals.MOBILE_BANKING +
+      methodTotals.CARD +
+      methodTotals.OTHER;
+    const unloggedAdvanceCollection = Math.max(0, totalCollected - paymentTableTotal);
 
     const branchReports = branches.map((b) => {
       const bCases = cases.filter((c) => c.branchId === b.id);
@@ -1479,6 +1870,7 @@ export class FinanceController {
         totalSupplierCost,
         grossProfit,
         glOperatingExpenses,
+        glSalaryExpenses,
         totalCommissions,
         totalRefunds,
         netProfit,
@@ -1488,7 +1880,7 @@ export class FinanceController {
         bankCollection: methodTotals.BANK,
         mobileBankingCollection: methodTotals.MOBILE_BANKING,
         cardCollection: methodTotals.CARD,
-        otherCollection: methodTotals.OTHER,
+        otherCollection: methodTotals.OTHER + unloggedAdvanceCollection,
         dailyCollections,
         totalInvoiced,
         totalCollected,

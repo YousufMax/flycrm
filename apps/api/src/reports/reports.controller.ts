@@ -36,6 +36,13 @@ export class ReportsController {
 
     const whereCase = {
       tenantId: req.user.tenantId,
+      status: { notIn: ['CANCELLED', 'REFUNDED'] },
+      NOT: {
+        invoices: {
+          some: { status: 'REFUNDED' },
+          none: { status: { not: 'REFUNDED' }, isCancelled: false },
+        },
+      },
       ...(companyId ? { companyId } : {}),
       ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
       ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
@@ -45,6 +52,7 @@ export class ReportsController {
     const whereInvoice = {
       tenantId: req.user.tenantId,
       isCancelled: false,
+      status: { not: 'REFUNDED' },
       ...(companyId ? { companyId } : {}),
       ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
       ...(scope.ownUserIdOnly
@@ -83,9 +91,18 @@ export class ReportsController {
         where: {
           tenantId: req.user.tenantId,
           ...(companyId ? { companyId } : {}),
-          ...(scope.enforcedBranchId
-            ? { serviceCase: { branchId: scope.enforcedBranchId } }
-            : {}),
+          serviceCase: {
+            status: { notIn: ['CANCELLED', 'REFUNDED'] },
+            NOT: {
+              invoices: {
+                some: { status: 'REFUNDED' },
+                none: { status: { not: 'REFUNDED' }, isCancelled: false },
+              },
+            },
+            ...(scope.enforcedBranchId
+              ? { branchId: scope.enforcedBranchId }
+              : {}),
+          },
           status: { in: ['APPROVED', 'SETTLED'] },
         },
         _sum: { commissionAmt: true },

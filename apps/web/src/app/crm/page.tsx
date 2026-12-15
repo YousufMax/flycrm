@@ -12,6 +12,10 @@ import {
 } from '@/components/crm/CustomerRegistrationModal';
 import { LeadsPipelinePanel } from '@/components/crm/LeadsPipelinePanel';
 import { SlaTimerBadge } from '@/components/crm/SlaTimerBadge';
+import {
+  CustodyStatusBadge,
+  type PassportCustodySummary,
+} from '@/components/ui/custody-badge';
 import { usePermissions } from '@/lib/permissions';
 import {
   Archive,
@@ -74,6 +78,7 @@ interface DashboardCustomer {
     category: string;
     status: string;
     expectedCompletionAt?: string | null;
+    passportCustody?: PassportCustodySummary[];
   }>;
 }
 
@@ -985,13 +990,21 @@ export default function CrmPage() {
                       )}
                       {visibleCols.latestStatus && (
                         <td className="px-2 py-2.5">
-                          {c.latestApplicationStatus ? (
-                            <span className="inline-block whitespace-nowrap rounded-full bg-pink-50 px-2 py-0.5 text-[10px] font-bold text-[#E2136E]">
-                              {c.latestApplicationStatus}
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
+                          <div className="flex flex-col items-start gap-1">
+                            {c.latestApplicationStatus ? (
+                              <span className="inline-block whitespace-nowrap rounded-full bg-pink-50 px-2 py-0.5 text-[10px] font-bold text-[#E2136E]">
+                                {c.latestApplicationStatus}
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                            {latestCase && (
+                              <CustodyStatusBadge
+                                custody={latestCase.passportCustody?.[0]}
+                                compact
+                              />
+                            )}
+                          </div>
                         </td>
                       )}
                       {visibleCols.latestStatus && (

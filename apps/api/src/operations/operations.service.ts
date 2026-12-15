@@ -238,6 +238,20 @@ export class OperationsService {
                   status: true,
                 },
               },
+              passportCustody: {
+                orderBy: { createdAt: 'desc' },
+                take: 1,
+                select: {
+                  id: true,
+                  barcodeCode: true,
+                  passportNumber: true,
+                  officeHoldsPassport: true,
+                  officeHoldsDocs: true,
+                  deliveredDate: true,
+                  deliveryMethod: true,
+                  deliveryPhotoUrl: true,
+                },
+              },
             },
             orderBy: { createdAt: 'desc' },
             take: 10,
@@ -379,8 +393,10 @@ export class OperationsService {
         categoriesSet.add(sc.category);
         if (sc.invoices && sc.invoices.length > 0) {
           for (const inv of sc.invoices) {
-            totalInvoiced += Number(inv.totalAmount || 0);
-            totalPaid += Number(inv.paidAmount || 0);
+            if (inv.status !== 'REFUNDED') {
+              totalInvoiced += Number(inv.totalAmount || 0);
+              totalPaid += Number(inv.paidAmount || 0);
+            }
           }
         } else {
           totalInvoiced += Number(sc.sellingPrice || 0);
@@ -1039,7 +1055,7 @@ export class OperationsService {
           include: {
             invoices: { include: { payments: true }, orderBy: { createdAt: 'desc' } },
             statusHistory: { orderBy: { createdAt: 'desc' } },
-            passportCustody: true,
+            passportCustody: { orderBy: { createdAt: 'desc' }, take: 2 },
             applicants: { include: { applicant: true } },
           },
           orderBy: { createdAt: 'desc' },
@@ -1143,7 +1159,7 @@ export class OperationsService {
     for (const sc of customer.serviceCases) {
       if (sc.invoices.length > 0) {
         for (const inv of sc.invoices) {
-          if (!inv.isCancelled) {
+          if (!inv.isCancelled && inv.status !== 'REFUNDED') {
             totalInvoiced += Number(inv.totalAmount || 0);
             totalPaid += Number(inv.paidAmount || 0);
           }
@@ -1916,8 +1932,16 @@ export class OperationsService {
     });
     if (!serviceCase) throw new NotFoundException('Application not found');
 
-    const barcodeCode = `FF-DOC-${randomBytes(4).toString('hex').toUpperCase()}`;
-    let deliveryPhotoUrl: string | undefined;
+    const existing = await this.prisma.physicalDocumentCustody.findFirst({
+      where: { tenantId, serviceCaseId: serviceCase.id },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    const barcodeCode =
+      existing?.barcodeCode ||
+      `FF-DOC-${randomBytes(4).toString('hex').toUpperCase()}`;
+    let deliveryPhotoUrl: string | undefined =
+      existing?.deliveryPhotoUrl ?? undefined;
     if (input.deliveryPhotoDataUrl) {
       const m = /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(
         input.deliveryPhotoDataUrl.trim(),
@@ -1937,30 +1961,49 @@ export class OperationsService {
       deliveryPhotoUrl = `/api/v1/operations/cases/${serviceCase.id}/custody-photo/${fname}`;
     }
 
-    const custody = await this.prisma.physicalDocumentCustody.create({
-      data: {
-        tenantId,
-        serviceCaseId: serviceCase.id,
-        applicantName: input.applicantName,
-        passportNumber: input.passportNumber,
-        passportReceived: input.passportReceived,
-        docsReceivedInOffice: input.docsReceivedInOffice,
-        officeHoldsPassport: input.officeHoldsPassport,
-        officeHoldsDocs: input.officeHoldsDocs,
-        deliveryRequired: input.deliveryRequired,
-        receivedDate: input.passportReceived || input.docsReceivedInOffice ? new Date() : null,
-        receivedById: input.passportReceived || input.docsReceivedInOffice ? actorId : null,
-        deliveredDate: input.markDelivered ? new Date() : null,
-        deliveredById: input.markDelivered ? actorId : null,
-        deliveryMethod: input.deliveryMethod,
-        deliveryAddress: input.deliveryAddress,
-        deliveryPhotoUrl,
-        receiverName: input.receiverName,
-        receiverPhone: input.receiverPhone,
-        barcodeCode,
-        internalRemarks: input.internalRemarks,
-      },
-    });
+    const custodyPayload = {
+      applicantName: input.applicantName,
+      passportNumber: input.passportNumber,
+      passportReceived: input.passportReceived,
+      docsReceivedInOffice: input.docsReceivedInOffice,
+      officeHoldsPassport: input.officeHoldsPassport,
+      officeHoldsDocs: input.officeHoldsDocs,
+      deliveryRequired: input.deliveryRequired,
+      receivedDate:
+        input.passportReceived || input.docsReceivedInOffice
+          ? existing?.receivedDate ?? new Date()
+          : null,
+      receivedById:
+        input.passportReceived || input.docsReceivedInOffice
+          ? existing?.receivedById ?? actorId
+          : null,
+      deliveredDate: input.markDelivered
+        ? existing?.deliveredDate ?? new Date()
+        : null,
+      deliveredById: input.markDelivered
+        ? existing?.deliveredById ?? actorId
+        : null,
+      deliveryMethod: input.deliveryMethod,
+      deliveryAddress: input.deliveryAddress,
+      deliveryPhotoUrl,
+      receiverName: input.receiverName,
+      receiverPhone: input.receiverPhone,
+      barcodeCode,
+      internalRemarks: input.internalRemarks,
+    };
+
+    const custody = existing
+      ? await this.prisma.physicalDocumentCustody.update({
+          where: { id: existing.id },
+          data: custodyPayload,
+        })
+      : await this.prisma.physicalDocumentCustody.create({
+          data: {
+            tenantId,
+            serviceCaseId: serviceCase.id,
+            ...custodyPayload,
+          },
+        });
 
     await this.auditService.log({
       tenantId,
