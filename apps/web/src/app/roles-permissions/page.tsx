@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   ALL_DATA_SCOPES,
@@ -14,6 +14,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  Edit3,
   Eye,
   History,
   KeyRound,
@@ -31,7 +32,7 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { Input } from '@/components/ui/input';
-import { PermissionGate, usePermissions } from '@/lib/permissions';
+import { PermissionGate, clearPermissionsCache, usePermissions } from '@/lib/permissions';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
@@ -235,15 +236,39 @@ const secondaryBtnCls =
 const primaryBtnCls =
   'btn-zoom inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#E2136E] px-3.5 text-xs font-semibold text-white shadow-sm shadow-[#E2136E]/25 hover:bg-[#c81061] disabled:opacity-50';
 
+function extractApiError(json: unknown, fallback = 'Operation failed'): string {
+  if (!json || typeof json !== 'object') return fallback;
+  const obj = json as Record<string, unknown>;
+  if (typeof obj.message === 'string' && obj.message.trim()) return obj.message;
+  if (Array.isArray(obj.message) && obj.message.length > 0) {
+    return obj.message.map(String).join(', ');
+  }
+  const parts: string[] = [];
+  if (Array.isArray(obj.formErrors) && obj.formErrors.length > 0) {
+    parts.push(...obj.formErrors.map(String));
+  }
+  if (obj.fieldErrors && typeof obj.fieldErrors === 'object') {
+    for (const [field, errs] of Object.entries(obj.fieldErrors as Record<string, unknown>)) {
+      if (Array.isArray(errs) && errs.length > 0) {
+        parts.push(`${field}: ${errs.map(String).join(', ')}`);
+      }
+    }
+  }
+  return parts.length > 0 ? parts.join(' | ') : fallback;
+}
+
 export default function RolesPermissionsPage() {
-  const { isOwnership } = usePermissions();
+  const { isOwnership, refresh: refreshMyPermissions } = usePermissions();
   const [tab, setTab] = useState<'roles' | 'users' | 'custom' | 'requests' | 'audit'>('roles');
   const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   const [roles, setRoles] = useState<RoleItem[]>([]);
   const [selectedRoleId, setSelectedRoleId] = useState<string | null>(null);
+  const selectedRoleIdRef = useRef<string | null>(null);
+  selectedRoleIdRef.current = selectedRoleId;
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [moduleSearch, setModuleSearch] = useState('');
@@ -255,6 +280,14 @@ export default function RolesPermissionsPage() {
   const [newRoleName, setNewRoleName] = useState('');
   const [newRoleCode, setNewRoleCode] = useState('');
   const [newRoleDesc, setNewRoleDesc] = useState('');
+  const [createModalError, setCreateModalError] = useState<string | null>(null);
+
+  // Edit Role Modal
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editRoleName, setEditRoleName] = useState('');
+  const [editRoleCategory, setEditRoleCategory] = useState<string>(RoleCategory.CUSTOM);
+  const [editRoleDesc, setEditRoleDesc] = useState('');
+  const [editModalError, setEditModalError] = useState<string | null>(null);
 
   const [users, setUsers] = useState<UserWithRoles[]>([]);
   const [userSearch, setUserSearch] = useState('');
@@ -326,9 +359,15 @@ export default function RolesPermissionsPage() {
       if (rolesRes.ok) {
         const list: RoleItem[] = await rolesRes.json();
         setRoles(list);
-        if (!selectedRoleId && list.length > 0) {
-          setSelectedRoleId(list[0].id);
-          setDraftPerms(list[0].permissions);
+        const currentId = selectedRoleIdRef.current;
+        const matched = currentId ? list.find((r) => r.id === currentId) : null;
+        const target = matched ?? list[0] ?? null;
+        if (target) {
+          setSelectedRoleId(target.id);
+          setDraftPerms(target.permissions.map((p) => ({ ...p })));
+        } else {
+          setSelectedRoleId(null);
+          setDraftPerms([]);
         }
       }
       if (usersRes.ok) setUsers(await usersRes.json());
@@ -341,7 +380,7 @@ export default function RolesPermissionsPage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedRoleId]);
+  }, []);
 
   useEffect(() => {
     loadAll();
@@ -397,25 +436,36 @@ export default function RolesPermissionsPage() {
     method: 'POST' | 'PATCH' | 'DELETE',
     body?: unknown,
     okMsg?: string,
+    onError?: (msg: string) => void,
   ) => {
     setBanner(null);
-    const res = await fetch(`${API_BASE}${url}`, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setBanner({
-        type: 'err',
-        text: typeof json.message === 'string' ? json.message : JSON.stringify(json.message ?? 'Operation failed'),
+    setSaving(true);
+    try {
+      const res = await fetch(`${API_BASE}${url}`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: body !== undefined ? JSON.stringify(body) : undefined,
       });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const errMsg = extractApiError(json);
+        if (onError) onError(errMsg);
+        else setBanner({ type: 'err', text: errMsg });
+        return false;
+      }
+      if (okMsg) setBanner({ type: 'ok', text: okMsg });
+      clearPermissionsCache();
+      await Promise.all([loadAll(), refreshMyPermissions()]);
+      return true;
+    } catch {
+      const errMsg = 'Network error while communicating with RBAC API.';
+      if (onError) onError(errMsg);
+      else setBanner({ type: 'err', text: errMsg });
       return false;
+    } finally {
+      setSaving(false);
     }
-    if (okMsg) setBanner({ type: 'ok', text: okMsg });
-    await loadAll();
-    return true;
   };
 
   if (authError) {
@@ -462,7 +512,10 @@ export default function RolesPermissionsPage() {
             <PermissionGate resource="roles_permissions" action={PermissionAction.CREATE}>
               <button
                 type="button"
-                onClick={() => setCreateModalOpen(true)}
+                onClick={() => {
+                  setCreateModalError(null);
+                  setCreateModalOpen(true);
+                }}
                 className={primaryBtnCls}
               >
                 <Plus className="h-3.5 w-3.5" />
@@ -527,7 +580,7 @@ export default function RolesPermissionsPage() {
         {tab === 'roles' && (
           <div className="grid gap-5 lg:grid-cols-12">
             {/* Sidebar Role List */}
-            <div className="space-y-3 lg:col-span-4 xl:col-span-3">
+            <div className="min-w-0 space-y-3 lg:col-span-4 xl:col-span-3">
               <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm">
                 <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50/70 px-2.5 py-1.5">
                   <Search className="h-3.5 w-3.5 text-slate-400" />
@@ -594,7 +647,7 @@ export default function RolesPermissionsPage() {
             </div>
 
             {/* Matrix Panel */}
-            <div className="lg:col-span-8 xl:col-span-9">
+            <div className="min-w-0 lg:col-span-8 xl:col-span-9">
               {!selectedRole ? (
                 <div className="rounded-2xl border border-dashed border-slate-200 bg-white p-12 text-center text-xs text-slate-500">
                   Select a role from the list to configure permissions.
@@ -626,6 +679,7 @@ export default function RolesPermissionsPage() {
                       </button>
                       <button
                         type="button"
+                        disabled={saving}
                         onClick={() =>
                           apiCall(
                             `/rbac/roles/${selectedRole.id}/clone`,
@@ -642,13 +696,32 @@ export default function RolesPermissionsPage() {
                         <Copy className="h-3.5 w-3.5" />
                         Clone
                       </button>
+                      {!selectedRole.isOwnership && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => {
+                            setEditRoleName(selectedRole.name);
+                            setEditRoleCategory(selectedRole.category);
+                            setEditRoleDesc(selectedRole.description ?? '');
+                            setEditModalError(null);
+                            setEditModalOpen(true);
+                          }}
+                          className={secondaryBtnCls}
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Edit Info
+                        </button>
+                      )}
                       {!selectedRole.isSystem && (
                         <button
                           type="button"
-                          onClick={() =>
-                            apiCall(`/rbac/roles/${selectedRole.id}`, 'DELETE', undefined, 'Role deleted.')
-                          }
-                          className="btn-zoom inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                          disabled={saving}
+                          onClick={() => {
+                            if (!window.confirm(`Delete custom role "${selectedRole.name}"?`)) return;
+                            apiCall(`/rbac/roles/${selectedRole.id}`, 'DELETE', undefined, 'Role deleted.');
+                          }}
+                          className="btn-zoom inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                           Delete
@@ -656,18 +729,26 @@ export default function RolesPermissionsPage() {
                       )}
                       <button
                         type="button"
+                        disabled={saving}
                         onClick={() =>
                           apiCall(
                             `/rbac/roles/${selectedRole.id}`,
                             'PATCH',
-                            { permissions: draftPerms },
+                            {
+                              permissions: draftPerms.map((p) => ({
+                                resource: p.resource,
+                                action: p.action,
+                                scope: p.scope,
+                                isEnabled: p.isEnabled,
+                              })),
+                            },
                             'Permissions saved.',
                           )
                         }
                         className={primaryBtnCls}
                       >
                         <Check className="h-3.5 w-3.5" />
-                        Save Changes
+                        {saving ? 'Saving...' : 'Save Changes'}
                       </button>
                     </div>
                   </div>
@@ -806,7 +887,7 @@ export default function RolesPermissionsPage() {
 
                   {/* Clean Matrix Table */}
                   <div className="max-h-[540px] overflow-auto">
-                    <table className="w-full border-collapse text-left text-xs">
+                    <table className="w-full min-w-[820px] border-collapse text-left text-xs">
                       <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-[10.5px] font-semibold text-slate-600 backdrop-blur">
                         <tr>
                           <th className="px-3 py-2.5">Module</th>
@@ -886,7 +967,7 @@ export default function RolesPermissionsPage() {
         {/* TAB 2: USERS & ASSIGNMENTS */}
         {tab === 'users' && (
           <div className="grid gap-5 lg:grid-cols-12">
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-4">
+            <div className="min-w-0 space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-4">
               <h3 className="text-sm font-bold text-slate-900">Assign Role</h3>
               <select value={assignUserId} onChange={(e) => setAssignUserId(e.target.value)} className={selectCls}>
                 <option value="">Select User</option>
@@ -923,26 +1004,37 @@ export default function RolesPermissionsPage() {
               />
               <button
                 type="button"
+                disabled={saving}
                 className={`${primaryBtnCls} w-full justify-center`}
-                onClick={() =>
-                  apiCall(
+                onClick={async () => {
+                  if (!assignUserId || !assignRoleId) {
+                    setBanner({ type: 'err', text: 'Please select both a User and a Role before assigning.' });
+                    return;
+                  }
+                  const ok = await apiCall(
                     '/rbac/assignments',
                     'POST',
                     {
                       userId: assignUserId,
                       roleId: assignRoleId,
                       expiresAt: assignExpiry ? new Date(assignExpiry).toISOString() : null,
-                      reason: assignReason || undefined,
+                      reason: assignReason.trim() || undefined,
                     },
                     'Role assigned.',
-                  )
-                }
+                  );
+                  if (ok) {
+                    setAssignUserId('');
+                    setAssignRoleId('');
+                    setAssignExpiry('');
+                    setAssignReason('');
+                  }
+                }}
               >
-                Assign Role
+                {saving ? 'Assigning...' : 'Assign Role'}
               </button>
             </div>
 
-            <div className="space-y-2.5 lg:col-span-8">
+            <div className="min-w-0 space-y-2.5 lg:col-span-8">
               <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 shadow-sm">
                 <Search className="h-3.5 w-3.5 text-slate-400" />
                 <input
@@ -964,9 +1056,9 @@ export default function RolesPermissionsPage() {
                 })
                 .map((u) => (
                 <div key={u.id} className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p className="text-sm font-bold text-slate-900">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-bold text-slate-900">
                         {u.username} <span className="text-xs font-normal text-slate-500">{u.email}</span>
                       </p>
                       <p className="text-[11px] text-slate-500">
@@ -976,12 +1068,14 @@ export default function RolesPermissionsPage() {
                         </span>
                       </p>
                     </div>
-                    <div className="flex gap-2">
+                    <div className="flex shrink-0 gap-2">
                       <button
                         type="button"
-                        onClick={() =>
-                          apiCall(`/rbac/users/${u.id}/revoke-sessions`, 'POST', {}, 'Sessions revoked.')
-                        }
+                        disabled={saving}
+                        onClick={() => {
+                          if (!window.confirm(`Revoke all active sessions for ${u.username}?`)) return;
+                          apiCall(`/rbac/users/${u.id}/revoke-sessions`, 'POST', {}, 'Sessions revoked.');
+                        }}
                         className={secondaryBtnCls}
                       >
                         <KeyRound className="h-3.5 w-3.5" />
@@ -990,10 +1084,12 @@ export default function RolesPermissionsPage() {
                       {u.isActive ? (
                         <button
                           type="button"
-                          onClick={() =>
-                            apiCall(`/rbac/users/${u.id}/suspend`, 'POST', {}, 'User suspended.')
-                          }
-                          className="btn-zoom inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                          disabled={saving}
+                          onClick={() => {
+                            if (!window.confirm(`Suspend user "${u.username}"?`)) return;
+                            apiCall(`/rbac/users/${u.id}/suspend`, 'POST', {}, 'User suspended.');
+                          }}
+                          className="btn-zoom inline-flex h-8 items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 text-xs font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-50"
                         >
                           <UserX className="h-3.5 w-3.5" />
                           Suspend
@@ -1001,10 +1097,11 @@ export default function RolesPermissionsPage() {
                       ) : (
                         <button
                           type="button"
+                          disabled={saving}
                           onClick={() =>
                             apiCall(`/rbac/users/${u.id}/activate`, 'POST', {}, 'User activated.')
                           }
-                          className="btn-zoom inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                          className="btn-zoom inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                         >
                           <UserCheck className="h-3.5 w-3.5" />
                           Activate
@@ -1024,10 +1121,12 @@ export default function RolesPermissionsPage() {
                         )}
                         <button
                           type="button"
-                          onClick={() =>
-                            apiCall(`/rbac/assignments/${ra.id}`, 'DELETE', undefined, 'Role revoked.')
-                          }
-                          className="text-slate-400 hover:text-rose-600"
+                          disabled={saving}
+                          onClick={() => {
+                            if (!window.confirm(`Revoke "${ra.role.name}" from ${u.username}?`)) return;
+                            apiCall(`/rbac/assignments/${ra.id}`, 'DELETE', undefined, 'Role revoked.');
+                          }}
+                          className="text-slate-400 hover:text-rose-600 disabled:opacity-50"
                         >
                           ×
                         </button>
@@ -1043,7 +1142,7 @@ export default function RolesPermissionsPage() {
         {/* TAB 3: CUSTOM PERMISSIONS */}
         {tab === 'custom' && (
           <div className="grid gap-5 lg:grid-cols-12">
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-5">
+            <div className="min-w-0 space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-5">
               <h3 className="text-sm font-bold text-slate-900">New Custom Permission</h3>
               <Input
                 placeholder="Code (e.g. REPORTS_AUDIT_EXPORT)"
@@ -1085,26 +1184,45 @@ export default function RolesPermissionsPage() {
               </label>
               <button
                 type="button"
+                disabled={saving}
                 className={`${primaryBtnCls} w-full justify-center`}
-                onClick={() =>
-                  apiCall(
+                onClick={async () => {
+                  const cleanCode = cpCode
+                    .trim()
+                    .toUpperCase()
+                    .replace(/[^A-Z0-9_]+/g, '_')
+                    .replace(/^_+|_+$/g, '');
+                  const cleanRes = cpResource.trim();
+                  if (!cleanCode || cleanCode.length < 2 || !cleanRes) {
+                    setBanner({
+                      type: 'err',
+                      text: 'Permission Code (min 2 chars) and Module / Resource are required.',
+                    });
+                    return;
+                  }
+                  const ok = await apiCall(
                     '/rbac/custom-permissions',
                     'POST',
                     {
-                      code: cpCode,
-                      resource: cpResource,
+                      code: cleanCode,
+                      resource: cleanRes,
                       action: cpAction,
-                      description: cpDesc || undefined,
+                      description: cpDesc.trim() || undefined,
                       isSensitive: cpSensitive,
                     },
                     'Custom permission created.',
-                  )
-                }
+                  );
+                  if (ok) {
+                    setCpCode('');
+                    setCpDesc('');
+                    setCpSensitive(false);
+                  }
+                }}
               >
-                Create Permission
+                {saving ? 'Creating...' : 'Create Permission'}
               </button>
             </div>
-            <div className="space-y-2 lg:col-span-7">
+            <div className="min-w-0 space-y-2 lg:col-span-7">
               {customPerms.length === 0 ? (
                 <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-500">
                   No custom permissions created yet.
@@ -1228,6 +1346,11 @@ export default function RolesPermissionsPage() {
                 </button>
               </div>
               <div className="space-y-3">
+                {createModalError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                    {createModalError}
+                  </div>
+                )}
                 <Input
                   placeholder="Role Name (e.g. Visa Auditor)"
                   value={newRoleName}
@@ -1235,7 +1358,7 @@ export default function RolesPermissionsPage() {
                   className={inputCls}
                 />
                 <Input
-                  placeholder="Role Code (e.g. VISA_AUDITOR)"
+                  placeholder="Role Code (optional, auto-generated from name)"
                   value={newRoleCode}
                   onChange={(e) => setNewRoleCode(e.target.value)}
                   className={inputCls}
@@ -1256,29 +1379,131 @@ export default function RolesPermissionsPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={saving}
                     onClick={async () => {
+                      setCreateModalError(null);
+                      const resolvedName = newRoleName.trim();
+                      const resolvedCode = (newRoleCode.trim() || resolvedName)
+                        .toUpperCase()
+                        .replace(/[^A-Z0-9_]+/g, '_')
+                        .replace(/^_+|_+$/g, '');
+                      if (resolvedName.length < 2 || resolvedCode.length < 2) {
+                        setCreateModalError('Role Name must be at least 2 characters.');
+                        return;
+                      }
                       const ok = await apiCall(
                         '/rbac/roles',
                         'POST',
                         {
-                          name: newRoleName,
-                          code: newRoleCode,
+                          name: resolvedName,
+                          code: resolvedCode,
                           category: RoleCategory.CUSTOM,
-                          description: newRoleDesc || undefined,
+                          description: newRoleDesc.trim() || undefined,
                           permissions: [],
                         },
-                        'Custom role created.',
+                        `Custom role "${resolvedName}" created.`,
+                        (msg) => setCreateModalError(msg),
                       );
                       if (ok) {
                         setCreateModalOpen(false);
                         setNewRoleName('');
                         setNewRoleCode('');
                         setNewRoleDesc('');
+                        setCreateModalError(null);
                       }
                     }}
                     className={primaryBtnCls}
                   >
-                    Create Role
+                    {saving ? 'Creating...' : 'Create Role'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* EDIT ROLE METADATA MODAL */}
+        {editModalOpen && selectedRole && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm">
+            <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
+              <div className="mb-4 flex items-center justify-between">
+                <h3 className="text-base font-bold text-slate-900">Edit Role Info</h3>
+                <button
+                  type="button"
+                  onClick={() => setEditModalOpen(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="space-y-3">
+                {editModalError && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                    {editModalError}
+                  </div>
+                )}
+                <Input
+                  placeholder="Role Name"
+                  value={editRoleName}
+                  onChange={(e) => setEditRoleName(e.target.value)}
+                  className={inputCls}
+                />
+                <select
+                  value={editRoleCategory}
+                  onChange={(e) => setEditRoleCategory(e.target.value)}
+                  className={selectCls}
+                >
+                  {Object.values(RoleCategory)
+                    .filter((c) => c !== RoleCategory.OWNERSHIP)
+                    .map((c) => (
+                      <option key={c} value={c}>
+                        {c.replace(/_/g, ' ')}
+                      </option>
+                    ))}
+                </select>
+                <Input
+                  placeholder="Description (optional)"
+                  value={editRoleDesc}
+                  onChange={(e) => setEditRoleDesc(e.target.value)}
+                  className={inputCls}
+                />
+                <div className="flex justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditModalOpen(false)}
+                    className={secondaryBtnCls}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={async () => {
+                      setEditModalError(null);
+                      const resolvedName = editRoleName.trim();
+                      if (resolvedName.length < 2) {
+                        setEditModalError('Role Name must be at least 2 characters.');
+                        return;
+                      }
+                      const ok = await apiCall(
+                        `/rbac/roles/${selectedRole.id}`,
+                        'PATCH',
+                        {
+                          name: resolvedName,
+                          category: editRoleCategory,
+                          description: editRoleDesc.trim() || undefined,
+                        },
+                        `Role "${resolvedName}" updated.`,
+                        (msg) => setEditModalError(msg),
+                      );
+                      if (ok) {
+                        setEditModalOpen(false);
+                        setEditModalError(null);
+                      }
+                    }}
+                    className={primaryBtnCls}
+                  >
+                    {saving ? 'Saving...' : 'Save Info'}
                   </button>
                 </div>
               </div>

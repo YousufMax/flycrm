@@ -84,6 +84,9 @@ export default function AttendancePage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
+  const [attSearch, setAttSearch] = useState('');
+  const [attStatusFilter, setAttStatusFilter] = useState('ALL');
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -132,58 +135,74 @@ export default function AttendancePage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [canViewAllStaff, permsLoading]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData]);
+    if (!permsLoading) {
+      loadData();
+    }
+  }, [loadData, permsLoading]);
 
   const selectedEmp = employees.find((e) => e.id === selectedEmpId);
   const leaveEmp = employees.find((e) => e.id === leaveEmpId) ?? selectedEmp;
 
   const handleCheckIn = async () => {
-    if (!selectedEmp) return;
+    if (!selectedEmp || submitting) return;
     setError(null);
     setNotice(null);
-    const res = await fetch(`${API_BASE}/attendance/check-in`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        companyId: selectedEmp.companyId,
-        branchId: selectedEmp.branchId,
-        employeeId: selectedEmp.id,
-        geoLocation,
-      }),
-    });
-    if (res.ok) {
-      setNotice(`Checked in ${selectedEmp.fullName} successfully.`);
-      await loadData();
-    } else {
-      const data = await res.json().catch(() => null);
-      setError(data?.message ?? 'Check-in failed.');
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE}/attendance/check-in`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          companyId: selectedEmp.companyId,
+          branchId: selectedEmp.branchId,
+          employeeId: selectedEmp.id,
+          geoLocation: geoLocation.trim() || 'Office',
+        }),
+      });
+      if (res.ok) {
+        setNotice(`Checked in ${selectedEmp.fullName} successfully.`);
+        await loadData();
+      } else {
+        const data = await res.json().catch(() => null);
+        setError(data?.message ?? 'Check-in failed.');
+      }
+    } catch {
+      setError('Network error while recording check-in.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const handleCheckOut = async () => {
-    if (!selectedEmp) return;
+    if (!selectedEmp || submitting) return;
     setError(null);
     setNotice(null);
-    const res = await fetch(`${API_BASE}/attendance/check-out`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        companyId: selectedEmp.companyId,
-        employeeId: selectedEmp.id,
-      }),
-    });
-    if (res.ok) {
-      setNotice(`Checked out ${selectedEmp.fullName} successfully.`);
-      await loadData();
-    } else {
-      const data = await res.json().catch(() => null);
-      setError(data?.message ?? 'Check-out failed.');
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE}/attendance/check-out`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          companyId: selectedEmp.companyId,
+          employeeId: selectedEmp.id,
+        }),
+      });
+      if (res.ok) {
+        setNotice(`Checked out ${selectedEmp.fullName} successfully.`);
+        await loadData();
+      } else {
+        const data = await res.json().catch(() => null);
+        setError(data?.message ?? 'Check-out failed.');
+      }
+    } catch {
+      setError('Network error while recording check-out.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -218,30 +237,39 @@ export default function AttendancePage() {
       leaveType === '__CUSTOM__'
         ? customLeaveType.trim() || 'OTHER'
         : leaveType;
-    const res = await fetch(`${API_BASE}/attendance/leaves`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        companyId: leaveEmp.companyId,
-        employeeId: leaveEmp.id,
-        leaveType: resolvedLeaveType,
-        startDate,
-        endDate,
-        daysCount,
-        reason: reason.trim(),
-      }),
-    });
-    if (res.ok) {
-      setNotice(`Leave request submitted for ${leaveEmp.fullName} (${daysCount} day(s)).`);
-      setReason('');
-      setCustomLeaveType('');
-      setStartDate('');
-      setEndDate('');
-      await loadData();
-    } else {
-      const data = await res.json().catch(() => null);
-      setError(data?.message ?? 'Failed to submit leave request.');
+    if (submitting) return;
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE}/attendance/leaves`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          companyId: leaveEmp.companyId,
+          employeeId: leaveEmp.id,
+          leaveType: resolvedLeaveType,
+          startDate,
+          endDate,
+          daysCount,
+          reason: reason.trim(),
+        }),
+      });
+      if (res.ok) {
+        setNotice(`Leave request submitted for ${leaveEmp.fullName} (${daysCount} day(s)).`);
+        setLeaveType('CASUAL');
+        setReason('');
+        setCustomLeaveType('');
+        setStartDate('');
+        setEndDate('');
+        await loadData();
+      } else {
+        const data = await res.json().catch(() => null);
+        setError(data?.message ?? 'Failed to submit leave request.');
+      }
+    } catch {
+      setError('Network error while submitting leave request.');
+    } finally {
+      setSubmitting(false);
     }
   };
 

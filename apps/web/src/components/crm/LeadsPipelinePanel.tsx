@@ -125,9 +125,41 @@ export function LeadsPipelinePanel({
     }
   }, []);
 
+  const [serviceOptions, setServiceOptions] = useState<string[]>(PRESET_SERVICES);
+
   useEffect(() => {
     loadLeads();
   }, [loadLeads]);
+
+  useEffect(() => {
+    let active = true;
+    const loadServices = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/config-center/categories`, {
+          credentials: 'include',
+        });
+        if (!res.ok) return;
+        const rows = await res.json();
+        if (active && Array.isArray(rows) && rows.length > 0) {
+          const enabledNames = rows
+            .filter((r: { isEnabled?: boolean; name?: string }) => r.isEnabled !== false && r.name)
+            .map((r: { name: string }) => r.name);
+          if (enabledNames.length > 0) {
+            setServiceOptions(enabledNames);
+          }
+        }
+      } catch {
+        // keep preset fallback
+      }
+    };
+    loadServices();
+    const onUpdated = () => loadServices();
+    window.addEventListener('ff:categories-updated', onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('ff:categories-updated', onUpdated);
+    };
+  }, []);
 
   // Edit Lead Modal State
   const [editLead, setEditLead] = useState<LeadRow | null>(null);
@@ -157,7 +189,7 @@ export function LeadsPipelinePanel({
       setEditSource('__CUSTOM__');
       setEditCustomSource(lead.source);
     }
-    if (PRESET_SERVICES.includes(lead.serviceInterest)) {
+    if (serviceOptions.includes(lead.serviceInterest)) {
       setEditService(lead.serviceInterest);
       setEditCustomService('');
     } else {
@@ -835,7 +867,7 @@ export function LeadsPipelinePanel({
                   onChange={(e) => setEditService(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
                 >
-                  {PRESET_SERVICES.map((s) => (
+                  {serviceOptions.map((s) => (
                     <option key={s} value={s}>{s}</option>
                   ))}
                   <option value="__CUSTOM__">+ Custom Service...</option>

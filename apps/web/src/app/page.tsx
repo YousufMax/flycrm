@@ -338,7 +338,7 @@ export default function ManagementDashboardPage() {
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-2 lg:w-auto">
           <select
             aria-label="Filter by Branch"
             value={branchId}
@@ -348,7 +348,7 @@ export default function ManagementDashboardPage() {
               Boolean(ctx?.permissions?.some((p) => p.scope === 'BRANCH' && p.branchId))
             }
             onChange={(e) => setBranchId(e.target.value)}
-            className="h-8 rounded-xl border border-slate-200 bg-slate-50 px-2.5 font-semibold text-slate-700 disabled:opacity-60"
+            className="h-8 w-full min-w-0 max-w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 font-semibold text-slate-700 disabled:opacity-60 sm:w-auto"
           >
             <option value="ALL">{t.dash.allBranches}</option>
             {(branchOptions.length > 0 ? branchOptions : (kpis?.branches ?? [])).map((b) => (
@@ -357,23 +357,23 @@ export default function ManagementDashboardPage() {
               </option>
             ))}
           </select>
-          <label className="flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] font-semibold text-slate-500">
-            <span>{t.dash.from}</span>
+          <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] font-semibold text-slate-500 sm:flex-initial">
+            <span className="shrink-0">{t.dash.from}</span>
             <input
               type="date"
               value={dateFrom}
               onChange={(e) => setDateFrom(e.target.value)}
-              className="bg-transparent text-xs font-medium text-slate-700 outline-none"
+              className="min-w-0 flex-1 bg-transparent text-xs font-medium text-slate-700 outline-none sm:flex-initial"
               title="Filter From Date"
             />
           </label>
-          <label className="flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] font-semibold text-slate-500">
-            <span>{t.dash.to}</span>
+          <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] font-semibold text-slate-500 sm:flex-initial">
+            <span className="shrink-0">{t.dash.to}</span>
             <input
               type="date"
               value={dateTo}
               onChange={(e) => setDateTo(e.target.value)}
-              className="bg-transparent text-xs font-medium text-slate-700 outline-none"
+              className="min-w-0 flex-1 bg-transparent text-xs font-medium text-slate-700 outline-none sm:flex-initial"
               title="Filter To Date"
             />
           </label>

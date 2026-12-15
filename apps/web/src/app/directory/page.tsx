@@ -530,7 +530,14 @@ export default function EmployeeDirectoryPage() {
               <Plus className="h-3.5 w-3.5" />
               <span>Register</span>
             </Link>
-            <button type="button" onClick={loadDirectory} disabled={loading} className={secondaryBtnCls}>
+            <button
+              type="button"
+              onClick={loadDirectory}
+              disabled={loading}
+              aria-label="Refresh directory"
+              title="Refresh directory"
+              className={secondaryBtnCls}
+            >
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             </button>
           </div>
@@ -875,9 +882,13 @@ export default function EmployeeDirectoryPage() {
                             <EmployeeProfileCard
                               employeeName={selectedProfile.fullName}
                               employeeCode={selectedProfile.employeeCode}
-                              dateOfBirth={selectedProfile.onboarding?.dateOfBirth?.slice(0, 10) ?? 'N/A'}
+                              dateOfBirth={selectedProfile.joiningDate?.slice(0, 10) ?? 'N/A'}
                               branchCity={selectedProfile.branch?.name ?? 'Head Office'}
-                              nidOrPassport={selectedProfile.onboarding?.nidOrPassport ?? 'Verified'}
+                              nidOrPassport={
+                                selectedProfile.nomineeVerificationStatus === 'VERIFIED'
+                                  ? 'KYC Verified'
+                                  : 'KYC Pending'
+                              }
                               jobCategory={selectedProfile.jobCategory ?? selectedProfile.category}
                               position={selectedProfile.position ?? 'Staff'}
                               reportingManager={selectedProfile.reportingManagerName ?? 'Management'}
@@ -890,9 +901,14 @@ export default function EmployeeDirectoryPage() {
                               }
                               performance={{
                                 overallScore:
-                                  selectedProfile.employmentLevel === 'LEVEL_3' ? 94 : 88,
+                                  selectedProfile.employmentLevel === 'LEVEL_3'
+                                    ? 94
+                                    : selectedProfile.employmentLevel === 'LEVEL_2'
+                                      ? 88
+                                      : 82,
                                 attendanceRate: 96,
-                                targetCompletion: 90,
+                                targetCompletion:
+                                  selectedProfile.employmentLevel === 'LEVEL_3' ? 92 : 85,
                                 clientRating:
                                   selectedProfile.nomineeVerificationStatus === 'VERIFIED'
                                     ? '4.9 / 5'

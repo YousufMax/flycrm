@@ -139,7 +139,7 @@ export class EmployeesController {
         (s, c) => s + Number(c.commissionAmt ?? 0),
         0,
       );
-      const casePct = totalCases > 0 ? Math.round((completedCases / totalCases) * 100) : 85;
+      const casePct = totalCases > 0 ? Math.round((completedCases / totalCases) * 100) : 100;
       const scorePct = Math.min(100, Math.round(punctualityPct * 0.55 + casePct * 0.45));
       const grade =
         scorePct >= 90 ? 'A+' : scorePct >= 80 ? 'A' : scorePct >= 70 ? 'B+' : 'B';
@@ -353,7 +353,7 @@ export class EmployeesController {
       ['APPROVED', 'COMPLETED', 'DELIVERED'].includes(c.status),
     ).length;
     const caseCompletionPct =
-      myCases.length > 0 ? Math.round((completedCases / myCases.length) * 100) : 85;
+      myCases.length > 0 ? Math.round((completedCases / myCases.length) * 100) : 100;
     const scorePct = Math.min(
       100,
       Math.round(punctualityPct * 0.55 + caseCompletionPct * 0.45),

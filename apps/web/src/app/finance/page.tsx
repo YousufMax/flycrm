@@ -518,7 +518,7 @@ export default function FinancePage() {
         )}
       </div>
 
-      <div className="mb-6 flex gap-2 overflow-x-auto pb-1 md:flex-wrap print:hidden">
+      <div className="mb-6 flex flex-wrap gap-2 pb-1 print:hidden">
         {visibleFinanceTabs.map((item) => (
           <button
             key={item.id}

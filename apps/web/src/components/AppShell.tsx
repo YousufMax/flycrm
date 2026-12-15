@@ -69,7 +69,41 @@ function AppShellInner({
   const [orgOpen, setOrgOpen] = useState(true);
   const [accountOpen, setAccountOpen] = useState(false);
   const [avatarBroken, setAvatarBroken] = useState(false);
+  const [dynamicCategories, setDynamicCategories] = useState<
+    Array<{ code: string; name: string; isEnabled: boolean }> | null
+  >(null);
   const accountRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    const loadDynamicCategories = async () => {
+      try {
+        const res = await fetch(`${API_BASE}/config-center/categories`, {
+          credentials: 'include',
+        });
+        if (!res.ok) return;
+        const rows = await res.json();
+        if (active && Array.isArray(rows)) {
+          setDynamicCategories(
+            rows.map((r: { code: string; name: string; isEnabled?: boolean }) => ({
+              code: r.code,
+              name: r.name,
+              isEnabled: r.isEnabled !== false,
+            })),
+          );
+        }
+      } catch {
+        // fall back to static service list if offline
+      }
+    };
+    loadDynamicCategories();
+    const onUpdated = () => loadDynamicCategories();
+    window.addEventListener('ff:categories-updated', onUpdated);
+    return () => {
+      active = false;
+      window.removeEventListener('ff:categories-updated', onUpdated);
+    };
+  }, []);
 
   useEffect(() => {
     setAvatarBroken(false);
@@ -104,6 +138,68 @@ function AppShellInner({
     router.push('/login');
   };
 
+  const defaultServiceItems: Array<{
+    href: string;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: string;
+    catCode?: string;
+    resources?: string[];
+  }> = [
+    { href: '/travel-ops?category=TOURIST_VISA', label: t.svcTouristVisa, icon: Plane, catCode: 'TOURIST_VISA', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+    { href: '/travel-ops?category=TOUR_PACKAGE', label: t.svcTourPackage, icon: Palmtree, catCode: 'TOUR_PACKAGE', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+    { href: '/travel-ops?category=INTERNATIONAL_STUDY', label: t.svcIntlStudy, icon: GraduationCap, catCode: 'INTERNATIONAL_STUDY', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+    { href: '/travel-ops?category=DIGITAL_PRODUCTS', label: t.svcDigitalProducts, icon: Cpu, catCode: 'DIGITAL_PRODUCTS', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+    { href: '/travel-ops?category=FAMILY_VISA', label: t.svcFamilyVisa, icon: HeartHandshake, catCode: 'FAMILY_VISA', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+    { href: '/travel-ops?category=AIRPORT_PICKUPS', label: t.svcAirportPickups, icon: CarFront, catCode: 'AIRPORT_PICKUPS', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+    { href: '/travel-ops?category=ATTRACTION_TOUR', label: t.svcAttractionTour, icon: Ticket, catCode: 'ATTRACTION_TOUR', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+    { href: '/travel-ops?category=FOREIGN_MEDICAL', label: t.svcForeignMedical, icon: Stethoscope, catCode: 'FOREIGN_MEDICAL', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+    { href: '/travel-ops?category=PARTNERSHIP', label: t.svcPartnership, icon: Handshake, catCode: 'PARTNERSHIP', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+    { href: '/travel-ops?category=HOTEL_RESERVATION', label: t.svcHotelReservation, icon: Building2, catCode: 'HOTEL_RESERVATION', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+    { href: '/travel-ops?category=AIR_TICKET', label: t.svcAirTicket, icon: Ticket, catCode: 'AIR_TICKET', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+  ];
+
+  const categoryIconMap: Record<string, React.ComponentType<{ className?: string }>> = {
+    TOURIST_VISA: Plane,
+    TOUR_PACKAGE: Palmtree,
+    INTERNATIONAL_STUDY: GraduationCap,
+    DIGITAL_PRODUCTS: Cpu,
+    FAMILY_VISA: HeartHandshake,
+    AIRPORT_PICKUPS: CarFront,
+    ATTRACTION_TOUR: Ticket,
+    FOREIGN_MEDICAL: Stethoscope,
+    PARTNERSHIP: Handshake,
+    HOTEL_RESERVATION: Building2,
+    AIR_TICKET: Ticket,
+  };
+
+  const categoryLabelMap: Record<string, string> = {
+    TOURIST_VISA: t.svcTouristVisa,
+    TOUR_PACKAGE: t.svcTourPackage,
+    INTERNATIONAL_STUDY: t.svcIntlStudy,
+    DIGITAL_PRODUCTS: t.svcDigitalProducts,
+    FAMILY_VISA: t.svcFamilyVisa,
+    AIRPORT_PICKUPS: t.svcAirportPickups,
+    ATTRACTION_TOUR: t.svcAttractionTour,
+    FOREIGN_MEDICAL: t.svcForeignMedical,
+    PARTNERSHIP: t.svcPartnership,
+    HOTEL_RESERVATION: t.svcHotelReservation,
+    AIR_TICKET: t.svcAirTicket,
+  };
+
+  const dynamicServiceItems =
+    dynamicCategories !== null
+      ? dynamicCategories
+          .filter((c) => c.isEnabled)
+          .map((c) => ({
+            href: `/travel-ops?category=${encodeURIComponent(c.code)}`,
+            label: categoryLabelMap[c.code] ?? c.name,
+            icon: categoryIconMap[c.code] ?? Briefcase,
+            catCode: c.code,
+            resources: ['crm', 'sales', 'customers', 'travel_ops'],
+          }))
+      : defaultServiceItems;
+
   const navGroups: Array<{
     label?: string;
     items: Array<{
@@ -127,19 +223,7 @@ function AppShellInner({
     },
     {
       label: t.servicesSection,
-      items: [
-        { href: '/travel-ops?category=TOURIST_VISA', label: t.svcTouristVisa, icon: Plane, catCode: 'TOURIST_VISA', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/travel-ops?category=TOUR_PACKAGE', label: t.svcTourPackage, icon: Palmtree, catCode: 'TOUR_PACKAGE', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/travel-ops?category=INTERNATIONAL_STUDY', label: t.svcIntlStudy, icon: GraduationCap, catCode: 'INTERNATIONAL_STUDY', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/travel-ops?category=DIGITAL_PRODUCTS', label: t.svcDigitalProducts, icon: Cpu, catCode: 'DIGITAL_PRODUCTS', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/travel-ops?category=FAMILY_VISA', label: t.svcFamilyVisa, icon: HeartHandshake, catCode: 'FAMILY_VISA', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/travel-ops?category=AIRPORT_PICKUPS', label: t.svcAirportPickups, icon: CarFront, catCode: 'AIRPORT_PICKUPS', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/travel-ops?category=ATTRACTION_TOUR', label: t.svcAttractionTour, icon: Ticket, catCode: 'ATTRACTION_TOUR', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/travel-ops?category=FOREIGN_MEDICAL', label: t.svcForeignMedical, icon: Stethoscope, catCode: 'FOREIGN_MEDICAL', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/travel-ops?category=PARTNERSHIP', label: t.svcPartnership, icon: Handshake, catCode: 'PARTNERSHIP', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/travel-ops?category=HOTEL_RESERVATION', label: t.svcHotelReservation, icon: Building2, catCode: 'HOTEL_RESERVATION', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/travel-ops?category=AIR_TICKET', label: t.svcAirTicket, icon: Ticket, catCode: 'AIR_TICKET', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-      ],
+      items: dynamicServiceItems,
     },
     {
       label: t.orgPortalsSection,
@@ -487,7 +571,7 @@ function AppShellInner({
     <div className="flex h-screen w-full overflow-hidden bg-[#f8fafc] text-slate-900">
       <aside
         className={cn(
-          'hidden h-full shrink-0 flex-col border-r border-slate-200/80 bg-[#FBFBFD]/95 backdrop-blur-xl transition-[width] duration-200 md:flex',
+          'hidden h-full shrink-0 flex-col border-r border-slate-200/80 bg-[#FBFBFD]/95 backdrop-blur-xl transition-[width] duration-200 lg:flex',
           collapsed ? 'w-[68px]' : 'w-[252px]',
         )}
       >
@@ -499,7 +583,7 @@ function AppShellInner({
           <div className="flex min-w-0 flex-1 items-center gap-2">
             <IconButton
               label="Open navigation"
-              className="shrink-0 md:hidden"
+              className="shrink-0 lg:hidden"
               onClick={() => setDrawerOpen(true)}
             >
               <Menu />

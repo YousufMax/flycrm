@@ -1,4 +1,17 @@
-import { Body, Controller, Get, NotFoundException, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  ConflictException,
+  Controller,
+  Get,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+  Query,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionAction } from '@fly-foreign/shared';
 import { Request } from 'express';
@@ -185,14 +198,37 @@ export class AttendanceController {
       employeeId = employeeId || emp.id;
       companyId = companyId || emp.companyId;
     }
+    const start = new Date(body.startDate);
+    const end = new Date(body.endDate);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) {
+      throw new BadRequestException('Invalid start or end date.');
+    }
+    if (end.getTime() < start.getTime()) {
+      throw new BadRequestException('End date cannot be earlier than start date.');
+    }
+    const overlapping = await this.prisma.leaveRequest.findFirst({
+      where: {
+        tenantId: req.user.tenantId,
+        employeeId,
+        status: { in: ['PENDING', 'APPROVED'] },
+        startDate: { lte: end },
+        endDate: { gte: start },
+      },
+      select: { id: true, status: true },
+    });
+    if (overlapping) {
+      throw new ConflictException(
+        `An overlapping ${overlapping.status.toLowerCase()} leave request already exists for these dates.`,
+      );
+    }
     return this.prisma.leaveRequest.create({
       data: {
         tenantId: req.user.tenantId,
         companyId,
         employeeId,
         leaveType: body.leaveType,
-        startDate: new Date(body.startDate),
-        endDate: new Date(body.endDate),
+        startDate: start,
+        endDate: end,
         daysCount: body.daysCount,
         reason: body.reason,
       },
@@ -214,7 +250,10 @@ export class AttendanceController {
       where: { id },
       data: {
         status: body.status,
-        approvedBy: body.status === 'APPROVED' ? req.user.userId : null,
+        approvedBy:
+          body.status === 'APPROVED' || body.status === 'REJECTED'
+            ? req.user.userId
+            : null,
       },
     });
   }

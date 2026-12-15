@@ -202,6 +202,7 @@ export default function EmployeesAdminPage() {
   const [contractTypes, setContractTypes] = useState<ContractType[]>([]);
   const [expiring, setExpiring] = useState<EmployeeSummary[]>([]);
   const [expiringOpen, setExpiringOpen] = useState(false);
+  const [empSearch, setEmpSearch] = useState('');
 
   const fmtEmpEnum = (v?: string | null) =>
     (v ?? '')
@@ -333,28 +334,35 @@ export default function EmployeesAdminPage() {
     successText?: string,
   ) => {
     setBannerMsg(null);
-    const res = await fetch(`${API_BASE}${url}`, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-    });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setBannerMsg({
-        type: 'err',
-        text: typeof json.message === 'string' ? json.message : JSON.stringify(json.message ?? 'Action failed'),
+    try {
+      const res = await fetch(`${API_BASE}${url}`, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: body !== undefined ? JSON.stringify(body) : undefined,
       });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = Array.isArray(json.message)
+          ? json.message.join(', ')
+          : typeof json.message === 'string' && json.message.trim()
+            ? json.message
+            : 'Operation failed. Please check your inputs.';
+        setBannerMsg({ type: 'err', text: msg });
+        return false;
+      }
+      if (successText) {
+        setBannerMsg({ type: 'ok', text: successText });
+      }
+      await loadAll();
+      if (selectedEmp) {
+        await loadEmployeeDetail(selectedEmp.id);
+      }
+      return true;
+    } catch {
+      setBannerMsg({ type: 'err', text: 'Network error while communicating with server.' });
       return false;
     }
-    if (successText) {
-      setBannerMsg({ type: 'ok', text: successText });
-    }
-    await loadAll();
-    if (selectedEmp) {
-      await loadEmployeeDetail(selectedEmp.id);
-    }
-    return true;
   };
 
   if (authError) {
@@ -482,18 +490,43 @@ export default function EmployeesAdminPage() {
         {/* TAB 1: EMPLOYEES & COMPENSATION */}
         {tab === 'employees' && (
           <div className="grid gap-5 lg:grid-cols-12">
-            <div className="space-y-3 lg:col-span-5">
-              <h2 className="text-sm font-bold text-slate-800">Registered Employees</h2>
+            <div className="min-w-0 space-y-3 lg:col-span-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold text-slate-800">Registered Employees</h2>
+                <input
+                  value={empSearch}
+                  onChange={(e) => setEmpSearch(e.target.value)}
+                  placeholder="Search name, ID, branch..."
+                  className="h-8 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 outline-none focus:border-[#E2136E] sm:w-52"
+                />
+              </div>
               {employees.length === 0 ? (
                 <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500">
                   No approved employees yet. Approve a submission from the Onboarding Queue tab to create an employee profile.
                 </div>
               ) : (
-                employees.map((emp) => (
+                <div className="max-h-[680px] space-y-2.5 overflow-y-auto pr-1">
+                {employees
+                  .filter((emp) => {
+                    const q = empSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      emp.fullName.toLowerCase().includes(q) ||
+                      emp.employeeCode.toLowerCase().includes(q) ||
+                      (emp.branch?.name ?? '').toLowerCase().includes(q) ||
+                      (emp.position ?? '').toLowerCase().includes(q)
+                    );
+                  })
+                  .map((emp) => (
                   <button
                     key={emp.id}
                     type="button"
-                    onClick={() => loadEmployeeDetail(emp.id)}
+                    onClick={() => {
+                      setAllowTitle('');
+                      setAllowAmount('');
+                      setBannerMsg(null);
+                      loadEmployeeDetail(emp.id);
+                    }}
                     className={`w-full rounded-2xl border p-4 text-left transition ${
                       selectedEmp?.id === emp.id
                         ? 'border-[#E2136E] bg-[#E2136E]/5 shadow-sm'
@@ -517,7 +550,8 @@ export default function EmployeesAdminPage() {
                       <span>• Nominee: {fmtEmpEnum(emp.nomineeVerificationStatus)}</span>
                     </div>
                   </button>
-                ))
+                ))}
+                </div>
               )}
             </div>
 
@@ -638,9 +672,9 @@ export default function EmployeesAdminPage() {
                         onClick={() => {
                           if (!quickRoleId || !selectedEmp.userId) return;
                           apiAction(
-                            `/rbac/users/${selectedEmp.userId}/roles`,
+                            `/rbac/assignments`,
                             'POST',
-                            { roleId: quickRoleId, branchId: selectedEmp.branchId },
+                            { userId: selectedEmp.userId, roleId: quickRoleId, branchId: selectedEmp.branchId },
                             `Assigned new role to ${selectedEmp.fullName}.`,
                           );
                           setQuickRoleId('');
@@ -968,7 +1002,11 @@ export default function EmployeesAdminPage() {
                     <Button
                       size="sm"
                       className="bg-slate-900 text-xs text-white hover:bg-slate-800"
-                      onClick={() =>
+                      onClick={() => {
+                        if (contractTypes.length > 0 && !contractTypeId) {
+                          setBannerMsg({ type: 'err', text: 'Please select a Contract Type before assigning.' });
+                          return;
+                        }
                         apiAction(
                           `/employees/${selectedEmp.id}/contracts`,
                           'POST',
@@ -981,8 +1019,8 @@ export default function EmployeesAdminPage() {
                             notes: contractNotes || undefined,
                           },
                           'Contract progression updated & logged.',
-                        )
-                      }
+                        );
+                      }}
                     >
                       Assign / Progress Contract
                     </Button>
@@ -1016,7 +1054,11 @@ export default function EmployeesAdminPage() {
                             key={st}
                             size="sm"
                             variant={selectedEmp.nomineeVerificationStatus === st ? 'default' : 'outline'}
-                            className="h-7 text-[11px]"
+                            className={`h-7 text-[11px] ${
+                              selectedEmp.nomineeVerificationStatus === st
+                                ? 'bg-slate-900 text-white hover:bg-slate-800'
+                                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                            }`}
                             onClick={() =>
                               apiAction(
                                 `/employees/${selectedEmp.id}/nominee-verification`,

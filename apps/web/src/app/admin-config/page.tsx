@@ -150,6 +150,7 @@ export default function AdminConfigPage() {
         setCatDesc('');
         setNotice(`Business category "${resolvedName}" saved.`);
         await loadCategories();
+        window.dispatchEvent(new CustomEvent('ff:categories-updated'));
       } else {
         setError(data?.message ?? 'Failed to add business category.');
       }
@@ -175,6 +176,7 @@ export default function AdminConfigPage() {
       if (res.ok) {
         setNotice(`Category "${cat.name}" ${!cat.isEnabled ? 'enabled' : 'disabled'}.`);
         await loadCategories();
+        window.dispatchEvent(new CustomEvent('ff:categories-updated'));
       } else {
         const d = await res.json().catch(() => ({}));
         setError(d?.message ?? 'Failed to update category status.');

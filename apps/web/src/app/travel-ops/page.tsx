@@ -1762,7 +1762,7 @@ function TravelOpsInner() {
 
       {/* Service Files Table (Desktop) */}
       <div className="hidden overflow-visible rounded-2xl border border-slate-200 bg-white shadow-sm md:block print:hidden">
-        <div className="overflow-x-auto md:overflow-visible">
+        <div className="overflow-x-auto xl:overflow-visible">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>

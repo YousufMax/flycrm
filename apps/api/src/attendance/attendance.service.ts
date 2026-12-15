@@ -1,4 +1,8 @@
-import { Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+} from '@nestjs/common';
 import { getTimezoneOffsetMinutes } from '../common/dhaka-time.util';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -159,6 +163,13 @@ export class AttendanceService {
       new Date(checkInAt.getTime() + tzOffsetMinutes * 60000).toISOString().slice(0, 10),
     );
 
+    const existing = await this.prisma.attendanceRecord.findUnique({
+      where: { employeeId_workDate: { employeeId, workDate } },
+    });
+    if (existing?.checkInAt) {
+      throw new ConflictException('Employee is already checked in for today.');
+    }
+
     return this.prisma.attendanceRecord.upsert({
       where: {
         employeeId_workDate: { employeeId, workDate },
@@ -209,18 +220,13 @@ export class AttendanceService {
     const existing = await this.prisma.attendanceRecord.findUnique({
       where: { employeeId_workDate: { employeeId, workDate } },
     });
-    if (!existing || existing.tenantId !== tenantId) {
-      return this.prisma.attendanceRecord.create({
-        data: {
-          tenantId,
-          companyId,
-          branchId: emp?.branchId ?? companyId,
-          employeeId,
-          workDate,
-          checkOutAt,
-          status: 'HALF_DAY',
-        },
-      });
+    if (!existing || existing.tenantId !== tenantId || !existing.checkInAt) {
+      throw new BadRequestException(
+        'No active check-in found for today. Please record check-in first.',
+      );
+    }
+    if (existing.checkOutAt) {
+      throw new ConflictException('Employee is already checked out for today.');
     }
 
     const policy = await this.prisma.attendancePolicy.findFirst({
