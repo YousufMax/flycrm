@@ -285,9 +285,25 @@ export async function downloadPaymentLedgerPdf(input: PaymentLedgerPdfInput) {
     doc.text('Current Due:', rx, cardY + 23);
     doc.text(`BDT ${input.outstandingDue.toLocaleString()}`, pageW - margin - 5, cardY + 23, { align: 'right' });
 
-    // Installment Running Ledger Table
+    // Installment Running Ledger Table (summarize earlier rows if > 11 so totals never diverge)
     const tblY = 95;
-    const displayRows = input.rows.slice(0, 11);
+    let displayRows = input.rows;
+    if (input.rows.length > 11) {
+      const earlier = input.rows.slice(0, input.rows.length - 10);
+      const recent = input.rows.slice(-10);
+      const earlierPaid = earlier.reduce((s, r) => s + r.paidAmount, 0);
+      const summaryRow = {
+        installmentNo: earlier.length,
+        invoiceNumber: earlier[0]?.invoiceNumber ?? 'SUMMARY',
+        dateStr: `Earlier #1-#${earlier.length}`,
+        method: 'SUM',
+        referenceNo: `${earlier.length} installments`,
+        previousDue: earlier[0]?.previousDue ?? 0,
+        paidAmount: earlierPaid,
+        balanceAfter: earlier[earlier.length - 1]?.balanceAfter ?? 0,
+      };
+      displayRows = [summaryRow, ...recent];
+    }
     const rowH = 9.5;
     const tblH = 11 + Math.max(1, displayRows.length) * rowH;
 
@@ -320,29 +336,29 @@ export async function downloadPaymentLedgerPdf(input: PaymentLedgerPdfInput) {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8);
         doc.setTextColor(15, 23, 42);
-        doc.text(`#${r.installmentNo}`, margin + 4, ry);
+        doc.text(r.method === 'SUM' ? 'SUM' : `#${r.installmentNo}`, margin + 4, ry);
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.8);
         doc.setTextColor(51, 65, 85);
-        const desc = `${r.dateStr} • ${r.method}${r.referenceNo ? ` (${r.referenceNo})` : ''}`;
+        const desc = `${r.dateStr} - ${r.method === 'SUM' ? 'Summary' : r.method}${r.referenceNo ? ` (${r.referenceNo})` : ''}`;
         doc.text(doc.splitTextToSize(desc, 68)[0] ?? '', margin + 13, ry);
 
         doc.setFont('helvetica', 'normal');
         doc.setTextColor(100, 116, 139);
-        doc.text(`৳${r.previousDue.toLocaleString()}`, margin + 104, ry, { align: 'right' });
+        doc.text(`BDT ${r.previousDue.toLocaleString()}`, margin + 104, ry, { align: 'right' });
 
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(5, 150, 105);
-        doc.text(`+৳${r.paidAmount.toLocaleString()}`, margin + 138, ry, { align: 'right' });
+        doc.text(`+BDT ${r.paidAmount.toLocaleString()}`, margin + 138, ry, { align: 'right' });
 
         doc.setFont('helvetica', 'bold');
         if (r.balanceAfter <= 0) {
           doc.setTextColor(5, 150, 105);
-          doc.text('৳0 (PAID)', pageW - margin - 5, ry, { align: 'right' });
+          doc.text('BDT 0 (PAID)', pageW - margin - 5, ry, { align: 'right' });
         } else {
           doc.setTextColor(225, 29, 72);
-          doc.text(`৳${r.balanceAfter.toLocaleString()}`, pageW - margin - 5, ry, { align: 'right' });
+          doc.text(`BDT ${r.balanceAfter.toLocaleString()}`, pageW - margin - 5, ry, { align: 'right' });
         }
         ry += rowH;
       });

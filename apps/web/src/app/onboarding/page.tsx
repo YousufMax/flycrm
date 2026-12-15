@@ -593,27 +593,19 @@ export default function OnboardingPage() {
       }
 
       const errJson = await res.json().catch(() => ({}));
-      if (res.status === 400 || res.status === 409) {
-        setFormError(
-          typeof errJson.message === 'string'
-            ? errJson.message
-            : 'Validation failed. Please check all required fields.',
-        );
-        return;
-      }
+      setFormError(
+        typeof errJson.message === 'string'
+          ? errJson.message
+          : `Registration could not be saved (HTTP ${res.status}). Your draft is preserved — please retry.`,
+      );
+      return;
     } catch {
-      // API/DB offline fallback handled below
+      setFormError(
+        'Network or server error while submitting registration. Your draft is safely preserved — please try again.',
+      );
     } finally {
       setIsSubmitting(false);
     }
-
-    // Fallback preview when PostgreSQL is not running locally yet
-    const prefix = isAgentRole ? 'FF-AGT' : 'FF-EMP';
-    const rand = Math.floor(1000 + Math.random() * 9000);
-    setProvisionalId(`${prefix}-${new Date().getFullYear()}-${rand}`);
-    setPersistedToDb(false);
-    try { localStorage.removeItem(DRAFT_KEY); } catch {}
-    setIsCompleted(true);
   };
 
   const renderEmergencyCard = (

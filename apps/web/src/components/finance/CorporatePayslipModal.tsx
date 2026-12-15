@@ -46,7 +46,7 @@ export function CorporatePayslipModal({
     slip.basicSalary + slip.performanceAllowance + (slip.customBonus ?? 0);
   const totalDeductions =
     slip.advanceDeduction + (slip.customDeduction ?? 0);
-  const isPaid = slip.status === 'PAID' || slip.status === 'APPROVED';
+  const isPaid = slip.status === 'PAID' || Boolean(slip.paidAt);
   const slipNo = `FF-PAY-${slip.periodMonth}-${slip.employeeCode.replace(/[^A-Z0-9]/gi, '').slice(-4)}`;
 
   const handlePrint = async () => {
@@ -70,10 +70,13 @@ export function CorporatePayslipModal({
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Official Corporate Payslip"
       onKeyDown={(e) => {
         if (e.key === 'Escape') onClose();
       }}
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/65 p-4 backdrop-blur-xs print:static print:bg-white print:p-0"
+      className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto bg-slate-900/65 p-4 pt-16 backdrop-blur-xs print:static print:bg-white print:p-0"
     >
       <div className="relative my-4 w-full max-w-2xl overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl print:my-0 print:max-w-none print:rounded-none print:border-0 print:shadow-none">
         {/* Top Brand Accent Bar */}

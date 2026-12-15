@@ -40,4 +40,16 @@ describe('evaluateAttendance', () => {
     expect(res.lateMinutes).toBe(0);
     expect(res.overtimeMinutes).toBe(240); // 5h - 1h break = 4h
   });
+
+  it('evaluates Asia/Dhaka (+06:00) check-in & check-out against branch local hours', () => {
+    // Thursday 2026-12-03 10:05 Asia/Dhaka (04:05 UTC) to 20:00 Asia/Dhaka (14:00 UTC)
+    const checkIn = new Date('2026-12-03T04:05:00Z');
+    const checkOut = new Date('2026-12-03T14:00:00Z');
+    const res = evaluateAttendance(checkIn, checkOut, defaultPolicy, false, 360);
+
+    expect(res.status).toBe('PRESENT');
+    expect(res.lateMinutes).toBe(0);
+    expect(res.earlyLeaveMinutes).toBe(0);
+    expect(res.workedMinutes).toBe(535); // 9h55m - 60m break
+  });
 });

@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { IsOptional, IsString, Length, MinLength } from 'class-validator';
 import { Request, Response } from 'express';
 import { JwtAuthGuard } from './auth.guard';
@@ -45,6 +46,7 @@ export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Post('login')
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   @HttpCode(HttpStatus.OK)
   async login(
     @Body() body: LoginRequestDto,

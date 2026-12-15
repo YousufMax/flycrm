@@ -523,11 +523,40 @@ export class OnboardingService {
       throw new NotFoundException('Onboarding application not found');
     }
 
+    if (file.size > 5 * 1024 * 1024) {
+      throw new BadRequestException('Uploaded document exceeds 5 MB limit');
+    }
+    const allowedMimes = new Set([
+      'application/pdf',
+      'image/jpeg',
+      'image/jpg',
+      'image/png',
+      'image/webp',
+    ]);
+    if (!allowedMimes.has((file.mimetype || '').toLowerCase())) {
+      throw new BadRequestException('Only PDF, JPEG, PNG, or WEBP files are allowed');
+    }
+    const b = file.buffer;
+    const isPdf = b.length >= 4 && b.subarray(0, 4).toString('ascii') === '%PDF';
+    const isJpeg = b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+    const isPng =
+      b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+    const isWebp =
+      b.length >= 12 &&
+      b.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      b.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!isPdf && !isJpeg && !isPng && !isWebp) {
+      throw new BadRequestException('Invalid file signature: must be a valid PDF, JPEG, PNG, or WEBP');
+    }
+
     const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
     const relKey = path
       .join(onboarding.tenantId, onboarding.id, `${Date.now()}_${safeName}`)
       .replace(/\\/g, '/');
     const absPath = path.resolve(DOCUMENTS_UPLOAD_ROOT, relKey);
+    if (!absPath.startsWith(DOCUMENTS_UPLOAD_ROOT + path.sep)) {
+      throw new BadRequestException('Invalid upload path');
+    }
     fs.mkdirSync(path.dirname(absPath), { recursive: true });
     fs.writeFileSync(absPath, file.buffer);
 

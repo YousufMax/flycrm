@@ -10,13 +10,14 @@ import {
   Post,
   Query,
   Req,
+  Res,
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionAction } from '@fly-foreign/shared';
 import { Prisma } from '@prisma/client';
 import { randomBytes, randomUUID } from 'crypto';
-import { Request } from 'express';
+import { Request, Response } from 'express';
 import { AuditService } from '../audit/audit.service';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
@@ -349,7 +350,7 @@ export class FinanceController {
           payments: true,
         },
         orderBy: { createdAt: 'desc' },
-        take: 100,
+        take: 500,
       }),
       this.prisma.branch.findMany({
         where: { tenantId: req.user.tenantId },
@@ -398,7 +399,7 @@ export class FinanceController {
     const tax = new Prisma.Decimal(body.taxAmount ?? '0');
     const paid = new Prisma.Decimal(body.paidAmount ?? '0');
     const total = sub.sub(disc).add(tax);
-    const invoiceNumber = `FF-INV-${new Date().getFullYear()}-${Date.now().toString().slice(-6)}`;
+    const invoiceNumber = `FF-INV-${new Date().getFullYear()}-${randomBytes(4).toString('hex').toUpperCase()}`;
 
     return this.prisma.$transaction(async (tx) => {
       const created = await tx.invoice.create({
@@ -457,6 +458,22 @@ export class FinanceController {
       id,
       body.dataUrl,
     );
+  }
+
+  @Get('invoices/:id/payment-slip/:fileName')
+  @RequirePermission('invoices', PermissionAction.VIEW)
+  async getPaymentSlip(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Param('fileName') fileName: string,
+    @Res() res: Response,
+  ) {
+    const filePath = await this.financeService.getPaymentSlipFile(
+      req.user.tenantId,
+      id,
+      fileName,
+    );
+    return res.sendFile(filePath);
   }
 
   @Post('payments')
@@ -954,9 +971,15 @@ export class FinanceController {
     if (!['APPROVED', 'PAID', 'REJECTED'].includes(nextStatus)) {
       throw new BadRequestException('Invalid benefit claim status.');
     }
-    const alreadyPaid = claim.status === 'PAID';
-    const updated = await this.prisma.benefitClaim.update({
-      where: { id: claim.id },
+    const updated = await this.prisma.benefitClaim.findFirst({
+      where: { id: claim.id, tenantId: req.user.tenantId },
+    });
+    const transitionResult = await this.prisma.benefitClaim.updateMany({
+      where: {
+        id: claim.id,
+        tenantId: req.user.tenantId,
+        ...(nextStatus === 'PAID' ? { status: { not: 'PAID' } } : {}),
+      },
       data: {
         status: nextStatus,
         ...(nextStatus === 'APPROVED' || nextStatus === 'PAID'
@@ -965,9 +988,11 @@ export class FinanceController {
         ...(body.notes !== undefined ? { notes: body.notes } : {}),
       },
     });
+    const latestClaim =
+      (await this.prisma.benefitClaim.findUnique({ where: { id: claim.id } })) ?? updated ?? claim;
 
     const amt = Number(claim.amount ?? 0);
-    if (nextStatus === 'PAID' && !alreadyPaid && amt > 0) {
+    if (nextStatus === 'PAID' && transitionResult.count === 1 && amt > 0) {
       const companyId = claim.employee.companyId;
       const [cashAcc, benAcc] = await Promise.all([
         this.prisma.account.upsert({
@@ -1004,7 +1029,7 @@ export class FinanceController {
       });
     }
 
-    return { ...updated, claimedAmount: String(updated.amount) };
+    return { ...latestClaim, claimedAmount: String(latestClaim.amount) };
   }
 
   @Post('payroll/generate')
@@ -1203,31 +1228,40 @@ export class FinanceController {
         'Please approve the payroll run before paying salaries.',
       );
     }
-    const existingSnap = (item.policySnapshot ?? {}) as Record<string, unknown>;
-    const alreadyPaid = existingSnap.payoutStatus === 'PAID';
     const method = (body.paymentMethod || 'BANK_TRANSFER').trim().toUpperCase();
     const paidAtIso =
       body.paidDate && /^\d{4}-\d{2}-\d{2}$/.test(body.paidDate.trim())
         ? `${body.paidDate.trim()}T12:00:00.000Z`
         : new Date().toISOString();
 
-    const nextSnap = {
-      ...existingSnap,
-      salaryForMonth: item.payrollRun.periodMonth,
-      payoutStatus: 'PAID',
-      paymentMethod: method,
-      referenceNo: (body.referenceNo || '').trim() || `SAL-${item.payrollRun.periodMonth}-${Date.now().toString().slice(-4)}`,
-      remarks: (body.remarks || '').trim() || null,
-      paidAt: paidAtIso,
-      paidBy: req.user.username || req.user.userId,
-    };
-
-    const updated = await this.prisma.payrollItem.update({
-      where: { id: item.id },
-      data: {
-        policySnapshot: nextSnap as unknown as Prisma.InputJsonValue,
-      },
-      include: { payrollRun: true },
+    const { updated, wasFirstPayout, nextSnap } = await this.prisma.$transaction(async (tx) => {
+      const freshItem = await tx.payrollItem.findUnique({
+        where: { id: item.id },
+        include: { payrollRun: true },
+      });
+      if (!freshItem) throw new NotFoundException('Payroll item not found');
+      const freshSnap = (freshItem.policySnapshot ?? {}) as Record<string, unknown>;
+      const firstTime = freshSnap.payoutStatus !== 'PAID';
+      const nextSnap = {
+        ...freshSnap,
+        salaryForMonth: freshItem.payrollRun.periodMonth,
+        payoutStatus: 'PAID',
+        paymentMethod: method,
+        referenceNo:
+          (body.referenceNo || '').trim() ||
+          `SAL-${freshItem.payrollRun.periodMonth}-${randomBytes(3).toString('hex').toUpperCase()}`,
+        remarks: (body.remarks || '').trim() || null,
+        paidAt: freshSnap.paidAt ?? paidAtIso,
+        paidBy: req.user.username || req.user.userId,
+      };
+      const saved = await tx.payrollItem.update({
+        where: { id: freshItem.id },
+        data: {
+          policySnapshot: nextSnap as unknown as Prisma.InputJsonValue,
+        },
+        include: { payrollRun: true },
+      });
+      return { updated: saved, wasFirstPayout: firstTime, nextSnap };
     });
 
     const emp = await this.prisma.employeeProfile.findUnique({
@@ -1237,7 +1271,7 @@ export class FinanceController {
 
     // Auto-post balanced Double-Entry GL Expense for first-time payout
     const netAmt = Number(item.netPayable ?? 0);
-    if (!alreadyPaid && netAmt > 0) {
+    if (wasFirstPayout && netAmt > 0) {
       const companyId = item.payrollRun.companyId;
       const cashCode = `1010-${method.replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'CASH'}`;
       const [cashAcc, salAcc] = await Promise.all([
@@ -1385,14 +1419,16 @@ export class FinanceController {
         'Cannot settle commission for a refunded service case.',
       );
     }
-    const updated = await this.prisma.commissionSnapshot.update({
-      where: { id: snap.id },
+    const settled = await this.prisma.commissionSnapshot.updateMany({
+      where: { id: snap.id, tenantId: req.user.tenantId, status: { notIn: ['SETTLED', 'VOIDED'] } },
       data: { status: 'SETTLED' },
     });
+    const updated =
+      (await this.prisma.commissionSnapshot.findUnique({ where: { id: snap.id } })) ?? snap;
 
     // Auto-post balanced Double-Entry GL Expense when settling for the first time
     const amt = Number(snap.commissionAmt ?? 0);
-    if (snap.status !== 'SETTLED' && amt > 0 && snap.serviceCase?.companyId) {
+    if (settled.count === 1 && amt > 0 && snap.serviceCase?.companyId) {
       const companyId = snap.serviceCase.companyId;
       const method = (body?.paymentMethod || 'CASH').trim().toUpperCase();
       const cashCode = `1010-${method.replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'CASH'}`;
@@ -1545,13 +1581,31 @@ export class FinanceController {
     ]);
 
     const result = await this.prisma.$transaction(async (tx) => {
+      const freshInvoice = await tx.invoice.findFirst({
+        where: { id, tenantId: req.user.tenantId },
+      });
+      if (!freshInvoice) throw new NotFoundException('Invoice not found');
+      if (freshInvoice.isCancelled || freshInvoice.status === 'REFUNDED') {
+        throw new BadRequestException('This invoice is already refunded or cancelled.');
+      }
+      if (kind === 'REFUND' && amt.gt(freshInvoice.paidAmount)) {
+        throw new BadRequestException(
+          `Refund amount (${amt.toFixed(2)}) cannot exceed confirmed paid amount (${freshInvoice.paidAmount.toFixed(2)}).`,
+        );
+      }
+      if (kind !== 'REFUND' && amt.gt(freshInvoice.totalAmount)) {
+        throw new BadRequestException(
+          `Credit note amount (${amt.toFixed(2)}) cannot exceed invoice total (${freshInvoice.totalAmount.toFixed(2)}).`,
+        );
+      }
+
       const cn = await tx.creditNote.create({
         data: {
           tenantId: req.user.tenantId,
-          companyId: invoice.companyId,
-          branchId: invoice.branchId,
+          companyId: freshInvoice.companyId,
+          branchId: freshInvoice.branchId,
           creditNoteNumber: cnNum,
-          invoiceId: invoice.id,
+          invoiceId: freshInvoice.id,
           kind,
           method,
           amount: amt,
@@ -1562,12 +1616,12 @@ export class FinanceController {
 
       const nextPaid =
         kind === 'REFUND'
-          ? Prisma.Decimal.max(new Prisma.Decimal(0), invoice.paidAmount.sub(amt))
-          : invoice.paidAmount;
+          ? Prisma.Decimal.max(new Prisma.Decimal(0), freshInvoice.paidAmount.sub(amt))
+          : freshInvoice.paidAmount;
       const nextTotal =
         kind === 'REFUND'
-          ? invoice.totalAmount
-          : Prisma.Decimal.max(new Prisma.Decimal(0), invoice.totalAmount.sub(amt));
+          ? freshInvoice.totalAmount
+          : Prisma.Decimal.max(new Prisma.Decimal(0), freshInvoice.totalAmount.sub(amt));
 
       const nextStatus =
         kind === 'REFUND' && nextPaid.isZero()
@@ -1594,10 +1648,12 @@ export class FinanceController {
         });
         if (sc) {
           if (kind === 'REFUND') {
-            await tx.serviceCase.update({
-              where: { id: sc.id },
-              data: { advancePayment: nextPaid },
-            });
+            if (invoice.invoiceType === 'MAIN') {
+              await tx.serviceCase.update({
+                where: { id: sc.id },
+                data: { advancePayment: nextPaid },
+              });
+            }
             if (nextStatus === 'REFUNDED') {
               await tx.commissionSnapshot.updateMany({
                 where: {

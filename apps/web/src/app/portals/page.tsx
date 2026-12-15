@@ -3,6 +3,8 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { AppShell } from '@/components/AppShell';
+import { PermissionAction } from '@fly-foreign/shared';
+import { usePermissions } from '@/lib/permissions';
 import {
   ArrowUpRight,
   BadgePercent,
@@ -76,17 +78,24 @@ export default function PortalsPage() {
   ]);
   const [airNotice, setAirNotice] = useState<string | null>(null);
 
+  const { ctx, loading: permsLoading, canAny } = usePermissions();
+  const canViewAllEmps = !permsLoading && Boolean(ctx) && (ctx!.isOwnership || canAny(['onboarding'], PermissionAction.VIEW));
+  const canViewAllComms = !permsLoading && Boolean(ctx) && (ctx!.isOwnership || canAny(['commissions', 'finance'], PermissionAction.VIEW));
+  const canViewAllBenefits = !permsLoading && Boolean(ctx) && (ctx!.isOwnership || canAny(['payroll', 'finance'], PermissionAction.VIEW));
+
   const loadPortalData = useCallback(async () => {
+    if (permsLoading || !ctx) return;
     try {
-      const [empR, commR, caseR, attR, benR] = await Promise.all([
-        fetch(`${API_BASE}/employees`, { credentials: 'include' }),
-        fetch(`${API_BASE}/finance/commissions`, { credentials: 'include' }),
+      const [empR, commR, caseR, attR, benR, myDashR] = await Promise.all([
+        canViewAllEmps ? fetch(`${API_BASE}/employees`, { credentials: 'include' }) : Promise.resolve(null),
+        canViewAllComms ? fetch(`${API_BASE}/finance/commissions`, { credentials: 'include' }) : Promise.resolve(null),
         fetch(`${API_BASE}/operations/cases`, { credentials: 'include' }),
         fetch(`${API_BASE}/attendance`, { credentials: 'include' }),
-        fetch(`${API_BASE}/finance/benefits`, { credentials: 'include' }),
+        canViewAllBenefits ? fetch(`${API_BASE}/finance/benefits`, { credentials: 'include' }) : Promise.resolve(null),
+        !canViewAllComms ? fetch(`${API_BASE}/employees/my-dashboard`, { credentials: 'include' }) : Promise.resolve(null),
       ]);
-      if (empR.ok) setEmployees(await empR.json());
-      if (commR.ok) setCommissions(await commR.json());
+      if (empR && empR.ok) setEmployees(await empR.json());
+      if (commR && commR.ok) setCommissions(await commR.json());
       if (caseR.ok) {
         const cData = await caseR.json();
         setCases(Array.isArray(cData) ? cData.slice(0, 8) : []);
@@ -95,13 +104,37 @@ export default function PortalsPage() {
         const aData = await attR.json();
         setAttendanceCount(Array.isArray(aData) ? aData.length : 0);
       }
-      if (benR.ok) {
+      if (benR && benR.ok) {
         setBenefitClaims(await benR.json());
+      }
+      if (myDashR && myDashR.ok) {
+        const md = await myDashR.json();
+        if (md?.profile?.employeeCode || md?.profile?.fullName) {
+          setEmployees([
+            {
+              id: md.profile.id ?? md.profile.employeeCode ?? 'self',
+              employeeCode: md.profile.employeeCode ?? 'STAFF',
+              fullName: md.profile.fullName ?? 'My Profile',
+              position: md.profile.position ?? 'Employee',
+              baseSalary: String(md.earnings?.monthlySalary ?? 0),
+            },
+          ]);
+        }
+        const commHist = Array.isArray(md?.history)
+          ? md.history
+              .filter((h: { type?: string }) => h.type === 'COMMISSION')
+              .map((h: { id: string; amount: number; status: string }) => ({
+                id: h.id,
+                commissionAmt: String(h.amount ?? 0),
+                status: h.status ?? 'PENDING',
+              }))
+          : [];
+        setCommissions(commHist);
       }
     } catch {
       // Ignore unauthorized portal views silently
     }
-  }, []);
+  }, [permsLoading, ctx, canViewAllEmps, canViewAllComms, canViewAllBenefits]);
 
   useEffect(() => {
     loadPortalData();

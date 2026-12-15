@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { getTimezoneOffsetMinutes } from '../common/dhaka-time.util';
 import { PrismaService } from '../prisma/prisma.service';
 
 export interface AttendancePolicyConfig {
@@ -26,6 +27,7 @@ export function evaluateAttendance(
   checkOutAt: Date | null,
   policy: AttendancePolicyConfig,
   isPublicHoliday = false,
+  tzOffsetMinutes = 0,
 ): AttendanceEvaluation {
   const dayNames = [
     'SUNDAY',
@@ -36,20 +38,24 @@ export function evaluateAttendance(
     'FRIDAY',
     'SATURDAY',
   ];
-  const dayOfWeek = dayNames[checkInAt.getUTCDay()];
+  const offsetMs = tzOffsetMinutes * 60000;
+  const localIn = new Date(checkInAt.getTime() + offsetMs);
+  const localOut = checkOutAt ? new Date(checkOutAt.getTime() + offsetMs) : null;
+
+  const dayOfWeek = dayNames[localIn.getUTCDay()];
 
   const [startH, startM] = policy.officeStartTime.split(':').map(Number);
   const [endH, endM] = policy.officeEndTime.split(':').map(Number);
 
-  const scheduledStart = new Date(checkInAt);
+  const scheduledStart = new Date(localIn);
   scheduledStart.setUTCHours(startH, startM, 0, 0);
 
-  const scheduledEnd = new Date(checkInAt);
+  const scheduledEnd = new Date(localIn);
   scheduledEnd.setUTCHours(endH, endM, 0, 0);
 
   const rawLateMinutes = Math.max(
     0,
-    Math.floor((checkInAt.getTime() - scheduledStart.getTime()) / 60000),
+    Math.floor((localIn.getTime() - scheduledStart.getTime()) / 60000),
   );
   const lateMinutes = rawLateMinutes > policy.graceMinutes ? rawLateMinutes : 0;
 
@@ -57,19 +63,19 @@ export function evaluateAttendance(
   let earlyLeaveMinutes = 0;
   let overtimeMinutes = 0;
 
-  if (checkOutAt) {
+  if (localOut) {
     const grossMinutes = Math.max(
       0,
-      Math.floor((checkOutAt.getTime() - checkInAt.getTime()) / 60000),
+      Math.floor((localOut.getTime() - localIn.getTime()) / 60000),
     );
     workedMinutes = Math.max(0, grossMinutes - policy.breakMinutes);
     earlyLeaveMinutes = Math.max(
       0,
-      Math.floor((scheduledEnd.getTime() - checkOutAt.getTime()) / 60000),
+      Math.floor((scheduledEnd.getTime() - localOut.getTime()) / 60000),
     );
     overtimeMinutes = Math.max(
       0,
-      Math.floor((checkOutAt.getTime() - scheduledEnd.getTime()) / 60000),
+      Math.floor((localOut.getTime() - scheduledEnd.getTime()) / 60000),
     );
   }
 
@@ -115,20 +121,43 @@ export class AttendanceService {
     checkInAt: Date,
     meta?: { ipAddress?: string; geoLocation?: string },
   ) {
-    const policy = await this.prisma.attendancePolicy.findFirst({
-      where: { tenantId, companyId, isActive: true },
-      orderBy: { effectiveFrom: 'desc' },
-    });
+    const [branch, policy] = await Promise.all([
+      branchId
+        ? this.prisma.branch.findUnique({
+            where: { id: branchId },
+            select: { timezone: true },
+          })
+        : null,
+      this.prisma.attendancePolicy.findFirst({
+        where: {
+          tenantId,
+          companyId,
+          isActive: true,
+          OR: [{ branchId }, { branchId: null }],
+        },
+        orderBy: [{ branchId: 'desc' }, { effectiveFrom: 'desc' }],
+      }),
+    ]);
 
-    const evalResult = evaluateAttendance(checkInAt, null, {
-      officeStartTime: policy?.officeStartTime ?? '10:00',
-      officeEndTime: policy?.officeEndTime ?? '20:00',
-      breakMinutes: policy?.breakMinutes ?? 60,
-      weeklyHoliday: policy?.weeklyHoliday ?? 'FRIDAY',
-      graceMinutes: policy?.graceMinutes ?? 0,
-    });
+    const tzOffsetMinutes = getTimezoneOffsetMinutes(branch?.timezone ?? 'Asia/Dhaka', checkInAt);
 
-    const workDate = new Date(checkInAt.toISOString().slice(0, 10));
+    const evalResult = evaluateAttendance(
+      checkInAt,
+      null,
+      {
+        officeStartTime: policy?.officeStartTime ?? '10:00',
+        officeEndTime: policy?.officeEndTime ?? '20:00',
+        breakMinutes: policy?.breakMinutes ?? 60,
+        weeklyHoliday: policy?.weeklyHoliday ?? 'FRIDAY',
+        graceMinutes: policy?.graceMinutes ?? 0,
+      },
+      false,
+      tzOffsetMinutes,
+    );
+
+    const workDate = new Date(
+      new Date(checkInAt.getTime() + tzOffsetMinutes * 60000).toISOString().slice(0, 10),
+    );
 
     return this.prisma.attendanceRecord.upsert({
       where: {
@@ -163,7 +192,20 @@ export class AttendanceService {
     employeeId: string,
     checkOutAt: Date,
   ) {
-    const workDate = new Date(checkOutAt.toISOString().slice(0, 10));
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+      select: { branchId: true },
+    });
+    const branch = emp?.branchId
+      ? await this.prisma.branch.findUnique({
+          where: { id: emp.branchId },
+          select: { timezone: true },
+        })
+      : null;
+    const tzOffsetMinutes = getTimezoneOffsetMinutes(branch?.timezone ?? 'Asia/Dhaka', checkOutAt);
+    const workDate = new Date(
+      new Date(checkOutAt.getTime() + tzOffsetMinutes * 60000).toISOString().slice(0, 10),
+    );
     const existing = await this.prisma.attendanceRecord.findUnique({
       where: { employeeId_workDate: { employeeId, workDate } },
     });
@@ -172,7 +214,7 @@ export class AttendanceService {
         data: {
           tenantId,
           companyId,
-          branchId: existing?.branchId ?? companyId,
+          branchId: emp?.branchId ?? companyId,
           employeeId,
           workDate,
           checkOutAt,
@@ -182,8 +224,13 @@ export class AttendanceService {
     }
 
     const policy = await this.prisma.attendancePolicy.findFirst({
-      where: { tenantId, companyId: existing.companyId, isActive: true },
-      orderBy: { effectiveFrom: 'desc' },
+      where: {
+        tenantId,
+        companyId: existing.companyId,
+        isActive: true,
+        OR: [{ branchId: existing.branchId }, { branchId: null }],
+      },
+      orderBy: [{ branchId: 'desc' }, { effectiveFrom: 'desc' }],
     });
 
     const evalResult = evaluateAttendance(
@@ -196,6 +243,8 @@ export class AttendanceService {
         weeklyHoliday: policy?.weeklyHoliday ?? 'FRIDAY',
         graceMinutes: policy?.graceMinutes ?? 0,
       },
+      false,
+      tzOffsetMinutes,
     );
 
     return this.prisma.attendanceRecord.update({

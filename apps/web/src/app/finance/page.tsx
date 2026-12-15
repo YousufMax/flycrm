@@ -168,6 +168,18 @@ export default function FinancePage() {
   const [payMethod, setPayMethod] = useState('CASH');
   const [payCustomMethod, setPayCustomMethod] = useState('');
   const [payRef, setPayRef] = useState('');
+  const [payIdempotencyKey, setPayIdempotencyKey] = useState('');
+  const [submittingAction, setSubmittingAction] = useState(false);
+
+  const openPayModal = (inv: InvoiceRow, due: number) => {
+    setPayInv(inv);
+    setPayAmount(String(due));
+    const nonce =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    setPayIdempotencyKey(`PAY-${inv.id}-${nonce}`);
+  };
 
   // Print / Download 2-Copy Invoice Modal
   const [printInv, setPrintInv] = useState<InvoiceRow | null>(null);
@@ -238,84 +250,109 @@ export default function FinancePage() {
   };
 
   const saveCorrectedPayment = async (paymentId: string) => {
+    if (submittingAction) return;
     setError(null);
-    const res = await fetch(`${API_BASE}/finance/payments/${paymentId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        amount: editingPayAmt,
-        method: editingPayMethod,
-        referenceNo: editingPayRef.trim() || null,
-      }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(body?.message || 'Failed to update payment.');
-      return;
+    setSubmittingAction(true);
+    try {
+      const res = await fetch(`${API_BASE}/finance/payments/${paymentId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          amount: editingPayAmt,
+          method: editingPayMethod,
+          referenceNo: editingPayRef.trim() || null,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(body?.message || 'Failed to update payment.');
+        return;
+      }
+      setNotice('Payment corrected & invoice due recalculated.');
+      setEditingPayId(null);
+      setEditInv(null);
+      await loadAll();
+    } catch {
+      setError('Network error while updating payment.');
+    } finally {
+      setSubmittingAction(false);
     }
-    setNotice('Payment corrected & invoice due recalculated.');
-    setEditingPayId(null);
-    setEditInv(null);
-    await loadAll();
   };
 
   const deleteMistakenPayment = async (paymentId: string) => {
+    if (submittingAction) return;
     setError(null);
-    const res = await fetch(`${API_BASE}/finance/payments/${paymentId}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    if (!res.ok) {
-      setError('Failed to remove payment.');
-      return;
+    setSubmittingAction(true);
+    try {
+      const res = await fetch(`${API_BASE}/finance/payments/${paymentId}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        setError('Failed to remove payment.');
+        return;
+      }
+      setNotice('Payment removed & invoice due recalculated.');
+      setEditInv(null);
+      await loadAll();
+    } catch {
+      setError('Network error while deleting payment.');
+    } finally {
+      setSubmittingAction(false);
     }
-    setNotice('Payment removed & invoice due recalculated.');
-    setEditInv(null);
-    await loadAll();
   };
 
   const submitRefund = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!refundInv) return;
+    if (!refundInv || submittingAction) return;
     setError(null);
+    setSubmittingAction(true);
     const resolvedRefundMethod =
       refundMethod === '__CUSTOM__'
         ? refundCustomMethod.trim() || 'OTHER'
         : refundMethod;
-    const res = await fetch(`${API_BASE}/finance/invoices/${refundInv.id}/refund`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        kind: refundKind,
-        method: resolvedRefundMethod,
-        amount: refundAmount,
-        reason: refundReason,
-      }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      setError(body?.message || 'Refund / Credit Note failed.');
-      return;
+    try {
+      const res = await fetch(`${API_BASE}/finance/invoices/${refundInv.id}/refund`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          kind: refundKind,
+          method: resolvedRefundMethod,
+          amount: refundAmount,
+          reason: refundReason,
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(body?.message || 'Refund / Credit Note failed.');
+        return;
+      }
+      setNotice(
+        `Issued ${body.creditNote?.creditNoteNumber ?? refundKind} on ${refundInv.invoiceNumber}.`,
+      );
+      setRefundInv(null);
+      setRefundReason('');
+      await loadAll();
+    } catch {
+      setError('Network error while processing refund.');
+    } finally {
+      setSubmittingAction(false);
     }
-    setNotice(
-      `Issued ${body.creditNote?.creditNoteNumber ?? refundKind} on ${refundInv.invoiceNumber}.`,
-    );
-    setRefundInv(null);
-    setRefundReason('');
-    await loadAll();
   };
 
   const loadAll = useCallback(async () => {
+    if (permsLoading || !ctx) return;
     setLoading(true);
     try {
+      const allowInv = ctx.isOwnership || canAny(['finance', 'accounts', 'invoices'], PermissionAction.VIEW);
       const [invRes, caseRes, catRes] = await Promise.all([
-        fetch(`${API_BASE}/finance/invoices`, { credentials: 'include' }),
+        allowInv ? fetch(`${API_BASE}/finance/invoices`, { credentials: 'include' }) : Promise.resolve(null),
         fetch(`${API_BASE}/operations/cases`, { credentials: 'include' }),
         fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' }),
       ]);
-      if (invRes.ok) setInvoices(await invRes.json());
+      if (invRes && invRes.ok) setInvoices(await invRes.json());
       if (caseRes.ok) {
         const cs: CaseOption[] = await caseRes.json();
         setCases(cs);
@@ -330,7 +367,7 @@ export default function FinancePage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedCaseId]);
+  }, [permsLoading, ctx, canAny, selectedCaseId]);
 
   useEffect(() => {
     loadAll();
@@ -348,69 +385,82 @@ export default function FinancePage() {
 
   const createInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedCaseId || submittingAction) return;
     setError(null);
-    if (!selectedCaseId) return;
+    setSubmittingAction(true);
     const resolvedInvType =
       invoiceType === '__CUSTOM__'
         ? customInvoiceType.trim() || 'SERVICE_SPECIFIC'
         : invoiceType;
-    const res = await fetch(`${API_BASE}/finance/invoices`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        serviceCaseId: selectedCaseId,
-        invoiceType: resolvedInvType,
-        subtotal: regularPrice || '0',
-        discount: discount || '0',
-        paidAmount: advancePaid || '0',
-        currency: 'BDT',
-        consultantName,
-        ceoName,
-        officeAdminName,
-      }),
-    });
-    if (res.ok) {
-      const created = await res.json();
-      setShowCreate(false);
-      setNotice(`Invoice ${created.invoiceNumber} issued.`);
-      await loadAll();
-    } else {
-      const data = await res.json();
-      setError(data?.message ?? 'Failed to issue invoice.');
+    try {
+      const res = await fetch(`${API_BASE}/finance/invoices`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          serviceCaseId: selectedCaseId,
+          invoiceType: resolvedInvType,
+          subtotal: regularPrice || '0',
+          discount: discount || '0',
+          paidAmount: advancePaid || '0',
+          currency: 'BDT',
+          consultantName,
+          ceoName,
+          officeAdminName,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setShowCreate(false);
+        setNotice(`Invoice ${data.invoiceNumber} issued.`);
+        await loadAll();
+      } else {
+        setError(data?.message ?? 'Failed to issue invoice.');
+      }
+    } catch {
+      setError('Network error while issuing invoice.');
+    } finally {
+      setSubmittingAction(false);
     }
   };
 
   const submitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!payInv) return;
+    if (!payInv || submittingAction) return;
     setError(null);
+    setSubmittingAction(true);
     const resolvedPayMethod =
       payMethod === '__CUSTOM__'
         ? payCustomMethod.trim() || 'OTHER'
         : payMethod;
-    const res = await fetch(`${API_BASE}/finance/payments`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({
-        companyId: payInv.companyId,
-        invoiceId: payInv.id,
-        idempotencyKey: `PAY-${payInv.id}-${Date.now()}`,
-        method: resolvedPayMethod,
-        amount: payAmount,
-        referenceNo: payRef.trim() || undefined,
-      }),
-    });
-    if (res.ok) {
-      setNotice(`Payment of ৳${payAmount} recorded for ${payInv.invoiceNumber}.`);
-      setPayInv(null);
-      setPayCustomMethod('');
-      setPayRef('');
-      await loadAll();
-    } else {
-      const data = await res.json();
-      setError(data?.message ?? 'Payment failed.');
+    try {
+      const res = await fetch(`${API_BASE}/finance/payments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          companyId: payInv.companyId,
+          invoiceId: payInv.id,
+          idempotencyKey: payIdempotencyKey || `PAY-${payInv.id}-${Date.now()}`,
+          method: resolvedPayMethod,
+          amount: payAmount,
+          referenceNo: payRef.trim() || undefined,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        setNotice(`Payment of ৳${payAmount} recorded for ${payInv.invoiceNumber}.`);
+        setPayInv(null);
+        setPayCustomMethod('');
+        setPayRef('');
+        await loadAll();
+      } else {
+        setError(data?.message ?? 'Payment failed.');
+      }
+    } catch {
+      setError('Network error while recording payment.');
+    } finally {
+      setSubmittingAction(false);
     }
   };
 
@@ -749,9 +799,10 @@ export default function FinancePage() {
                     </button>
                     <button
                       type="submit"
-                      className="h-9 rounded-xl bg-[#E2136E] px-5 text-xs font-bold text-white shadow-sm hover:bg-[#c8105f]"
+                      disabled={submittingAction}
+                      className="h-9 rounded-xl bg-[#E2136E] px-5 text-xs font-bold text-white shadow-sm hover:bg-[#c8105f] disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                      Issue Invoice
+                      {submittingAction ? 'Issuing...' : 'Issue Invoice'}
                     </button>
                   </div>
                 </div>
@@ -812,10 +863,7 @@ export default function FinancePage() {
                     <div className="mt-3 flex flex-wrap gap-1.5">
                       <button
                         type="button"
-                        onClick={() => {
-                          setPayInv(inv);
-                          setPayAmount(String(due));
-                        }}
+                        onClick={() => openPayModal(inv, due)}
                         className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
                       >
                         Pay
@@ -947,10 +995,7 @@ export default function FinancePage() {
                             <button
                               type="button"
                               disabled={isRefunded}
-                              onClick={() => {
-                                setPayInv(inv);
-                                setPayAmount(String(due));
-                              }}
+                              onClick={() => openPayModal(inv, due)}
                               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E] disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               <CreditCard className="h-3 w-3" /> Pay
@@ -1086,9 +1131,10 @@ export default function FinancePage() {
             />
             <button
               type="submit"
-              className="h-9 w-full rounded-xl bg-[#E2136E] font-semibold text-white"
+              disabled={submittingAction}
+              className="h-9 w-full rounded-xl bg-[#E2136E] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Confirm Payment
+              {submittingAction ? 'Recording...' : 'Confirm Payment'}
             </button>
           </form>
         </div>
@@ -1389,9 +1435,10 @@ export default function FinancePage() {
             />
             <button
               type="submit"
-              className="h-9 w-full rounded-xl bg-rose-600 font-semibold text-white hover:bg-rose-700"
+              disabled={submittingAction}
+              className="h-9 w-full rounded-xl bg-rose-600 font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              Confirm &amp; Post Reversal Journal
+              {submittingAction ? 'Processing...' : 'Confirm & Post Reversal Journal'}
             </button>
           </form>
         </div>

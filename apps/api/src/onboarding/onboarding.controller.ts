@@ -57,7 +57,11 @@ export class OnboardingController {
   }
 
   @Post(':id/documents')
-  @UseInterceptors(FileInterceptor('file'))
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 5 * 1024 * 1024 },
+    }),
+  )
   uploadDocument(
     @Param('id') id: string,
     @Body('documentType') documentType: string,

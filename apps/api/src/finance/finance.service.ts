@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { randomBytes } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -98,7 +99,7 @@ export class FinanceService {
       );
     }
 
-    const entryNumber = `JE-${Date.now()}`;
+    const entryNumber = `JE-${Date.now()}-${randomBytes(2).toString('hex').toUpperCase()}`;
     const entry = await this.prisma.journalEntry.create({
       data: {
         tenantId,
@@ -218,24 +219,27 @@ export class FinanceService {
       return { payment: existingPayment, deduplicated: true };
     }
 
-    const invoice = await this.prisma.invoice.findFirst({
-      where: { id: input.invoiceId, tenantId, companyId: input.companyId },
-    });
-    if (!invoice) {
-      throw new NotFoundException('Invoice not found');
-    }
-
     const payAmount = new Prisma.Decimal(input.amount);
     if (payAmount.lte(0)) {
       throw new BadRequestException('Payment amount must be greater than zero');
     }
 
-    const nextPaid = invoice.paidAmount.add(payAmount);
-    const nextStatus = nextPaid.gte(invoice.totalAmount) ? 'PAID' : 'PARTIALLY_PAID';
-
     let payment;
     try {
       payment = await this.prisma.$transaction(async (tx) => {
+        const invoice = await tx.invoice.findFirst({
+          where: { id: input.invoiceId, tenantId, companyId: input.companyId },
+        });
+        if (!invoice) {
+          throw new NotFoundException('Invoice not found');
+        }
+        if (invoice.isCancelled || invoice.status === 'REFUNDED') {
+          throw new BadRequestException('Cannot record payment on a cancelled or refunded invoice');
+        }
+
+        const nextPaid = invoice.paidAmount.add(payAmount);
+        const nextStatus = nextPaid.gte(invoice.totalAmount) ? 'PAID' : 'PARTIALLY_PAID';
+
         const created = await tx.payment.create({
           data: {
             tenantId,
@@ -528,5 +532,22 @@ export class FinanceService {
     });
 
     return updated;
+  }
+
+  async getPaymentSlipFile(tenantId: string, invoiceId: string, fileName: string) {
+    const invoice = await this.prisma.invoice.findFirst({
+      where: { id: invoiceId, tenantId },
+      select: { id: true },
+    });
+    if (!invoice) throw new NotFoundException('Invoice not found');
+    const fs = await import('fs');
+    const path = await import('path');
+    const dir = path.resolve(process.cwd(), 'uploads', 'payment-slips', tenantId);
+    const safeName = path.basename(fileName);
+    const resolved = path.resolve(dir, safeName);
+    if (!resolved.startsWith(dir + path.sep) || !fs.existsSync(resolved)) {
+      throw new NotFoundException('Payment slip file not found');
+    }
+    return resolved;
   }
 }

@@ -106,6 +106,9 @@ export default function ManagementDashboardPage() {
       : canAny(['income_expenses', 'accounting', 'finance'], PermissionAction.VIEW);
   const [cases, setCases] = useState<LiveCaseRow[]>([]);
   const [kpis, setKpis] = useState<ReportsKpiData | null>(null);
+  const [branchOptions, setBranchOptions] = useState<
+    Array<{ id: string; code: string; name: string; city: string }>
+  >([]);
   const [customerCount, setCustomerCount] = useState<number>(0);
   const [filter, setFilter] = useState<FilterStatus>('all');
   const [branchId, setBranchId] = useState('ALL');
@@ -146,7 +149,14 @@ export default function ManagementDashboardPage() {
       .then(([caseList, reportKpis, custList]) => {
         if (cancelled) return;
         if (Array.isArray(caseList)) setCases(caseList);
-        if (reportKpis) setKpis(reportKpis);
+        if (reportKpis) {
+          setKpis(reportKpis);
+          if (Array.isArray(reportKpis.branches) && reportKpis.branches.length > 0) {
+            setBranchOptions((prev) =>
+              branchId === 'ALL' || prev.length === 0 ? reportKpis.branches : prev,
+            );
+          }
+        }
         if (Array.isArray(custList)) setCustomerCount(custList.length);
       })
       .catch(() => undefined)
@@ -330,13 +340,18 @@ export default function ManagementDashboardPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <select
-            value={kpis?.enforcedBranchId ?? branchId}
-            disabled={Boolean(kpis?.enforcedBranchId)}
+            aria-label="Filter by Branch"
+            value={branchId}
+            disabled={
+              !ctx?.isOwnership &&
+              Boolean(kpis?.enforcedBranchId) &&
+              Boolean(ctx?.permissions?.some((p) => p.scope === 'BRANCH' && p.branchId))
+            }
             onChange={(e) => setBranchId(e.target.value)}
-            className="h-8 rounded-xl border border-slate-200 bg-slate-50 px-2.5 font-semibold text-slate-700"
+            className="h-8 rounded-xl border border-slate-200 bg-slate-50 px-2.5 font-semibold text-slate-700 disabled:opacity-60"
           >
             <option value="ALL">{t.dash.allBranches}</option>
-            {(kpis?.branches ?? []).map((b) => (
+            {(branchOptions.length > 0 ? branchOptions : (kpis?.branches ?? [])).map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name} ({b.city})
               </option>

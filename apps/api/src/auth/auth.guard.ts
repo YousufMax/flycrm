@@ -28,16 +28,20 @@ export class JwtAuthGuard implements CanActivate {
     }
 
     try {
+      const jwtSecret = this.configService.get<string>('JWT_ACCESS_SECRET');
+      if (!jwtSecret && process.env.NODE_ENV === 'production') {
+        throw new UnauthorizedException('JWT configuration missing in production');
+      }
       const payload = await this.jwtService.verifyAsync<
         Omit<AuthenticatedUser, 'permissions'> & { permissions?: EffectivePermission[] }
       >(token, {
-        secret: this.configService.get<string>('JWT_ACCESS_SECRET', 'dev_access_secret_change_me'),
+        secret: jwtSecret || 'dev_access_secret_change_me',
       });
 
       const [userRecord, sessionRecord] = await Promise.all([
         this.prisma.user.findFirst({
           where: { id: payload.userId, deletedAt: null },
-          select: { isActive: true },
+          select: { isActive: true, isSuspended: true },
         }),
         payload.sessionId
           ? this.prisma.userSession.findFirst({
@@ -47,12 +51,12 @@ export class JwtAuthGuard implements CanActivate {
           : null,
       ]);
 
-      if (!userRecord || !userRecord.isActive) {
+      if (!userRecord || !userRecord.isActive || userRecord.isSuspended) {
         throw new UnauthorizedException('User account is suspended or inactive');
       }
       if (
-        sessionRecord &&
-        (sessionRecord.revokedAt !== null || sessionRecord.expiresAt <= new Date())
+        payload.sessionId &&
+        (!sessionRecord || sessionRecord.revokedAt !== null || sessionRecord.expiresAt <= new Date())
       ) {
         throw new UnauthorizedException('Session has been revoked or expired');
       }

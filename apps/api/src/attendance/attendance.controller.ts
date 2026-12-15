@@ -122,7 +122,7 @@ export class AttendanceController {
         },
       },
       orderBy: { workDate: 'desc' },
-      take: 100,
+      take: 500,
     });
   }
 

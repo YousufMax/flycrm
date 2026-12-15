@@ -66,6 +66,10 @@ export default function AttendancePage() {
     !permsLoading &&
     Boolean(ctx) &&
     (ctx!.isOwnership || canAny(['leave_management', 'attendance'], PermissionAction.APPROVE));
+  const canViewAllStaff =
+    !permsLoading &&
+    Boolean(ctx) &&
+    (ctx!.isOwnership || canAny(['onboarding'], PermissionAction.VIEW));
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [records, setRecords] = useState<AttendanceRow[]>([]);
   const [leaves, setLeaves] = useState<LeaveRow[]>([]);
@@ -85,13 +89,15 @@ export default function AttendancePage() {
     setLoading(true);
     try {
       const [empRes, meRes, attRes, lvRes] = await Promise.all([
-        fetch(`${API_BASE}/employees`, { credentials: 'include' }),
+        canViewAllStaff
+          ? fetch(`${API_BASE}/employees`, { credentials: 'include' })
+          : Promise.resolve(null),
         fetch(`${API_BASE}/employees/me`, { credentials: 'include' }),
         fetch(`${API_BASE}/attendance`, { credentials: 'include' }),
         fetch(`${API_BASE}/attendance/leaves`, { credentials: 'include' }),
       ]);
       let empList: EmployeeOption[] = [];
-      if (empRes.ok) {
+      if (empRes && empRes.ok) {
         empList = await empRes.json();
       } else if (meRes.ok) {
         const me = await meRes.json();

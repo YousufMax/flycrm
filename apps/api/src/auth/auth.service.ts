@@ -160,8 +160,12 @@ export class AuthService {
       sessionId,
     };
 
+    const jwtSecret = this.configService.get<string>('JWT_ACCESS_SECRET');
+    if (!jwtSecret && process.env.NODE_ENV === 'production') {
+      throw new Error('JWT_ACCESS_SECRET must be set in production');
+    }
     const accessToken = await this.jwtService.signAsync(payload, {
-      secret: this.configService.get<string>('JWT_ACCESS_SECRET', 'dev_access_secret_change_me'),
+      secret: jwtSecret || 'dev_access_secret_change_me',
       expiresIn: this.configService.get<string>('JWT_ACCESS_TTL', '15m'),
     });
 

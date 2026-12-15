@@ -117,7 +117,13 @@ export function EmployeeWorkspaceDashboard({
   const [notice, setNotice] = useState<string | null>(null);
 
   // Break Auto-Pause Timer state (persisted per day in localStorage)
-  const todayKey = useMemo(() => `ff-break-state-${new Date().toISOString().slice(0, 10)}`, []);
+  const todayKey = useMemo(
+    () =>
+      `ff-break-state-${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(
+        new Date(),
+      )}`,
+    [],
+  );
   const [onBreak, setOnBreak] = useState(false);
   const [breakStartedAt, setBreakStartedAt] = useState<number | null>(null);
   const [accumulatedBreakSec, setAccumulatedBreakSec] = useState(0);
@@ -261,8 +267,8 @@ export function EmployeeWorkspaceDashboard({
     return list.filter((item) => {
       if (historyFilter === 'COMMISSION' && item.type !== 'COMMISSION') return false;
       if (historyFilter === 'SALARY' && item.type !== 'SALARY') return false;
-      if (historyFilter === 'PAID' && !['PAID', 'SETTLED', 'APPROVED'].includes(item.status)) return false;
-      if (historyFilter === 'PENDING' && ['PAID', 'SETTLED', 'APPROVED'].includes(item.status)) return false;
+      if (historyFilter === 'PAID' && !['PAID', 'SETTLED'].includes(item.status)) return false;
+      if (historyFilter === 'PENDING' && ['PAID', 'SETTLED'].includes(item.status)) return false;
       if (!q) return true;
       return (
         item.title.toLowerCase().includes(q) ||

@@ -51,7 +51,7 @@ function sanitizeAmountInput(raw: string): string {
 
 export function computeCommissionPreview(v: PricingCommissionValue): number {
   const val = Number(v.commissionValue) || 0;
-  if (val <= 0 || v.commissionType === 'NONE' || !v.assignedEmployeeId) return 0;
+  if (val <= 0 || v.commissionType === 'NONE') return 0;
   if (v.commissionType === 'FIXED') return val;
   const selling = Number(v.sellingPrice) || 0;
   const cost = Number(v.supplierCost) || 0;
@@ -264,7 +264,7 @@ export function PricingAndCommissionSection({
               type="number"
               min="0"
               step="0.01"
-              disabled={value.commissionType === 'NONE' || !value.assignedEmployeeId}
+              disabled={value.commissionType === 'NONE'}
               value={value.commissionValue === '0' ? '' : value.commissionValue}
               onChange={(e) => updatePrice({ commissionValue: e.target.value })}
               placeholder={value.commissionType === 'FIXED' ? 'e.g. 500' : 'e.g. 5'}

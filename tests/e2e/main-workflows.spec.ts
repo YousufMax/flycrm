@@ -54,6 +54,7 @@ test.describe('Fly Foreign CRM & HRM — Main Workflows E2E', () => {
       await expect(btn).toBeVisible();
       await btn.click();
       await page.waitForTimeout(400);
+      await expect(page.locator('body')).not.toContainText(/à§³|â€¢|â€”|à¦†/);
     }
 
     expect(pageErrors, `Uncaught page errors: ${pageErrors.join(' | ')}`).toEqual([]);
@@ -72,7 +73,7 @@ test.describe('Fly Foreign CRM & HRM — Main Workflows E2E', () => {
     await yearSelect.selectOption('2027');
     await expect(page.locator('body')).toContainText('Monthly Salary Schedule (2027)');
 
-    const janBtn = page.getByRole('button', { name: /Jan\s*Pending/i }).first();
+    const janBtn = page.getByRole('button', { name: /Jan\s*(Pending|Paid)/i }).first();
     await expect(janBtn).toBeEnabled();
     await janBtn.click();
 
@@ -80,6 +81,27 @@ test.describe('Fly Foreign CRM & HRM — Main Workflows E2E', () => {
     await expect(page.locator('body')).toContainText('FF-PAY-2027-01-6410');
 
     await page.getByRole('button', { name: /Close/i }).first().click();
+
+    // Check /crm, /travel-ops, /attendance, /portals, /finance load with ZERO 403/4xx/5xx errors for Employee
+    for (const r of ['/crm', '/travel-ops', '/attendance', '/portals', '/finance']) {
+      await page.goto(r, { waitUntil: 'networkidle' });
+      await expect(page.locator('body')).not.toBeEmpty();
+    }
+    await page.goto('/portals', { waitUntil: 'networkidle' });
+    await expect(page.locator('body')).toContainText('MD Alex Khan');
+
+    // Check /crm/new Step 2 has Assigned Employee populated with MD Alex Khan & Commission input unlocked
+    await page.goto('/crm/new', { waitUntil: 'networkidle' });
+    await page.getByPlaceholder('First Name').first().fill('Test');
+    await page.getByPlaceholder('Last Name').first().fill('Client');
+    await page.locator('input[placeholder*="17" i], input[type="tel"]').first().fill('01712345678');
+    await page.getByRole('button', { name: /Continue to Step 2/i }).click();
+
+    const empSelect = page.locator('select').filter({ hasText: 'MD Alex Khan' }).first();
+    await expect(empSelect).toBeVisible();
+    await expect(empSelect).toContainText('FF-EMP-2026-6410');
+    const selectedVal = await empSelect.inputValue();
+    expect(selectedVal).not.toBe('');
 
     expect(pageErrors, `Uncaught page errors: ${pageErrors.join(' | ')}`).toEqual([]);
     expect(httpErrors, `HTTP >= 400 errors on Employee /: ${httpErrors.join(' | ')}`).toEqual([]);

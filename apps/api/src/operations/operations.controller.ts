@@ -150,7 +150,7 @@ export class OperationsController {
         },
       },
       orderBy: { createdAt: 'desc' },
-      take: 200,
+      take: 500,
     });
   }
 
@@ -602,7 +602,7 @@ export class OperationsController {
           },
         },
         orderBy: { createdAt: 'desc' },
-        take: 100,
+        take: 500,
       }),
       this.prisma.branch.findMany({
         where: { tenantId: req.user.tenantId },

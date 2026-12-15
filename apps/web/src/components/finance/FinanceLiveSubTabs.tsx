@@ -23,6 +23,8 @@ import {
   CorporatePayslipModal,
   type CorporatePayslipData,
 } from '@/components/finance/CorporatePayslipModal';
+import { PermissionAction } from '@fly-foreign/shared';
+import { usePermissions } from '@/lib/permissions';
 import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
 
 const API_BASE =
@@ -30,7 +32,7 @@ const API_BASE =
 
 function formatLedgerBdt(val: number): string {
   const abs = Math.abs(Math.round(val)).toLocaleString();
-  return val < 0 ? `-à§³${abs}` : `à§³${abs}`;
+  return val < 0 ? `-৳${abs}` : `৳${abs}`;
 }
 
 function cleanLedgerDescription(desc: string | null | undefined): string {
@@ -39,7 +41,7 @@ function cleanLedgerDescription(desc: string | null | undefined): string {
 
 function humanizeStatusLabel(raw: string | null | undefined): string {
   const v = String(raw || '').trim();
-  if (!v) return 'â€”';
+  if (!v) return '—';
   return v
     .replace(/_/g, ' ')
     .toLowerCase()
@@ -101,7 +103,9 @@ export function DoubleEntryGlPanel({
   const [method, setMethod] = useState('CASH');
   const [customMethod, setCustomMethod] = useState('');
   const [amount, setAmount] = useState('');
-  const [entryDate, setEntryDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [entryDate, setEntryDate] = useState(() =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date()),
+  );
   const [description, setDescription] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -112,15 +116,24 @@ export function DoubleEntryGlPanel({
   const [ledgerKindFilter, setLedgerKindFilter] = useState<'ALL' | 'EXPENSE' | 'INCOME'>('ALL');
   const [ledgerBranchFilter, setLedgerBranchFilter] = useState('ALL');
 
+  const { ctx, loading: permsLoading, canAny } = usePermissions();
+  const canViewStatements =
+    !permsLoading &&
+    Boolean(ctx) &&
+    (ctx!.isOwnership || canAny(['finance', 'accounting', 'reports'], PermissionAction.VIEW));
+
   const loadData = useCallback(async () => {
+    if (permsLoading || !ctx) return;
     const [jRes, catRes, brRes, stRes] = await Promise.all([
       fetch(`${API_BASE}/finance/journals`, { credentials: 'include' }),
       fetch(`${API_BASE}/finance/ledger-categories`, { credentials: 'include' }),
       fetch(`${API_BASE}/organization/branches`, { credentials: 'include' }),
-      fetch(`${API_BASE}/finance/statements`, { credentials: 'include' }),
+      canViewStatements
+        ? fetch(`${API_BASE}/finance/statements`, { credentials: 'include' })
+        : Promise.resolve(null),
     ]);
     if (jRes.ok) setJournals(await jRes.json());
-    if (stRes.ok) {
+    if (stRes && stRes.ok) {
       const st = await stRes.json();
       setInvoiceCollected(Number(st?.cashAndBank?.totalCollected ?? 0));
     }
@@ -141,7 +154,7 @@ export function DoubleEntryGlPanel({
       setBranches(active);
       if (active.length > 0) setSelectedBranchId((prev) => prev || active[0].id);
     }
-  }, []);
+  }, [permsLoading, ctx, canViewStatements]);
 
   useEffect(() => {
     void loadData();
@@ -237,7 +250,7 @@ export function DoubleEntryGlPanel({
       });
       if (res.ok) {
         onNotice(
-          `Posted ${kind.toLowerCase()} entry: ${resolvedCat} (à§³${Number(amount).toLocaleString()}).`,
+          `Posted ${kind.toLowerCase()} entry: ${resolvedCat} (৳${Number(amount).toLocaleString()}).`,
         );
         setAmount('');
         setDescription('');
@@ -371,11 +384,11 @@ export function DoubleEntryGlPanel({
               Total Recorded Income (Invoices + GL)
             </div>
             <div className="mt-1 text-2xl font-extrabold tabular-nums text-emerald-600">
-              à§³{combinedIncome.toLocaleString()}
+              ৳{combinedIncome.toLocaleString()}
             </div>
             <div className="mt-1 text-[11px] text-slate-500">
-              Invoice Collections: <strong>à§³{invoiceCollected.toLocaleString()}</strong> â€¢ Direct GL Income:{' '}
-              <strong>à§³{totalIncome.toLocaleString()}</strong>
+              Invoice Collections: <strong>৳{invoiceCollected.toLocaleString()}</strong> • Direct GL Income:{' '}
+              <strong>৳{totalIncome.toLocaleString()}</strong>
             </div>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -383,12 +396,12 @@ export function DoubleEntryGlPanel({
               Recorded Expenses &amp; Outflows (GL)
             </div>
             <div className="mt-1 text-2xl font-extrabold tabular-nums text-rose-600">
-              à§³{totalExpense.toLocaleString()}
+              ৳{totalExpense.toLocaleString()}
             </div>
             <div className="mt-1 text-[11px] text-slate-500">
-              Office/Custom: <strong>à§³{officeExpense.toLocaleString()}</strong> â€¢ Payroll:{' '}
-              <strong>à§³{salaryExpense.toLocaleString()}</strong> â€¢ Refunds:{' '}
-              <strong>à§³{refundExpense.toLocaleString()}</strong>
+              Office/Custom: <strong>৳{officeExpense.toLocaleString()}</strong> • Payroll:{' '}
+              <strong>৳{salaryExpense.toLocaleString()}</strong> • Refunds:{' '}
+              <strong>৳{refundExpense.toLocaleString()}</strong>
             </div>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -408,7 +421,7 @@ export function DoubleEntryGlPanel({
           <InteractiveDonutCard
             title="Expense Breakdown (Where Money Goes)"
             totalLabel="Total Spent"
-            valuePrefix="à§³"
+            valuePrefix="৳"
             size={150}
             strokeWidth={18}
             data={expenseBreakdown}
@@ -421,7 +434,7 @@ export function DoubleEntryGlPanel({
         <div className="flex items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50/90 px-4 py-3 text-xs text-slate-600">
           <span className="flex items-center gap-2 font-semibold text-slate-700">
             <Lock className="h-3.5 w-3.5 text-[#E2136E]" />
-            Expense Transparency View (Read-Only) â€” You can view &amp; search where company funds were spent.
+            Expense Transparency View (Read-Only) — You can view &amp; search where company funds were spent.
           </span>
         </div>
       ) : (
@@ -432,7 +445,7 @@ export function DoubleEntryGlPanel({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
             <Lock className="h-4 w-4 text-[#E2136E]" />
-            Record Daily Income / Expense (à¦†à¦¯à¦¼-à¦¬à§à¦¯à¦¯à¦¼ â€¢ Auto Double-Entry)
+            Record Daily Income / Expense (আয়-ব্যয় • Auto Double-Entry)
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -468,7 +481,7 @@ export function DoubleEntryGlPanel({
                       : 'text-slate-600'
                   }`}
                 >
-                  {k === 'EXPENSE' ? 'Expense (à¦¬à§à¦¯à¦¯à¦¼)' : 'Income (à¦†à¦¯à¦¼)'}
+                  {k === 'EXPENSE' ? 'Expense (ব্যয়)' : 'Income (আয়)'}
                 </button>
               ))}
             </div>
@@ -578,7 +591,7 @@ export function DoubleEntryGlPanel({
             required
             value={amount}
             onChange={(e) => setAmount(e.target.value)}
-            placeholder="Amount (à§³)"
+            placeholder="Amount (৳)"
             className="h-10 rounded-xl border border-slate-200 bg-slate-50 px-3 font-bold"
           />
 
@@ -628,7 +641,7 @@ export function DoubleEntryGlPanel({
           <input
             value={description}
             onChange={(e) => setDescription(e.target.value)}
-            placeholder="Where / Purpose Note (à¦•à§‹à¦¥à¦¾à§Ÿ à¦“ à¦•à§€ à¦•à¦¾à¦œà§‡ à¦Ÿà¦¾à¦•à¦¾ à¦–à¦°à¦š à¦¹à¦²à§‹, à¦­à¦¾à¦‰à¦šà¦¾à¦°/à¦°à¦¿à¦¸à¦¿à¦ªà§à¦Ÿ à¦¨à¦‚)..."
+            placeholder="Where / Purpose Note (কোথায় ও কী কাজে টাকা খরচ হলো, ভাউচার/রিসিপ্ট নং)..."
             className="h-10 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3"
           />
           <button
@@ -727,8 +740,8 @@ export function DoubleEntryGlPanel({
                     <span>{l.account?.name ?? 'Account'}</span>
                     <span className="font-semibold">
                       {Number(l.debit) > 0
-                        ? `Dr à§³${Number(l.debit).toLocaleString()}`
-                        : `Cr à§³${Number(l.credit).toLocaleString()}`}
+                        ? `Dr ৳${Number(l.debit).toLocaleString()}`
+                        : `Cr ৳${Number(l.credit).toLocaleString()}`}
                     </span>
                   </div>
                 ))}
@@ -773,8 +786,8 @@ export function DoubleEntryGlPanel({
                       <div key={l.id} className="tabular-nums">
                         {l.account?.name ?? 'Account'}:{' '}
                         {Number(l.debit) > 0
-                          ? `Dr à§³${Number(l.debit).toLocaleString()}`
-                          : `Cr à§³${Number(l.credit).toLocaleString()}`}
+                          ? `Dr ৳${Number(l.debit).toLocaleString()}`
+                          : `Cr ৳${Number(l.credit).toLocaleString()}`}
                       </div>
                     ))}
                   </td>
@@ -853,7 +866,9 @@ export function PayrollGeneratorPanel({
 }) {
   const [runs, setRuns] = useState<PayrollRunRow[]>([]);
   const [benefits, setBenefits] = useState<BenefitClaimRow[]>([]);
-  const [periodMonth, setPeriodMonth] = useState(new Date().toISOString().slice(0, 7));
+  const [periodMonth, setPeriodMonth] = useState(() =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date()).slice(0, 7),
+  );
   const [customBonusTitle, setCustomBonusTitle] = useState('');
   const [customBonus, setCustomBonus] = useState('0');
   const [customDeductionTitle, setCustomDeductionTitle] = useState('');
@@ -871,7 +886,9 @@ export function PayrollGeneratorPanel({
     item: PayrollRunRow['items'][number];
   } | null>(null);
   const [payoutMethod, setPayoutMethod] = useState('BANK_TRANSFER');
-  const [payoutDate, setPayoutDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [payoutDate, setPayoutDate] = useState(() =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date()),
+  );
   const [payoutRef, setPayoutRef] = useState('');
   const [payoutRemarks, setPayoutRemarks] = useState('');
   const [payingOut, setPayingOut] = useState(false);
@@ -1114,7 +1131,7 @@ export function PayrollGeneratorPanel({
             Total Payroll Net
           </div>
           <div className="mt-1 text-xl font-extrabold tabular-nums text-slate-900">
-            à§³{payrollStats.totalNet.toLocaleString()}
+            ৳{payrollStats.totalNet.toLocaleString()}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
             {runs.length} payroll run(s)
@@ -1125,7 +1142,7 @@ export function PayrollGeneratorPanel({
             Salaries Disbursed
           </div>
           <div className="mt-1 text-xl font-extrabold tabular-nums text-emerald-700">
-            à§³{payrollStats.totalPaidAmt.toLocaleString()}
+            ৳{payrollStats.totalPaidAmt.toLocaleString()}
           </div>
           <div className="mt-0.5 text-[11px] text-emerald-700/80">
             {payrollStats.paidCount} of {payrollStats.totalItems} staff paid
@@ -1136,7 +1153,7 @@ export function PayrollGeneratorPanel({
             Pending Salary Balance
           </div>
           <div className="mt-1 text-xl font-extrabold tabular-nums text-[#E2136E]">
-            à§³{payrollStats.pendingAmt.toLocaleString()}
+            ৳{payrollStats.pendingAmt.toLocaleString()}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
             {Math.max(0, payrollStats.totalItems - payrollStats.paidCount)} staff unpaid
@@ -1167,7 +1184,7 @@ export function PayrollGeneratorPanel({
               <strong>{scheduleCfg.payTiming === 'NEXT_MONTH' ? 'Next Month' : 'Same Month'}</strong>
               {scheduleCfg.nextScheduledPayDate ? (
                 <>
-                  {' '}â€¢ Current Month ({scheduleCfg.currentMonth}) Pay Date:{' '}
+                  {' '}• Current Month ({scheduleCfg.currentMonth}) Pay Date:{' '}
                   <strong className="text-[#E2136E]">
                     {new Date(scheduleCfg.nextScheduledPayDate).toLocaleDateString('en-GB', {
                       day: '2-digit',
@@ -1177,7 +1194,7 @@ export function PayrollGeneratorPanel({
                   </strong>
                 </>
               ) : null}
-              {' '}â€¢ Pro-Rata Joining: <strong>{scheduleCfg.proRataEnabled ? 'ON' : 'OFF'}</strong>
+              {' '}• Pro-Rata Joining: <strong>{scheduleCfg.proRataEnabled ? 'ON' : 'OFF'}</strong>
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1214,7 +1231,7 @@ export function PayrollGeneratorPanel({
           >
             <div>
               <label className="mb-1 block text-[11px] font-bold text-slate-700">
-                Salary Pay Day (1â€“31)
+                Salary Pay Day (1–31)
               </label>
               <input
                 type="number"
@@ -1382,7 +1399,7 @@ export function PayrollGeneratorPanel({
           </div>
           <div>
             <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-              Bonus per Staff (à§³)
+              Bonus per Staff (৳)
             </label>
             <input
               type="number"
@@ -1405,7 +1422,7 @@ export function PayrollGeneratorPanel({
           </div>
           <div>
             <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-              Deduction (à§³)
+              Deduction (৳)
             </label>
             <input
               type="number"
@@ -1471,7 +1488,7 @@ export function PayrollGeneratorPanel({
               onClick={() => setSelectedMonthFilter('ALL')}
               className="h-9 rounded-xl border border-pink-200 bg-pink-50 px-3 text-xs font-bold text-[#E2136E]"
             >
-              Month: {selectedMonthFilter} Ã—
+              Month: {selectedMonthFilter} ×
             </button>
           )}
           <select
@@ -1540,7 +1557,12 @@ export function PayrollGeneratorPanel({
               </div>
               <div className="flex items-center gap-3">
                 <span className="text-xs font-bold tabular-nums text-slate-900">
-                  Total Net Payable: à§³{Number(run.totalNetPay).toLocaleString()} ({filteredItems.length} shown)
+                  {filteredItems.length === (run.items ?? []).length
+                    ? `Total Net Payable: ৳${Number(run.totalNetPay).toLocaleString()}`
+                    : `Filtered Net Payable: ৳${filteredItems
+                        .reduce((s, it) => s + Number(it.netPayable ?? 0), 0)
+                        .toLocaleString()}`}{' '}
+                  ({filteredItems.length} shown)
                 </span>
                 {run.status === 'DRAFT' && (
                   <button
@@ -1566,13 +1588,13 @@ export function PayrollGeneratorPanel({
                       </span>
                     </div>
                     <span className="font-extrabold tabular-nums text-[#E2136E]">
-                      à§³{Number(it.netPayable).toLocaleString()}
+                      ৳{Number(it.netPayable).toLocaleString()}
                     </span>
                   </div>
                   <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-600 tabular-nums">
-                    <div>Basic: à§³{Number(it.basicSalary).toLocaleString()}</div>
-                    <div className="text-emerald-700">+à§³{Number(it.performanceAllowance).toLocaleString()}</div>
-                    <div className="text-rose-600">-à§³{Number(it.advanceDeduction).toLocaleString()}</div>
+                    <div>Basic: ৳{Number(it.basicSalary).toLocaleString()}</div>
+                    <div className="text-emerald-700">+৳{Number(it.performanceAllowance).toLocaleString()}</div>
+                    <div className="text-rose-600">-৳{Number(it.advanceDeduction).toLocaleString()}</div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {isPaid ? (
@@ -1651,22 +1673,22 @@ export function PayrollGeneratorPanel({
                           <div className="mt-0.5 text-[10px] font-normal text-slate-500">
                             {it.employee?.branch?.code ? `${it.employee.branch.code}` : ''}
                             {att && (att.present || att.late || att.absent)
-                              ? ` â€¢ P:${att.present ?? 0} L:${att.late ?? 0} A:${att.absent ?? 0}`
+                              ? ` • P:${att.present ?? 0} L:${att.late ?? 0} A:${att.absent ?? 0}`
                               : ''}
                           </div>
                         )}
                       </td>
                       <td className="px-4 py-2 text-right tabular-nums">
-                        à§³{Number(it.basicSalary).toLocaleString()}
+                        ৳{Number(it.basicSalary).toLocaleString()}
                       </td>
                       <td className="px-4 py-2 text-right tabular-nums text-emerald-700">
-                        +à§³{Number(it.performanceAllowance).toLocaleString()}
+                        +৳{Number(it.performanceAllowance).toLocaleString()}
                       </td>
                       <td className="px-4 py-2 text-right tabular-nums text-rose-600">
-                        -à§³{Number(it.advanceDeduction).toLocaleString()}
+                        -৳{Number(it.advanceDeduction).toLocaleString()}
                       </td>
                       <td className="px-4 py-2 text-right font-bold tabular-nums text-slate-900">
-                        à§³{Number(it.netPayable).toLocaleString()}
+                        ৳{Number(it.netPayable).toLocaleString()}
                       </td>
                       <td className="px-4 py-2 text-right">
                         <div className="inline-flex items-center justify-end gap-1.5">
@@ -1738,7 +1760,7 @@ export function PayrollGeneratorPanel({
                 <tr>
                   <th className="px-4 py-2.5 font-semibold">Employee</th>
                   <th className="px-4 py-2.5 font-semibold">Cycle Period</th>
-                  <th className="px-4 py-2.5 text-right font-semibold">Claimed (à§³)</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Claimed (৳)</th>
                   <th className="px-4 py-2.5 font-semibold">Status</th>
                   <th className="px-4 py-2.5 text-right font-semibold">Settlement</th>
                 </tr>
@@ -1753,11 +1775,11 @@ export function PayrollGeneratorPanel({
                       </span>
                     </td>
                     <td className="px-4 py-2.5 tabular-nums text-slate-600">
-                      {new Date(b.periodStart).toLocaleDateString('en-GB')} â€“{' '}
+                      {new Date(b.periodStart).toLocaleDateString('en-GB')} –{' '}
                       {new Date(b.periodEnd).toLocaleDateString('en-GB')}
                     </td>
                     <td className="px-4 py-2.5 text-right font-bold tabular-nums text-slate-900">
-                      à§³{Number(b.claimedAmount).toLocaleString()}
+                      ৳{Number(b.claimedAmount).toLocaleString()}
                     </td>
                     <td className="px-4 py-2.5">
                       <span
@@ -1830,10 +1852,10 @@ export function PayrollGeneratorPanel({
                   Disburse Salary &amp; Generate Payslip PDF
                 </h3>
                 <p className="mt-0.5 text-[11px] text-slate-500">
-                  {payoutTarget.item.employee?.fullName} â€¢ Salary For:{' '}
-                  <strong className="text-slate-800">{payoutTarget.periodMonth}</strong> â€¢ Net:{' '}
+                  {payoutTarget.item.employee?.fullName} • Salary For:{' '}
+                  <strong className="text-slate-800">{payoutTarget.periodMonth}</strong> • Net:{' '}
                   <strong className="text-[#E2136E]">
-                    à§³{Number(payoutTarget.item.netPayable).toLocaleString()}
+                    ৳{Number(payoutTarget.item.netPayable).toLocaleString()}
                   </strong>
                 </p>
               </div>
@@ -1876,7 +1898,7 @@ export function PayrollGeneratorPanel({
                 <input
                   value={payoutRef}
                   onChange={(e) => setPayoutRef(e.target.value)}
-                  placeholder="Optional â€” auto-generated if empty"
+                  placeholder="Optional — auto-generated if empty"
                   className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs"
                 />
               </div>
@@ -1967,7 +1989,7 @@ export function CommissionEnginePanel({
     });
     if (res.ok) {
       onNotice(
-        `Settled à§³${Number(c.commissionAmt).toLocaleString()} commission for ${c.employee?.fullName ?? 'Employee'} (${paymentMethod}).`,
+        `Settled ৳${Number(c.commissionAmt).toLocaleString()} commission for ${c.employee?.fullName ?? 'Employee'} (${paymentMethod}).`,
       );
       await loadCommissions();
     } else {
@@ -2005,7 +2027,7 @@ export function CommissionEnginePanel({
             Total Earned Commissions
           </div>
           <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
-            à§³{(unpaidTotal + settledTotal).toLocaleString()}
+            ৳{(unpaidTotal + settledTotal).toLocaleString()}
           </div>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -2013,7 +2035,7 @@ export function CommissionEnginePanel({
             Available (Unpaid Wallet)
           </div>
           <div className="mt-1 text-2xl font-extrabold tabular-nums text-[#E2136E]">
-            à§³{unpaidTotal.toLocaleString()}
+            ৳{unpaidTotal.toLocaleString()}
           </div>
         </div>
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -2021,7 +2043,7 @@ export function CommissionEnginePanel({
             Settled (Paid Out)
           </div>
           <div className="mt-1 text-2xl font-extrabold tabular-nums text-emerald-600">
-            à§³{settledTotal.toLocaleString()}
+            ৳{settledTotal.toLocaleString()}
           </div>
         </div>
       </div>
@@ -2091,17 +2113,17 @@ export function CommissionEnginePanel({
                   </td>
                   <td className="px-4 py-3">
                     <span className="font-bold tabular-nums text-[#E2136E]">
-                      {c.serviceCase?.caseCode ?? 'â€”'}
+                      {c.serviceCase?.caseCode ?? '—'}
                     </span>{' '}
                     <span className="text-slate-500">
-                      â€¢ {humanizeStatusLabel(c.serviceCase?.category)}
+                      • {humanizeStatusLabel(c.serviceCase?.category)}
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right tabular-nums text-slate-600">
-                    à§³{Number(c.baseAmount).toLocaleString()}
+                    ৳{Number(c.baseAmount).toLocaleString()}
                   </td>
                   <td className="px-4 py-3 text-right font-extrabold tabular-nums text-emerald-700">
-                    à§³{Number(c.commissionAmt).toLocaleString()}
+                    ৳{Number(c.commissionAmt).toLocaleString()}
                   </td>
                   <td className="px-4 py-3">
                     <span
@@ -2142,11 +2164,11 @@ export function CommissionEnginePanel({
             <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
-                  Fly Foreign International â€¢ Employee Commission Ledger Statement
+                  Fly Foreign International • Employee Commission Ledger Statement
                 </div>
                 <h3 className="text-lg font-extrabold text-slate-900">
-                  Earned: à§³{(unpaidTotal + settledTotal).toLocaleString()} â€¢ Settled: à§³
-                  {settledTotal.toLocaleString()} â€¢ Due: à§³{unpaidTotal.toLocaleString()}
+                  Earned: ৳{(unpaidTotal + settledTotal).toLocaleString()} • Settled: ৳
+                  {settledTotal.toLocaleString()} • Due: ৳{unpaidTotal.toLocaleString()}
                 </h3>
               </div>
               <span className="font-mono text-[11px] text-slate-500">
@@ -2166,9 +2188,9 @@ export function CommissionEnginePanel({
                 {commissions.map((c) => (
                   <tr key={c.id}>
                     <td className="px-3 py-2 font-semibold">{c.employee?.fullName ?? 'Staff'}</td>
-                    <td className="px-3 py-2">{c.serviceCase?.caseCode ?? 'â€”'}</td>
+                    <td className="px-3 py-2">{c.serviceCase?.caseCode ?? '—'}</td>
                     <td className="px-3 py-2 text-right font-bold">
-                      à§³{Number(c.commissionAmt).toLocaleString()}
+                      ৳{Number(c.commissionAmt).toLocaleString()}
                     </td>
                     <td className="px-3 py-2">{humanizeStatusLabel(c.status)}</td>
                   </tr>
@@ -2216,7 +2238,7 @@ export function CommissionEnginePanel({
           <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl">
             <h4 className="text-sm font-bold text-slate-900">Confirm Commission Payout</h4>
             <p className="mt-2 text-xs text-slate-600">
-              Mark <strong>à§³{Number(confirmSettle.commissionAmt).toLocaleString()}</strong> commission for{' '}
+              Mark <strong>৳{Number(confirmSettle.commissionAmt).toLocaleString()}</strong> commission for{' '}
               <strong>{confirmSettle.employee?.fullName ?? 'Employee'}</strong> (
               {confirmSettle.serviceCase?.caseCode ?? 'Service File'}) as Paid Out &amp; Settled?
             </p>
@@ -2384,43 +2406,43 @@ export function FinancialStatementsPanel() {
             </h3>
             <div className="flex justify-between">
               <span className="text-slate-600">Service Sales Revenue</span>
-              <strong className="tabular-nums">à§³{pl.totalSalesRevenue.toLocaleString()}</strong>
+              <strong className="tabular-nums">৳{pl.totalSalesRevenue.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-600">GL Other Income</span>
-              <strong className="tabular-nums text-emerald-700">+à§³{pl.glOtherIncome.toLocaleString()}</strong>
+              <strong className="tabular-nums text-emerald-700">+৳{pl.glOtherIncome.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-600">Supplier Costs</span>
-              <strong className="tabular-nums text-rose-600">-à§³{pl.totalSupplierCost.toLocaleString()}</strong>
+              <strong className="tabular-nums text-rose-600">-৳{pl.totalSupplierCost.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between border-t border-slate-100 pt-2">
               <span className="font-bold text-slate-900">Gross Profit</span>
-              <strong className="tabular-nums">à§³{pl.grossProfit.toLocaleString()}</strong>
+              <strong className="tabular-nums">৳{pl.grossProfit.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-600">Office &amp; Custom Expenses (GL)</span>
-              <strong className="tabular-nums text-rose-600">-à§³{pl.glOperatingExpenses.toLocaleString()}</strong>
+              <strong className="tabular-nums text-rose-600">-৳{pl.glOperatingExpenses.toLocaleString()}</strong>
             </div>
             {(pl.glSalaryExpenses ?? 0) > 0 && (
               <div className="flex justify-between">
                 <span className="text-slate-600">Staff Salary Payout (GL)</span>
-                <strong className="tabular-nums text-rose-600">-à§³{(pl.glSalaryExpenses ?? 0).toLocaleString()}</strong>
+                <strong className="tabular-nums text-rose-600">-৳{(pl.glSalaryExpenses ?? 0).toLocaleString()}</strong>
               </div>
             )}
             <div className="flex justify-between">
               <span className="text-slate-600">Employee Commissions</span>
-              <strong className="tabular-nums text-rose-600">-à§³{pl.totalCommissions.toLocaleString()}</strong>
+              <strong className="tabular-nums text-rose-600">-৳{pl.totalCommissions.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-600">Refunds &amp; Credit Notes Issued</span>
               <strong className="tabular-nums text-amber-700">
-                {pl.totalRefunds > 0 ? `-à§³${pl.totalRefunds.toLocaleString()}` : 'à§³0'}
+                {pl.totalRefunds > 0 ? `-৳${pl.totalRefunds.toLocaleString()}` : '৳0'}
               </strong>
             </div>
             <div className="flex justify-between border-t border-slate-200 pt-2 text-sm">
               <span className="font-extrabold text-slate-900">Net Profit</span>
-              <strong className="tabular-nums text-[#E2136E]">à§³{pl.netProfit.toLocaleString()}</strong>
+              <strong className="tabular-nums text-[#E2136E]">৳{pl.netProfit.toLocaleString()}</strong>
             </div>
           </div>
 
@@ -2430,37 +2452,37 @@ export function FinancialStatementsPanel() {
             </h3>
             <div className="flex justify-between rounded-xl bg-emerald-50/70 px-3 py-2">
               <span className="font-bold text-emerald-800">Today Confirmed Collections</span>
-              <strong className="tabular-nums text-emerald-900">à§³{cb.dailyCollections.toLocaleString()}</strong>
+              <strong className="tabular-nums text-emerald-900">৳{cb.dailyCollections.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-600">Cash Account Collections</span>
-              <strong className="tabular-nums">à§³{cb.cashCollection.toLocaleString()}</strong>
+              <strong className="tabular-nums">৳{cb.cashCollection.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-600">Bank Transfer Collections</span>
-              <strong className="tabular-nums">à§³{cb.bankCollection.toLocaleString()}</strong>
+              <strong className="tabular-nums">৳{cb.bankCollection.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-600">Mobile Banking (bKash / Nagad)</span>
-              <strong className="tabular-nums">à§³{cb.mobileBankingCollection.toLocaleString()}</strong>
+              <strong className="tabular-nums">৳{cb.mobileBankingCollection.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between">
               <span className="text-slate-600">Card Collections</span>
-              <strong className="tabular-nums">à§³{cb.cardCollection.toLocaleString()}</strong>
+              <strong className="tabular-nums">৳{cb.cardCollection.toLocaleString()}</strong>
             </div>
             {(cb.otherCollection ?? 0) > 0 && (
               <div className="flex justify-between">
                 <span className="text-slate-600">Advance &amp; Direct Invoice Collections</span>
-                <strong className="tabular-nums">à§³{(cb.otherCollection ?? 0).toLocaleString()}</strong>
+                <strong className="tabular-nums">৳{(cb.otherCollection ?? 0).toLocaleString()}</strong>
               </div>
             )}
             <div className="flex justify-between border-t border-slate-100 pt-2">
               <span className="font-bold text-slate-900">Total Confirmed Collected</span>
-              <strong className="tabular-nums text-emerald-700">à§³{cb.totalCollected.toLocaleString()}</strong>
+              <strong className="tabular-nums text-emerald-700">৳{cb.totalCollected.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between border-t border-slate-200 pt-2 text-sm">
               <span className="font-extrabold text-slate-900">Total Outstanding Receivables</span>
-              <strong className="tabular-nums text-rose-600">à§³{cb.outstandingReceivables.toLocaleString()}</strong>
+              <strong className="tabular-nums text-rose-600">৳{cb.outstandingReceivables.toLocaleString()}</strong>
             </div>
           </div>
         </div>
@@ -2491,12 +2513,12 @@ export function FinancialStatementsPanel() {
                   {b.branchName} <span className="text-[10.5px] font-normal text-slate-400">({b.city})</span>
                 </td>
                 <td className="px-4 py-3 text-right tabular-nums">{b.caseCount}</td>
-                <td className="px-4 py-3 text-right tabular-nums">à§³{b.revenue.toLocaleString()}</td>
-                <td className="px-4 py-3 text-right tabular-nums text-emerald-700">à§³{b.grossProfit.toLocaleString()}</td>
-                <td className="px-4 py-3 text-right tabular-nums">à§³{b.collected.toLocaleString()}</td>
-                <td className="px-4 py-3 text-right tabular-nums text-rose-600">à§³{b.outstandingDue.toLocaleString()}</td>
+                <td className="px-4 py-3 text-right tabular-nums">৳{b.revenue.toLocaleString()}</td>
+                <td className="px-4 py-3 text-right tabular-nums text-emerald-700">৳{b.grossProfit.toLocaleString()}</td>
+                <td className="px-4 py-3 text-right tabular-nums">৳{b.collected.toLocaleString()}</td>
+                <td className="px-4 py-3 text-right tabular-nums text-rose-600">৳{b.outstandingDue.toLocaleString()}</td>
                 <td className="px-4 py-3 text-right font-extrabold tabular-nums text-[#E2136E]">
-                  à§³{b.netBranchContribution.toLocaleString()}
+                  ৳{b.netBranchContribution.toLocaleString()}
                 </td>
               </tr>
             ))}
@@ -2523,10 +2545,10 @@ export function FinancialStatementsPanel() {
             {creditNotes.map((cn) => (
               <tr key={cn.id}>
                 <td className="px-4 py-2.5 font-mono font-bold text-[#E2136E]">{cn.creditNoteNumber}</td>
-                <td className="px-4 py-2.5">{cn.kind} â€¢ {cn.method}</td>
+                <td className="px-4 py-2.5">{cn.kind} • {cn.method}</td>
                 <td className="px-4 py-2.5 text-slate-600">{cn.reason}</td>
                 <td className="px-4 py-2.5 text-right font-bold text-rose-600 tabular-nums">
-                  à§³{Number(cn.amount).toLocaleString()}
+                  ৳{Number(cn.amount).toLocaleString()}
                 </td>
               </tr>
             ))}

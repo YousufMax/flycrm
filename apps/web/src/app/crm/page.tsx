@@ -102,12 +102,16 @@ interface DashboardStats {
 
 export default function CrmPage() {
   const router = useRouter();
-  const { ctx, can } = usePermissions();
+  const { ctx, loading: permsLoading, can, canAny } = usePermissions();
   const isStaff = ctx?.category !== 'CUSTOMER';
   const canCreate = can('crm', PermissionAction.CREATE);
   const canEdit = can('crm', PermissionAction.EDIT);
   const canDelete = can('crm', PermissionAction.DELETE);
   const canManageRel = can('organization', PermissionAction.MANAGE);
+  const canViewReports =
+    !permsLoading &&
+    Boolean(ctx) &&
+    (ctx!.isOwnership || canAny(['reports'], PermissionAction.VIEW));
 
   const [crmView, setCrmView] = useState<'customers' | 'leads'>('customers');
   const [items, setItems] = useState<DashboardCustomer[]>([]);
@@ -225,11 +229,13 @@ export default function CrmPage() {
   useEffect(() => {
     loadRelationships();
     Promise.all([
-      fetch(`${API_BASE}/reports/kpis`, { credentials: 'include' }),
-      fetch(`${API_BASE}/employees`, { credentials: 'include' }),
+      canViewReports
+        ? fetch(`${API_BASE}/reports/kpis`, { credentials: 'include' })
+        : Promise.resolve(null),
+      fetch(`${API_BASE}/employees/assignable`, { credentials: 'include' }),
     ])
       .then(async ([kpiR, empR]) => {
-        if (kpiR.ok) {
+        if (kpiR && kpiR.ok) {
           const kd = await kpiR.json();
           if (Array.isArray(kd.branches)) setBranches(kd.branches);
         }
@@ -239,7 +245,7 @@ export default function CrmPage() {
         }
       })
       .catch(() => {});
-  }, [loadRelationships]);
+  }, [loadRelationships, canViewReports]);
 
   const exportCrmCsv = () => {
     const headers = [

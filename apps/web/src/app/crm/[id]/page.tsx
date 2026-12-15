@@ -218,11 +218,15 @@ export default function CustomerProfilePage() {
   const params = useParams<{ id: string }>();
   const searchParams = useSearchParams();
   const customerId = params?.id;
-  const { ctx, can } = usePermissions();
+  const { ctx, loading: permsLoading, can, canAny } = usePermissions();
   const isStaff = ctx?.category !== 'CUSTOMER';
   const canEdit = can('crm', PermissionAction.EDIT);
   const canDelete = can('crm', PermissionAction.DELETE);
   const canPrint = can('crm', PermissionAction.PRINT) || isStaff;
+  const canViewReports =
+    !permsLoading &&
+    Boolean(ctx) &&
+    (ctx!.isOwnership || canAny(['reports'], PermissionAction.VIEW));
 
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>('overview');
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
@@ -484,8 +488,10 @@ export default function CustomerProfilePage() {
         fetch(`${API_BASE}/operations/relationships`, {
           credentials: 'include',
         }),
-        fetch(`${API_BASE}/employees`, { credentials: 'include' }),
-        fetch(`${API_BASE}/reports/kpis`, { credentials: 'include' }),
+        fetch(`${API_BASE}/employees/assignable`, { credentials: 'include' }),
+        canViewReports
+          ? fetch(`${API_BASE}/reports/kpis`, { credentials: 'include' })
+          : Promise.resolve(null),
         fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }),
       ]);
       if (wsRes.ok) {
@@ -530,7 +536,7 @@ export default function CustomerProfilePage() {
       }
       if (relRes.ok) setRelationships(await relRes.json());
       if (empRes.ok) setEmployees(await empRes.json());
-      if (kpiRes.ok) {
+      if (kpiRes && kpiRes.ok) {
         const kd = await kpiRes.json();
         if (Array.isArray(kd.branches)) setBranches(kd.branches);
       }
@@ -548,7 +554,7 @@ export default function CustomerProfilePage() {
     } finally {
       setLoading(false);
     }
-  }, [customerId]);
+  }, [customerId, canViewReports]);
 
   useEffect(() => {
     loadProfile();
@@ -1878,9 +1884,13 @@ export default function CustomerProfilePage() {
           </div>
           <div className="space-y-2.5">
             {allInvoices.map((inv) => {
+              const isInactive =
+                Boolean((inv as unknown as { isCancelled?: boolean }).isCancelled) ||
+                inv.status === 'REFUNDED' ||
+                inv.status === 'CANCELLED';
               const totalAmt = Number(inv.totalAmount);
               const paidAmt = Number(inv.paidAmount);
-              const due = Math.max(0, totalAmt - paidAmt);
+              const due = isInactive ? 0 : Math.max(0, totalAmt - paidAmt);
               return (
                 <div
                   key={inv.id}
@@ -1938,8 +1948,8 @@ export default function CustomerProfilePage() {
                             typeof window !== 'undefined'
                               ? `${window.location.origin}/verify/${inv.qrVerifyToken}`
                               : `/verify/${inv.qrVerifyToken}`,
-                          subtotal: totalAmt,
-                          discount: 0,
+                          subtotal: Number((inv as unknown as { subtotal?: string }).subtotal ?? totalAmt),
+                          discount: Number((inv as unknown as { discount?: string }).discount ?? 0),
                           totalAmount: totalAmt,
                           paidAmount: paidAmt,
                           dueAmount: due,
@@ -2254,7 +2264,13 @@ export default function CustomerProfilePage() {
             </Link>
           </div>
           {allInvoices
-            .filter((i) => Number(i.totalAmount) - Number(i.paidAmount) > 0)
+            .filter(
+              (i) =>
+                !Boolean((i as unknown as { isCancelled?: boolean }).isCancelled) &&
+                i.status !== 'REFUNDED' &&
+                i.status !== 'CANCELLED' &&
+                Number(i.totalAmount) - Number(i.paidAmount) > 0,
+            )
             .map((inv) => {
               const due = Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount));
               return (
@@ -2285,7 +2301,13 @@ export default function CustomerProfilePage() {
                 </div>
               );
             })}
-          {allInvoices.filter((i) => Number(i.totalAmount) - Number(i.paidAmount) > 0).length === 0 && (
+          {allInvoices.filter(
+            (i) =>
+              !Boolean((i as unknown as { isCancelled?: boolean }).isCancelled) &&
+              i.status !== 'REFUNDED' &&
+              i.status !== 'CANCELLED' &&
+              Number(i.totalAmount) - Number(i.paidAmount) > 0,
+          ).length === 0 && (
             <p className="text-emerald-700 font-semibold">All invoices are fully paid! Zero outstanding due.</p>
           )}
         </div>

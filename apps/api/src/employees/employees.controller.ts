@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { getDhakaDateStr, getDhakaMonthStr } from '../common/dhaka-time.util';
 import {
   assignAllowanceSchema,
   assignCommissionSchema,
@@ -46,12 +47,30 @@ export class EmployeesController {
   @Get()
   @RequirePermission('onboarding', PermissionAction.VIEW)
   list(@Req() req: Request & { user: AuthenticatedUser }) {
-    return this.employeesService.listEmployees(req.user.tenantId);
+    const scope = resolveResourceScope(req.user, 'onboarding');
+    return this.employeesService.listEmployees(req.user.tenantId, scope);
   }
 
   @Get('me')
   me(@Req() req: Request & { user: AuthenticatedUser }) {
     return this.employeesService.getMyProfile(req.user.tenantId, req.user);
+  }
+
+  @Get('assignable')
+  async listAssignableStaff(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.prisma.employeeProfile.findMany({
+      where: { tenantId: req.user.tenantId, isActive: true },
+      select: {
+        id: true,
+        userId: true,
+        employeeCode: true,
+        fullName: true,
+        position: true,
+        branchId: true,
+      },
+      orderBy: { fullName: 'asc' },
+      take: 500,
+    });
   }
 
   @Get('team-performance')
@@ -63,11 +82,10 @@ export class EmployeesController {
     const tenantId = req.user.tenantId;
     const cleanBranch = branchId && branchId !== 'ALL' ? branchId : undefined;
     const scope = resolveResourceScope(req.user, 'reports', cleanBranch);
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getDhakaDateStr();
     const todayDate = new Date(`${todayStr}T00:00:00.000Z`);
-    const monthStart = new Date(
-      Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1),
-    );
+    const curMonthStr = todayStr.slice(0, 7);
+    const monthStart = new Date(`${curMonthStr}-01T00:00:00.000Z`);
 
     const [employees, branches, monthAtt, commissions] = await Promise.all([
       this.prisma.employeeProfile.findMany({
@@ -77,7 +95,7 @@ export class EmployeesController {
           ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
         },
         orderBy: { fullName: 'asc' },
-        take: 100,
+        take: 500,
       }),
       this.prisma.branch.findMany({
         where: { tenantId },
@@ -177,11 +195,10 @@ export class EmployeesController {
       where: { tenantId, userId },
     });
 
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = getDhakaDateStr();
     const todayDate = new Date(`${todayStr}T00:00:00.000Z`);
-    const monthStart = new Date(
-      Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1),
-    );
+    const curMonthStr = todayStr.slice(0, 7);
+    const monthStart = new Date(`${curMonthStr}-01T00:00:00.000Z`);
 
     const [
       branch,
@@ -189,6 +206,7 @@ export class EmployeesController {
       monthAttendance,
       policy,
       commissions,
+      lifetimeCommGroups,
       payrollItems,
       scheduleSetting,
     ] = await Promise.all([
@@ -239,7 +257,19 @@ export class EmployeesController {
           },
         },
         orderBy: { createdAt: 'desc' },
-        take: 100,
+        take: 200,
+      }),
+      this.prisma.commissionSnapshot.groupBy({
+        by: ['status'],
+        where: {
+          tenantId,
+          status: { not: 'VOIDED' },
+          OR: [
+            ...(emp ? [{ beneficiaryId: emp.id }] : []),
+            { beneficiaryId: userId },
+          ],
+        },
+        _sum: { commissionAmt: true },
       }),
       emp
         ? this.prisma.payrollItem.findMany({
@@ -250,7 +280,7 @@ export class EmployeesController {
               },
             },
             orderBy: { payrollRun: { periodMonth: 'desc' } },
-            take: 24,
+            take: 240,
           })
         : [],
       this.prisma.systemSetting.findUnique({
@@ -273,10 +303,13 @@ export class EmployeesController {
         payrollItems[0]?.basicSalary ??
         0,
     );
-    const totalCommissionEarned = commissions.reduce((s, c) => s + Number(c.commissionAmt ?? 0), 0);
-    const paidCommission = commissions
-      .filter((c) => c.status === 'PAID' || c.status === 'SETTLED')
-      .reduce((s, c) => s + Number(c.commissionAmt ?? 0), 0);
+    const totalCommissionEarned = lifetimeCommGroups.reduce(
+      (s, g) => s + Number(g._sum.commissionAmt ?? 0),
+      0,
+    );
+    const paidCommission = lifetimeCommGroups
+      .filter((g) => g.status === 'PAID' || g.status === 'SETTLED')
+      .reduce((s, g) => s + Number(g._sum.commissionAmt ?? 0), 0);
     const pendingCommission = Math.max(0, totalCommissionEarned - paidCommission);
     const totalSalaryPaid = payrollItems
       .filter((i) => {
@@ -289,7 +322,7 @@ export class EmployeesController {
     const payDayOfMonth = Math.min(31, Math.max(1, Number(schRaw.payDayOfMonth || 5)));
     const payTiming: 'NEXT_MONTH' | 'SAME_MONTH' =
       schRaw.payTiming === 'SAME_MONTH' ? 'SAME_MONTH' : 'NEXT_MONTH';
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const currentMonth = getDhakaMonthStr();
     const [cYrStr, cMoStr] = currentMonth.split('-');
     let pYr = Number(cYrStr);
     let pMo = Number(cMoStr);

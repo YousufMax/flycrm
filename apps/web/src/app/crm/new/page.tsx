@@ -261,7 +261,7 @@ function NewCustomerInner() {
     Promise.all([
       fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' }),
       fetch(`${API_BASE}/operations/relationships`, { credentials: 'include' }),
-      fetch(`${API_BASE}/employees`, { credentials: 'include' }),
+      fetch(`${API_BASE}/employees/assignable`, { credentials: 'include' }),
       fetch(`${API_BASE}/organization/branches`, { credentials: 'include' }),
       fetch(`${API_BASE}/organization/branches/public`),
     ])
@@ -282,6 +282,14 @@ function NewCustomerInner() {
         if (empR.ok) {
           loadedEmps = await empR.json();
           setEmployees(loadedEmps);
+          const selfEmp = ctx?.userId
+            ? loadedEmps.find((e) => e.userId === ctx.userId)
+            : undefined;
+          if (selfEmp) {
+            setPricingCommission((prev) =>
+              prev.assignedEmployeeId ? prev : { ...prev, assignedEmployeeId: selfEmp.id },
+            );
+          }
         }
         let rawBranches: BranchOptionItem[] = [];
         if (brR.ok) {

@@ -371,7 +371,7 @@ function TravelOpsInner() {
       fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }),
       fetch(`${API_BASE}/operations/cases`, { credentials: 'include' }),
       fetch(`${API_BASE}/operations/relationships`, { credentials: 'include' }),
-      fetch(`${API_BASE}/employees`, { credentials: 'include' }),
+      fetch(`${API_BASE}/employees/assignable`, { credentials: 'include' }),
       fetch(`${API_BASE}/organization/branches`, { credentials: 'include' }),
     ]);
 

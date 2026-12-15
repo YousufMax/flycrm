@@ -50,13 +50,19 @@ export function resolveResourceScope(
       p.scope,
     ),
   );
-  if (hasCompanyWide || matching.length === 0) {
+  if (hasCompanyWide) {
     return {
       isGlobal: true,
       enforcedBranchId:
         requestedBranchId && requestedBranchId !== 'ALL'
           ? requestedBranchId
           : undefined,
+    };
+  }
+  if (matching.length === 0) {
+    return {
+      isGlobal: false,
+      ownUserIdOnly: user.userId,
     };
   }
 
@@ -90,11 +96,8 @@ export function resolveResourceScope(
   }
 
   return {
-    isGlobal: true,
-    enforcedBranchId:
-      requestedBranchId && requestedBranchId !== 'ALL'
-        ? requestedBranchId
-        : undefined,
+    isGlobal: false,
+    ownUserIdOnly: user.userId,
   };
 }
 

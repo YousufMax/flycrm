@@ -410,6 +410,8 @@ model DocumentRecord {
   company Company @relation(fields: [companyId], references: [id])
 
   @@index([tenantId, ownerType, ownerId, isTrashed])
+  @@index([tenantId, isTrashed, createdAt])
+  @@index([tenantId, isTrashed, trashedAt])
   @@index([expiresAt])
 }
 
@@ -695,6 +697,8 @@ model AttendanceRecord {
 
   @@unique([employeeId, workDate])
   @@index([tenantId, companyId, workDate])
+  @@index([tenantId, workDate])
+  @@index([tenantId, branchId, workDate])
 }
 
 model LeaveRequest {
@@ -772,6 +776,9 @@ model Customer {
   @@index([tenantId, phone])
   @@index([tenantId, email])
   @@index([tenantId, fullName])
+  @@index([tenantId, status, createdAt])
+  @@index([tenantId, assignedBranchId, createdAt])
+  @@index([tenantId, assignedEmployeeId])
 }
 
 model Applicant {
@@ -836,6 +843,7 @@ model Lead {
   customer Customer? @relation(fields: [customerId], references: [id])
 
   @@index([tenantId, companyId, stage])
+  @@index([tenantId, createdAt])
 }
 
 model Supplier {
@@ -896,6 +904,12 @@ model ServiceCase {
 
   @@unique([tenantId, caseCode])
   @@index([tenantId, companyId, category, status])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, branchId, createdAt])
+  @@index([tenantId, assignedStaffId])
+  @@index([tenantId, customerId])
+  @@index([caseCode])
+  @@index([orderCode])
 }
 
 model ApplicationApplicant {
@@ -1142,6 +1156,9 @@ model Invoice {
 
   @@unique([companyId, invoiceNumber])
   @@index([tenantId, companyId, status])
+  @@index([tenantId, createdAt])
+  @@index([tenantId, branchId, isCancelled, status])
+  @@index([serviceCaseId])
 }
 
 model Payment {
@@ -1162,6 +1179,7 @@ model Payment {
 
   @@unique([tenantId, idempotencyKey])
   @@index([invoiceId])
+  @@index([tenantId, receivedAt])
 }
 
 model PayrollRun {
@@ -1178,6 +1196,7 @@ model PayrollRun {
   items PayrollItem[]
 
   @@unique([companyId, periodMonth])
+  @@index([tenantId, periodMonth])
 }
 
 model PayrollItem {
@@ -1198,6 +1217,7 @@ model PayrollItem {
   payrollRun PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
 
   @@unique([payrollRunId, employeeId])
+  @@index([employeeId])
 }
 
 model CommissionPolicy {
@@ -1230,6 +1250,7 @@ model CommissionSnapshot {
   serviceCase ServiceCase @relation(fields: [serviceCaseId], references: [id])
 
   @@index([tenantId, beneficiaryId, status])
+  @@index([tenantId, createdAt])
 }
 
 // ============================================================

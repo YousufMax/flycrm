@@ -43,10 +43,18 @@ export class EmployeesService {
     return ADMIN_CATEGORIES.has(user.category);
   }
 
-  async listEmployees(tenantId: string) {
+  async listEmployees(
+    tenantId: string,
+    scope?: { isGlobal: boolean; enforcedBranchId?: string; ownUserIdOnly?: string },
+  ) {
+    const empWhere: Record<string, unknown> = { tenantId };
+    if (scope && !scope.isGlobal) {
+      if (scope.enforcedBranchId) empWhere.branchId = scope.enforcedBranchId;
+      else if (scope.ownUserIdOnly) empWhere.userId = scope.ownUserIdOnly;
+    }
     const [employees, branches, contractTypes, photos, commissionSums] = await Promise.all([
       this.prisma.employeeProfile.findMany({
-        where: { tenantId },
+        where: empWhere,
         orderBy: { createdAt: 'desc' },
       }),
       this.prisma.branch.findMany({
@@ -228,9 +236,28 @@ export class EmployeesService {
     });
     if (!emp) throw new NotFoundException('Employee not found');
 
+    const safeData = {
+      ...(data.fullName !== undefined ? { fullName: data.fullName } : {}),
+      ...(data.email !== undefined ? { email: data.email } : {}),
+      ...(data.mobileNumber !== undefined ? { mobileNumber: data.mobileNumber } : {}),
+      ...(data.nationality !== undefined ? { nationality: data.nationality } : {}),
+      ...(data.educationLevel !== undefined ? { educationLevel: data.educationLevel } : {}),
+      ...(data.jobCategory !== undefined ? { jobCategory: data.jobCategory } : {}),
+      ...(data.position !== undefined ? { position: data.position } : {}),
+      ...(data.presentAddress !== undefined ? { presentAddress: data.presentAddress } : {}),
+      ...(data.permanentAddress !== undefined ? { permanentAddress: data.permanentAddress } : {}),
+      ...(data.hasReference !== undefined ? { hasReference: Boolean(data.hasReference) } : {}),
+      ...(data.referenceName !== undefined ? { referenceName: data.referenceName } : {}),
+      ...(data.referenceContact !== undefined ? { referenceContact: data.referenceContact } : {}),
+      ...(data.referenceRelationship !== undefined
+        ? { referenceRelationship: data.referenceRelationship }
+        : {}),
+      ...(data.referenceNotes !== undefined ? { referenceNotes: data.referenceNotes } : {}),
+    };
+
     const updated = await this.prisma.employeeProfile.update({
       where: { id: emp.id },
-      data,
+      data: safeData,
     });
 
     await this.auditService.log({
