@@ -19,6 +19,11 @@ export const metadata: Metadata = {
   title: 'Fly Foreign Enterprise ERP',
   description:
     'Enterprise Business Management Platform for Travel, Tourism, Visa Consultancy, Student Consultancy, Ticketing, HRM & Accounting',
+  icons: {
+    icon: '/fly-foreign-logo.png',
+    shortcut: '/fly-foreign-logo.png',
+    apple: '/fly-foreign-logo.png',
+  },
 };
 
 export default function RootLayout({
