@@ -60,16 +60,24 @@ export class AuthController {
     });
 
     const isProd = process.env.NODE_ENV === 'production';
+    const cookieSameSite =
+      (process.env.COOKIE_SAMESITE as 'lax' | 'none' | 'strict' | undefined) ??
+      (isProd ? 'none' : 'lax');
+    const cookieSecure =
+      process.env.COOKIE_SECURE !== undefined
+        ? process.env.COOKIE_SECURE === 'true'
+        : isProd || cookieSameSite === 'none';
+
     res.cookie('access_token', result.accessToken, {
       httpOnly: true,
-      secure: isProd,
-      sameSite: 'lax',
+      secure: cookieSecure,
+      sameSite: cookieSameSite,
       maxAge: 12 * 60 * 60 * 1000,
     });
     res.cookie('refresh_token', result.refreshToken, {
       httpOnly: true,
-      secure: isProd,
-      sameSite: 'lax',
+      secure: cookieSecure,
+      sameSite: cookieSameSite,
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 
@@ -92,8 +100,24 @@ export class AuthController {
       req.user.tenantId,
       req.user.sessionId,
     );
-    res.clearCookie('access_token');
-    res.clearCookie('refresh_token');
+    const isProd = process.env.NODE_ENV === 'production';
+    const cookieSameSite =
+      (process.env.COOKIE_SAMESITE as 'lax' | 'none' | 'strict' | undefined) ??
+      (isProd ? 'none' : 'lax');
+    const cookieSecure =
+      process.env.COOKIE_SECURE !== undefined
+        ? process.env.COOKIE_SECURE === 'true'
+        : isProd || cookieSameSite === 'none';
+    res.clearCookie('access_token', {
+      httpOnly: true,
+      secure: cookieSecure,
+      sameSite: cookieSameSite,
+    });
+    res.clearCookie('refresh_token', {
+      httpOnly: true,
+      secure: cookieSecure,
+      sameSite: cookieSameSite,
+    });
     return { loggedOut: true };
   }
 

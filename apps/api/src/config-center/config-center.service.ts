@@ -229,11 +229,22 @@ export class ConfigCenterService {
   ) {}
 
   async ensureSeeded(tenantId: string) {
+    const seedFlag = await this.prisma.systemSetting.findUnique({
+      where: {
+        tenantId_settingKey: {
+          tenantId,
+          settingKey: 'DOC_TEMPLATES_SEEDED_V1',
+        },
+      },
+    });
+
     for (const cat of INITIAL_CATEGORIES) {
+      let isNewCat = false;
       let existingCat = await this.prisma.businessCategory.findUnique({
         where: { tenantId_code: { tenantId, code: cat.code } },
       });
       if (!existingCat) {
+        isNewCat = true;
         existingCat = await this.prisma.businessCategory.create({
           data: {
             tenantId,
@@ -243,33 +254,36 @@ export class ConfigCenterService {
           },
         });
       }
-      const templates = INITIAL_DOC_TEMPLATES[cat.code] ?? [];
-      if (templates.length > 0) {
-        const existingDocs = await this.prisma.documentTemplate.findMany({
-          where: { tenantId, categoryId: existingCat.id },
-          select: { id: true, name: true, sectionName: true },
-        });
-        const existingByName = new Map(existingDocs.map((d) => [d.name, d]));
-        for (let i = 0; i < templates.length; i += 1) {
-          const found = existingByName.get(templates[i].name);
-          if (!found) {
-            await this.prisma.documentTemplate.create({
-              data: {
-                tenantId,
-                categoryId: existingCat.id,
-                sectionName: templates[i].sectionName,
-                country: templates[i].country,
-                name: templates[i].name,
-                isRequired: templates[i].isRequired,
-                maxSizeMb: 2,
-                sortOrder: i + 1,
-              },
-            });
-          } else if (templates[i].sectionName && found.sectionName !== templates[i].sectionName) {
-            await this.prisma.documentTemplate.update({
-              where: { id: found.id },
-              data: { sectionName: templates[i].sectionName, sortOrder: i + 1 },
-            });
+
+      if (isNewCat || !seedFlag) {
+        const templates = INITIAL_DOC_TEMPLATES[cat.code] ?? [];
+        if (templates.length > 0) {
+          const existingDocs = await this.prisma.documentTemplate.findMany({
+            where: { tenantId, categoryId: existingCat.id },
+            select: { id: true, name: true, sectionName: true },
+          });
+          const existingByName = new Map(existingDocs.map((d) => [d.name, d]));
+          for (let i = 0; i < templates.length; i += 1) {
+            const found = existingByName.get(templates[i].name);
+            if (!found) {
+              await this.prisma.documentTemplate.create({
+                data: {
+                  tenantId,
+                  categoryId: existingCat.id,
+                  sectionName: templates[i].sectionName,
+                  country: templates[i].country,
+                  name: templates[i].name,
+                  isRequired: templates[i].isRequired,
+                  maxSizeMb: 2,
+                  sortOrder: i + 1,
+                },
+              });
+            } else if (templates[i].sectionName && found.sectionName !== templates[i].sectionName) {
+              await this.prisma.documentTemplate.update({
+                where: { id: found.id },
+                data: { sectionName: templates[i].sectionName, sortOrder: i + 1 },
+              });
+            }
           }
         }
       }
@@ -302,6 +316,25 @@ export class ConfigCenterService {
           }
         }
       }
+    }
+
+    if (!seedFlag) {
+      await this.prisma.systemSetting.upsert({
+        where: {
+          tenantId_settingKey: {
+            tenantId,
+            settingKey: 'DOC_TEMPLATES_SEEDED_V1',
+          },
+        },
+        update: {
+          valueJson: { seeded: true, seededAt: new Date().toISOString() },
+        },
+        create: {
+          tenantId,
+          settingKey: 'DOC_TEMPLATES_SEEDED_V1',
+          valueJson: { seeded: true, seededAt: new Date().toISOString() },
+        },
+      });
     }
   }
 
@@ -474,22 +507,52 @@ export class ConfigCenterService {
       hasExpiry?: boolean;
     },
   ) {
+    const cleanName = (input.name || '').trim();
+    if (!cleanName) throw new BadRequestException('Document name is required');
+
     const category = await this.prisma.businessCategory.findFirst({
       where: { id: categoryId, tenantId },
     });
     if (!category) throw new NotFoundException('Category not found');
 
+    const existingSameName = await this.prisma.documentTemplate.findFirst({
+      where: {
+        tenantId,
+        categoryId,
+        name: { equals: cleanName, mode: 'insensitive' },
+      },
+    });
+    if (existingSameName) {
+      const safeMb =
+        input.maxSizeMb !== undefined
+          ? Math.min(50, Math.max(1, Math.round(Number(input.maxSizeMb) || 2)))
+          : undefined;
+      return this.prisma.documentTemplate.update({
+        where: { id: existingSameName.id },
+        data: {
+          isEnabled: true,
+          ...(input.isRequired !== undefined ? { isRequired: input.isRequired } : {}),
+          ...(safeMb !== undefined ? { maxSizeMb: safeMb } : {}),
+        },
+      });
+    }
+
+    const safeCreateMb = Math.min(
+      50,
+      Math.max(1, Math.round(Number(input.maxSizeMb ?? 2) || 2)),
+    );
+
     const doc = await this.prisma.documentTemplate.create({
       data: {
         tenantId,
         categoryId,
-        sectionName: input.sectionName,
-        country: input.country,
-        name: input.name,
+        sectionName: input.sectionName?.trim() || null,
+        country: input.country?.trim() || null,
+        name: cleanName,
         instructions: input.instructions,
         isRequired: input.isRequired ?? true,
         allowedFormats: input.allowedFormats ?? 'PDF,JPG,JPEG,PNG',
-        maxSizeMb: input.maxSizeMb ?? 2,
+        maxSizeMb: safeCreateMb,
         hasExpiry: input.hasExpiry ?? false,
       },
     });
@@ -502,6 +565,80 @@ export class ConfigCenterService {
       afterJson: doc,
     });
     return doc;
+  }
+
+  async updateDocumentTemplate(
+    tenantId: string,
+    actorId: string,
+    templateId: string,
+    input: {
+      name?: string;
+      isRequired?: boolean;
+      isEnabled?: boolean;
+      maxSizeMb?: number;
+      country?: string | null;
+    },
+  ) {
+    const existing = await this.prisma.documentTemplate.findFirst({
+      where: { id: templateId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Document template not found');
+
+    const cleanName = input.name !== undefined ? input.name.trim() : undefined;
+    if (cleanName !== undefined && !cleanName) {
+      throw new BadRequestException('Document name cannot be empty');
+    }
+
+    const safeMb =
+      input.maxSizeMb !== undefined
+        ? Math.min(50, Math.max(1, Math.round(Number(input.maxSizeMb) || 2)))
+        : undefined;
+
+    const updated = await this.prisma.documentTemplate.update({
+      where: { id: templateId },
+      data: {
+        ...(cleanName !== undefined ? { name: cleanName } : {}),
+        ...(input.isRequired !== undefined ? { isRequired: input.isRequired } : {}),
+        ...(input.isEnabled !== undefined ? { isEnabled: input.isEnabled } : {}),
+        ...(safeMb !== undefined ? { maxSizeMb: safeMb } : {}),
+        ...(input.country !== undefined
+          ? { country: input.country ? input.country.trim() : null }
+          : {}),
+      },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'DOCUMENT_TEMPLATE_UPDATED',
+      entityType: 'DocumentTemplate',
+      entityId: templateId,
+      afterJson: updated,
+    });
+    return updated;
+  }
+
+  async deleteDocumentTemplate(
+    tenantId: string,
+    actorId: string,
+    templateId: string,
+  ) {
+    const existing = await this.prisma.documentTemplate.findFirst({
+      where: { id: templateId, tenantId },
+    });
+    if (!existing) throw new NotFoundException('Document template not found');
+
+    await this.prisma.documentTemplate.delete({
+      where: { id: templateId },
+    });
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'DOCUMENT_TEMPLATE_DELETED',
+      entityType: 'DocumentTemplate',
+      entityId: templateId,
+      beforeJson: { name: existing.name, categoryId: existing.categoryId },
+    });
+    return { deleted: true, id: templateId };
   }
 
   async toggleDocumentTemplate(

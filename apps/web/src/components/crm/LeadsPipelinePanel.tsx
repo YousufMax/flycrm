@@ -448,7 +448,7 @@ export function LeadsPipelinePanel({
           className="space-y-3 rounded-2xl border border-[#E2136E]/25 bg-white p-5 shadow-sm text-xs"
         >
           <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            New Lead &amp; Inquiry Capture
+            New Inquiry
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -547,7 +547,7 @@ export function LeadsPipelinePanel({
 
             <div>
               <label className="mb-1 block font-semibold text-slate-600">
-                Pipeline Stage
+                Status
               </label>
               <select
                 value={stage}
@@ -610,7 +610,7 @@ export function LeadsPipelinePanel({
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>
-              <th className="px-4 py-3 font-semibold">Prospect</th>
+              <th className="px-4 py-3 font-semibold">Name</th>
               <th className="px-4 py-3 font-semibold">Contact</th>
               <th className="px-4 py-3 font-semibold">Source</th>
               <th className="px-4 py-3 font-semibold">Service Interest</th>
@@ -623,13 +623,13 @@ export function LeadsPipelinePanel({
             {loading ? (
               <tr>
                 <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
-                  Loading leads pipeline...
+                  Loading inquiries...
                 </td>
               </tr>
             ) : filteredLeads.length === 0 ? (
               <tr>
                 <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
-                  No leads found. Click &ldquo;Add New Lead / Inquiry&rdquo; to capture a prospect.
+                  No leads found. Click &ldquo;Add New Lead / Inquiry&rdquo; to add a new inquiry.
                 </td>
               </tr>
             ) : (
@@ -791,9 +791,6 @@ export function LeadsPipelinePanel({
                 <h3 className="text-sm font-extrabold text-slate-900">
                   Edit Lead — {editLead.fullName}
                 </h3>
-                <p className="text-[11px] text-slate-500">
-                  Update contact details, custom source, service, stage or notes
-                </p>
               </div>
               <button type="button" aria-label="Close" onClick={() => setEditLead(null)}>
                 <X className="h-4 w-4 text-slate-500" />

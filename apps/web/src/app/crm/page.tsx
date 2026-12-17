@@ -422,7 +422,7 @@ export default function CrmPage() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
             <Briefcase className="h-6 w-6 text-[#E2136E]" />
-            Customer &amp; Applicant Management
+            Clients &amp; Leads
           </h1>
         </div>
 
@@ -507,7 +507,7 @@ export default function CrmPage() {
           }`}
         >
           <Briefcase className="h-3.5 w-3.5" />
-          Leads &amp; Inquiries Pipeline
+          Leads &amp; Inquiries
         </button>
       </div>
 
@@ -559,7 +559,7 @@ export default function CrmPage() {
           ]}
         />
         <InteractiveDonutCard
-          title="Application Mode Breakdown"
+          title="Single vs. Group Applications"
           totalLabel="Total Applications"
           valuePrefix=""
           size={180}
@@ -593,7 +593,7 @@ export default function CrmPage() {
                 </span>
                 <span className="font-semibold text-slate-800">{r.fullName}</span>
                 <span className="text-[11px] text-slate-500">
-                  ({r._count?.applicants ?? 0} apl)
+                  ({r._count?.applicants ?? 0} applicants)
                 </span>
               </Link>
             ))}
@@ -795,7 +795,7 @@ export default function CrmPage() {
               onClick={applyBulkAssignment}
               className="h-8 rounded-xl bg-[#E2136E] px-3.5 font-semibold text-white hover:bg-[#c8105f]"
             >
-              Apply Bulk Assign
+              Assign Selected
             </button>
             <button
               type="button"
@@ -849,7 +849,7 @@ export default function CrmPage() {
                 {visibleCols.categories && <th className="px-2 py-2.5 whitespace-nowrap">Apps &amp; Sectors</th>}
                 {visibleCols.financials && <th className="px-2 py-2.5 text-right whitespace-nowrap">Paid / Due</th>}
                 {visibleCols.latestStatus && <th className="px-2 py-2.5">Stage</th>}
-                {visibleCols.latestStatus && <th className="px-2 py-2.5 whitespace-nowrap">SLA Timer</th>}
+                {visibleCols.latestStatus && <th className="px-2 py-2.5 whitespace-nowrap">Deadline</th>}
                 {visibleCols.branch && <th className="px-2 py-2.5">Branch</th>}
                 {visibleCols.assigned && <th className="px-2 py-2.5">Assigned</th>}
                 {visibleCols.registered && (
@@ -949,7 +949,7 @@ export default function CrmPage() {
                           {c.fullName}
                         </Link>
                         <div className="text-[10.5px] text-slate-500">
-                          {c.customerType} • {aplCount} Apl
+                          {c.customerType} • {aplCount} Applicants
                           {!visibleCols.country && c.country ? ` • ${c.country}` : ''}
                         </div>
                       </td>
@@ -983,14 +983,14 @@ export default function CrmPage() {
                       {visibleCols.financials && (
                         <td className="px-2 py-2.5 whitespace-nowrap text-right tabular-nums">
                           <div className="font-bold text-emerald-700">
-                            ৳{(c.totalPaid ?? 0).toLocaleString()}
+                            {(c.totalPaid ?? 0).toLocaleString()}
                           </div>
                           <div
                             className={`text-[10px] font-semibold ${
                               (c.dueAmount ?? 0) > 0 ? 'text-rose-600' : 'text-slate-400'
                             }`}
                           >
-                            Due: ৳{(c.dueAmount ?? 0).toLocaleString()}
+                            Due: {(c.dueAmount ?? 0).toLocaleString()}
                           </div>
                         </td>
                       )}

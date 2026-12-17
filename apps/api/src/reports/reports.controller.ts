@@ -79,13 +79,18 @@ export class ReportsController {
         where: whereInvoice,
         _sum: { totalAmount: true, paidAmount: true },
       }),
-      this.prisma.payrollRun.aggregate({
+      this.prisma.payrollItem.aggregate({
         where: {
-          tenantId: req.user.tenantId,
-          ...(companyId ? { companyId } : {}),
-          status: { in: ['APPROVED', 'LOCKED'] },
+          payrollRun: {
+            tenantId: req.user.tenantId,
+            ...(companyId ? { companyId } : {}),
+          },
+          policySnapshot: {
+            path: ['payoutStatus'],
+            equals: 'PAID',
+          },
         },
-        _sum: { totalNetPay: true },
+        _sum: { netPayable: true },
       }),
       this.prisma.commissionSnapshot.aggregate({
         where: {
@@ -148,7 +153,7 @@ export class ReportsController {
       totalCases: caseAgg._count.id,
       confirmedCollections: totalPaid,
       outstandingReceivables: Math.max(0, totalInvoiced - totalPaid),
-      payrollCost: Number(payrollAgg._sum.totalNetPay ?? 0),
+      payrollCost: Number(payrollAgg._sum.netPayable ?? 0),
       commissionCost: Number(commAgg._sum.commissionAmt ?? 0),
       personalCommission,
       viewerCategory: req.user.category,

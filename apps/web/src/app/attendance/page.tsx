@@ -297,7 +297,7 @@ export default function AttendancePage() {
       <div className="mb-6">
         <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
           <Clock className="h-6 w-6 text-[#E2136E]" />
-          HRM Attendance &amp; Leave Management
+          Attendance &amp; Leave
         </h1>
       </div>
 

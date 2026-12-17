@@ -214,13 +214,13 @@ export function CorporatePayslipModal({
                 <div className="flex justify-between py-2.5">
                   <span className="text-slate-600">Basic Salary</span>
                   <span className="font-bold tabular-nums text-slate-900">
-                    ৳{slip.basicSalary.toLocaleString()}
+                    {slip.basicSalary.toLocaleString()}
                   </span>
                 </div>
                 <div className="flex justify-between py-2.5">
                   <span className="text-slate-600">Performance / Allowance</span>
                   <span className="font-bold tabular-nums text-emerald-700">
-                    +৳{slip.performanceAllowance.toLocaleString()}
+                    +{slip.performanceAllowance.toLocaleString()}
                   </span>
                 </div>
                 {(slip.customBonus ?? 0) > 0 && (
@@ -229,13 +229,13 @@ export function CorporatePayslipModal({
                       {slip.customBonusTitle || 'Special Bonus'}
                     </span>
                     <span className="font-bold tabular-nums text-emerald-700">
-                      +৳{(slip.customBonus ?? 0).toLocaleString()}
+                      +{(slip.customBonus ?? 0).toLocaleString()}
                     </span>
                   </div>
                 )}
                 <div className="flex justify-between py-2.5 font-extrabold text-slate-900">
                   <span>Gross Earnings</span>
-                  <span className="tabular-nums">৳{grossEarnings.toLocaleString()}</span>
+                  <span className="tabular-nums">{grossEarnings.toLocaleString()}</span>
                 </div>
               </div>
             </div>
@@ -248,7 +248,7 @@ export function CorporatePayslipModal({
                 <div className="flex justify-between py-2.5">
                   <span className="text-slate-600">Advance / Loan Deduction</span>
                   <span className="font-bold tabular-nums text-rose-600">
-                    -৳{slip.advanceDeduction.toLocaleString()}
+                    -{slip.advanceDeduction.toLocaleString()}
                   </span>
                 </div>
                 {(slip.customDeduction ?? 0) > 0 && (
@@ -257,14 +257,14 @@ export function CorporatePayslipModal({
                       {slip.customDeductionTitle || 'Other Deduction'}
                     </span>
                     <span className="font-bold tabular-nums text-rose-600">
-                      -৳{(slip.customDeduction ?? 0).toLocaleString()}
+                      -{(slip.customDeduction ?? 0).toLocaleString()}
                     </span>
                   </div>
                 )}
                 <div className="flex justify-between py-2.5 font-extrabold text-slate-900">
                   <span>Total Deductions</span>
                   <span className="tabular-nums text-rose-700">
-                    -৳{totalDeductions.toLocaleString()}
+                    -{totalDeductions.toLocaleString()}
                   </span>
                 </div>
               </div>
@@ -283,7 +283,7 @@ export function CorporatePayslipModal({
                 </div>
               </div>
               <div className="text-3xl font-black tracking-tight tabular-nums text-white">
-                ৳{slip.netPayable.toLocaleString()}
+                {slip.netPayable.toLocaleString()}
               </div>
             </div>
           </div>

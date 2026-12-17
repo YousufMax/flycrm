@@ -17,3 +17,6 @@ apps/api/uploads/
 test-results/
 tests/e2e/zap-report.html
 tests/e2e/lighthouse-login.json
+backups/
+*.sql
+stitch-screenshots/

@@ -20,6 +20,7 @@ export interface UploadedDocItem {
   fileName: string;
   dataUrl: string;
   sizeLabel?: string;
+  maxSizeMb?: number;
 }
 
 export interface CustomDocItem {
@@ -286,6 +287,7 @@ export function DocumentChecklistGrid({
                           fileName,
                           dataUrl,
                           sizeLabel,
+                          maxSizeMb: maxMb,
                         }),
                     );
                     e.target.value = '';
@@ -358,6 +360,10 @@ export function DocumentChecklistGrid({
               <option value={1}>1 MB</option>
               <option value={2}>2 MB</option>
               <option value={5}>5 MB</option>
+              <option value={10}>10 MB</option>
+              <option value={15}>15 MB</option>
+              <option value={20}>20 MB</option>
+              <option value={50}>50 MB</option>
             </select>
           </div>
 

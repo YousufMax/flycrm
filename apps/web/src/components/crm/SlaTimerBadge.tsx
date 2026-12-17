@@ -147,7 +147,7 @@ export function SlaTimerBadge({
               <div>
                 <h3 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
                   <Timer className="h-4 w-4 text-[#E2136E]" />
-                  Set Completion SLA Timer
+                  Set Due Date
                 </h3>
                 {label && (
                   <p className="mt-0.5 text-[11px] text-slate-500">{label}</p>

@@ -20,8 +20,8 @@ async function bootstrap() {
     }),
   );
   app.use(cookieParser());
-  app.use(json({ limit: '15mb' }));
-  app.use(urlencoded({ extended: true, limit: '15mb' }));
+  app.use(json({ limit: '70mb' }));
+  app.use(urlencoded({ extended: true, limit: '70mb' }));
 
   const allowedOrigins = (
     process.env.CORS_ORIGIN ?? 'http://localhost:3000,http://localhost:3005'
@@ -56,8 +56,8 @@ async function bootstrap() {
     SwaggerModule.setup('api/docs', app, document);
   }
 
-  const port = Number(process.env.APP_PORT ?? 4000);
-  await app.listen(port);
+  const port = Number(process.env.PORT ?? process.env.APP_PORT ?? 4000);
+  await app.listen(port, '0.0.0.0');
 }
 
 bootstrap();

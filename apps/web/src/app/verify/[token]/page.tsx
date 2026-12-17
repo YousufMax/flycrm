@@ -39,7 +39,7 @@ export default function PublicVerifyPage() {
     fetch(`${API_BASE}/finance/verify/${encodeURIComponent(token)}`)
       .then(async (res) => {
         if (!res.ok) {
-          throw new Error('Invalid or unrecognized verification token.');
+          throw new Error('This verification link is invalid or expired.');
         }
         return res.json();
       })
@@ -109,7 +109,7 @@ export default function PublicVerifyPage() {
 
             <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
               <div>
-                <p className="text-slate-400">Customer (Masked)</p>
+                <p className="text-slate-400">Client Name</p>
                 <p className="font-bold text-slate-900">
                   {data.maskedCustomerName}
                 </p>
@@ -164,7 +164,7 @@ export default function PublicVerifyPage() {
             </div>
 
             <p className="text-center text-[11px] text-slate-400">
-              Confidential personal identifiers and passport numbers are masked for customer privacy.
+              Personal details are partially hidden for privacy.
             </p>
           </div>
         )}

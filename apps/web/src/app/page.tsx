@@ -18,6 +18,7 @@ import {
   Briefcase,
   CheckCircle2,
   Clock,
+  Download,
   FileSpreadsheet,
   LayoutDashboard,
   Plane,
@@ -114,7 +115,6 @@ export default function ManagementDashboardPage() {
   const [branchId, setBranchId] = useState('ALL');
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
-  const [viewPersona, setViewPersona] = useState<'AUTO' | 'OWNER' | 'ACCOUNTANT' | 'EMPLOYEE'>('AUTO');
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -201,54 +201,74 @@ export default function ManagementDashboardPage() {
 
   const financialDonut = useMemo(
     () => [
-      { label: 'Gross Profit', value: Math.max(0, profit), color: '#10b981' },
+      { label: t.dash.netProfitLbl, value: Math.max(0, profit), color: '#10b981' },
       {
-        label: 'Supplier Cost',
+        label: t.dash.supplierCostLbl,
         value: Math.max(0, kpis?.totalSupplierCost ?? 0),
         color: '#2563eb',
       },
-      {
-        label: 'Payroll & Commission',
-        value: Math.max(0, (kpis?.payrollCost ?? 0) + (kpis?.commissionCost ?? 0)),
-        color: '#E2136E',
-      },
-      { label: 'Receivables Due', value: Math.max(0, receivables), color: '#f59e0b' },
     ],
-    [kpis, profit, receivables],
+    [kpis, profit, t],
   );
 
   const sectorDonut = useMemo(() => {
-    const palette = ['#E2136E', '#2563eb', '#10b981', '#f59e0b', '#8b5cf6', '#06b6d4'];
+    const palette = [
+      '#E2136E',
+      '#10b981',
+      '#f59e0b',
+      '#06b6d4',
+      '#2563eb',
+      '#8b5cf6',
+      '#ec4899',
+      '#14b8a6',
+      '#f97316',
+      '#64748b',
+    ];
     const map = new Map<string, number>();
     for (const row of kpis?.countryServiceBase ?? []) {
+      const val = Number(row._sum.sellingPrice ?? 0);
+      if (val <= 0) continue;
       const label = formatLabel(row.category);
-      map.set(label, (map.get(label) ?? 0) + Number(row._sum.sellingPrice ?? 0));
+      map.set(label, (map.get(label) ?? 0) + val);
     }
-    const items = Array.from(map.entries())
-      .map(([label, value], i) => ({
-        label,
-        value,
-        color: palette[i % palette.length],
-      }))
-      .sort((a, b) => b.value - a.value);
-    return items.length > 0 ? items : [{ label: 'No Sales Yet', value: 0, color: '#94a3b8' }];
-  }, [kpis]);
+    const sorted = Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
+    const top = sorted.slice(0, 5);
+    const restSum = sorted.slice(5).reduce((acc, [, v]) => acc + v, 0);
+    if (restSum > 0) {
+      top.push([t.dash.otherServicesLbl, restSum]);
+    }
+    const items = top.map(([label, value], i) => ({
+      label,
+      value,
+      color: palette[i % palette.length],
+    }));
+    return items.length > 0 ? items : [{ label: t.dash.noSalesYet, value: 0, color: '#94a3b8' }];
+  }, [kpis, t]);
 
   const orderStatusDonut = useMemo(() => {
-    let paid = 0;
-    let pending = 0;
+    let completed = 0;
+    let processing = 0;
+    let newApp = 0;
     let cancelled = 0;
     for (const c of cases) {
-      if (['CANCELLED', 'REJECTED'].includes(c.status)) cancelled++;
-      else if (getPaymentStatus(c) === 'paid') paid++;
-      else pending++;
+      const st = (c.status || '').trim().toUpperCase().replace(/\s+/g, '_');
+      if (['CANCELLED', 'REJECTED', 'REFUNDED'].includes(st)) {
+        cancelled++;
+      } else if (['APPROVED', 'COMPLETED', 'DELIVERED'].includes(st)) {
+        completed++;
+      } else if (['NEW_APPLICATION', 'NEW', 'DRAFT', 'PENDING'].includes(st)) {
+        newApp++;
+      } else {
+        processing++;
+      }
     }
     return [
-      { label: 'Paid / Completed', value: paid, color: '#10b981' },
-      { label: 'Pending / Active', value: pending, color: '#E2136E' },
-      { label: 'Cancelled / Rejected', value: cancelled, color: '#64748b' },
+      { label: t.dash.statusCompletedLbl, value: completed, color: '#10b981' },
+      { label: t.dash.statusProcessingLbl, value: processing, color: '#2563eb' },
+      { label: t.dash.statusNewLbl, value: newApp, color: '#E2136E' },
+      { label: t.dash.statusCancelledLbl, value: cancelled, color: '#64748b' },
     ];
-  }, [cases]);
+  }, [cases, t]);
 
   const filteredCases = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -266,6 +286,28 @@ export default function ManagementDashboardPage() {
       })
       .slice(0, 12);
   }, [cases, filter, search]);
+
+  const exportCsv = () => {
+    if (!kpis) return;
+    const rows = [
+      ['Country', 'Service Category', 'Cases', 'Revenue', 'Profit'],
+      ...kpis.countryServiceBase.map((r) => [
+        r.destination || 'Global',
+        r.category,
+        String(r._count.id),
+        String(Number(r._sum.sellingPrice ?? 0)),
+        String(Number(r._sum.profitAmount ?? 0)),
+      ]),
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${c.replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `fly-foreign-report-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   if (!permsLoading && ctx && !canViewExecMetrics) {
     return (
@@ -314,30 +356,8 @@ export default function ManagementDashboardPage() {
         </div>
       </div>
 
-      {/* Role Persona + Branch & Date Filter Bar */}
+      {/* Branch & Date Filter Bar */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/90 bg-white px-4 py-3 text-xs shadow-sm">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(['AUTO', 'OWNER', 'ACCOUNTANT', 'EMPLOYEE'] as const).map((p) => (
-            <button
-              key={p}
-              type="button"
-              onClick={() => setViewPersona(p)}
-              className={`rounded-xl px-3 py-1.5 font-semibold transition ${
-                viewPersona === p
-                  ? 'bg-[#E2136E] text-white'
-                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              {p === 'AUTO'
-                ? t.dash.execView
-                : p === 'OWNER'
-                  ? t.dash.ownerOverview
-                  : p === 'ACCOUNTANT'
-                    ? t.dash.accCashDue
-                    : t.dash.myCommFiles}
-            </button>
-          ))}
-        </div>
         <div className="flex w-full min-w-0 flex-wrap items-center gap-2 lg:w-auto">
           <select
             aria-label="Filter by Branch"
@@ -377,56 +397,31 @@ export default function ManagementDashboardPage() {
               title="Filter To Date"
             />
           </label>
-        </div>
-      </div>
-
-      {viewPersona === 'ACCOUNTANT' && kpis && (
-        <div className="mb-5 grid grid-cols-1 gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/50 p-4 text-xs sm:grid-cols-3">
-          <div>
-            <div className="font-semibold text-emerald-700">Confirmed Collections</div>
-            <div className="mt-0.5 text-xl font-extrabold tabular-nums text-emerald-900">
-              ৳{(kpis.confirmedCollections ?? 0).toLocaleString()}
-            </div>
-          </div>
-          <div>
-            <div className="font-semibold text-rose-700">Total Outstanding Due</div>
-            <div className="mt-0.5 text-xl font-extrabold tabular-nums text-rose-800">
-              ৳{receivables.toLocaleString()}
-            </div>
-          </div>
-          <div>
-            <div className="font-semibold text-slate-600">Payroll &amp; Commission Liabilities</div>
-            <div className="mt-0.5 text-xl font-extrabold tabular-nums text-slate-900">
-              ৳{((kpis.payrollCost ?? 0) + (kpis.commissionCost ?? 0)).toLocaleString()}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {viewPersona === 'EMPLOYEE' && kpis && (
-        <div className="mb-5 grid grid-cols-1 gap-3 rounded-2xl border border-pink-200 bg-pink-50/50 p-4 text-xs sm:grid-cols-3">
-          <div>
-            <div className="font-semibold text-[#E2136E]">Personal Earned Commission</div>
-            <div className="mt-0.5 text-xl font-extrabold tabular-nums text-slate-900">
-              ৳{(kpis.personalCommission ?? 0).toLocaleString()}
-            </div>
-          </div>
-          <div>
-            <div className="font-semibold text-slate-600">Active Assigned Files</div>
-            <div className="mt-0.5 text-xl font-extrabold tabular-nums text-slate-900">
-              {cases.length} Files
-            </div>
-          </div>
-          <div className="flex items-center justify-end">
-            <Link
-              href="/portals"
-              className="rounded-xl bg-[#E2136E] px-4 py-2 font-semibold text-white"
+          {(branchId !== 'ALL' || dateFrom || dateTo) && (
+            <button
+              type="button"
+              onClick={() => {
+                setBranchId('ALL');
+                setDateFrom('');
+                setDateTo('');
+              }}
+              className="h-8 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-600 transition hover:border-[#E2136E] hover:text-[#E2136E]"
             >
-              Open My Portal &amp; Attendance →
-            </Link>
-          </div>
+              Reset
+            </button>
+          )}
         </div>
-      )}
+        {kpis && (
+          <button
+            type="button"
+            onClick={exportCsv}
+            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 transition hover:border-[#E2136E] hover:text-[#E2136E]"
+          >
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </button>
+        )}
+      </div>
 
       {/* 4 Live Executive KPI Cards */}
       <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -436,7 +431,7 @@ export default function ManagementDashboardPage() {
             <TrendingUp className="h-4 w-4 text-[#E2136E]" />
           </div>
           <div className="mt-2 text-2xl font-extrabold tracking-tight tabular-nums text-slate-900">
-            {loading ? '...' : `৳${revenue.toLocaleString()}`}
+            {loading ? '...' : `${revenue.toLocaleString()}`}
           </div>
           <div className="mt-1 text-[11px] font-semibold text-slate-500">
             {kpis?.totalCases ?? cases.length} {t.dash.totalServiceFilesSub}
@@ -449,7 +444,7 @@ export default function ManagementDashboardPage() {
             <Wallet className="h-4 w-4 text-emerald-600" />
           </div>
           <div className="mt-2 text-2xl font-extrabold tracking-tight tabular-nums text-emerald-600">
-            {loading ? '...' : `৳${profit.toLocaleString()}`}
+            {loading ? '...' : `${profit.toLocaleString()}`}
           </div>
           <div className="mt-1 text-[11px] font-semibold text-emerald-700">
             {marginPct}% {t.dash.profitMarginSub}
@@ -462,7 +457,7 @@ export default function ManagementDashboardPage() {
             <FileSpreadsheet className="h-4 w-4 text-amber-500" />
           </div>
           <div className="mt-2 text-2xl font-extrabold tracking-tight tabular-nums text-slate-900">
-            {loading ? '...' : `৳${receivables.toLocaleString()}`}
+            {loading ? '...' : `${receivables.toLocaleString()}`}
           </div>
           <div className="mt-1 text-[11px] font-semibold text-amber-600">
             {t.dash.unpaidBalanceSub}
@@ -637,16 +632,16 @@ export default function ManagementDashboardPage() {
                       <td className="px-4 py-3">
                         {paySt === 'paid' ? (
                           <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
-                            <CheckCircle2 className="h-3 w-3" /> Paid
+                            <CheckCircle2 className="h-3 w-3" /> {t.dash.filterPaid}
                           </span>
                         ) : (
                           <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-700">
-                            <Clock className="h-3 w-3" /> Pending
+                            <Clock className="h-3 w-3" /> {t.dash.filterPending}
                           </span>
                         )}
                       </td>
                       <td className="px-4 py-3 text-right font-bold tabular-nums text-slate-900">
-                        ৳{selling.toLocaleString()}
+                        {selling.toLocaleString()}
                       </td>
                       <td className="px-4 py-3 text-right tabular-nums text-slate-500">
                         {new Date(c.createdAt).toLocaleDateString('en-GB', {

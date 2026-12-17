@@ -800,7 +800,7 @@ export default function OnboardingPage() {
                   </span>
                 ) : (
                   <span className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200">
-                    Preview Mode (Start PostgreSQL to persist)
+                    Offline Preview (Not Saved)
                   </span>
                 )}
                 <Button
@@ -974,7 +974,7 @@ export default function OnboardingPage() {
                       </td>
                       <td className="px-4 py-2 font-semibold text-slate-900">
                         {Number(basicSalary || 0).toLocaleString()} {currency} / month
-                        + Performance Allowance (৳ 1,000 at ≥60% KPI) &amp; Service Commissions
+                        + Performance Allowance (1,000 at 60%+ target) &amp; Service Commissions
                       </td>
                     </tr>
                   </tbody>
@@ -1367,7 +1367,7 @@ export default function OnboardingPage() {
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="accountRoleType" className="text-slate-700">
-                      {locale === LocaleCode.BN ? 'অ্যাকাউন্টের ধরন' : 'Account Role Type'}
+                      {locale === LocaleCode.BN ? 'পদ / ধরন' : 'Role'}
                     </Label>
                     <select
                       id="accountRoleType"
@@ -1744,15 +1744,15 @@ export default function OnboardingPage() {
                         <ul className="mt-2 space-y-1 text-xs text-slate-700">
                           <li className="flex justify-between">
                             <span>Grade A University</span>
-                            <span className="font-semibold">৳ 14,500</span>
+                            <span className="font-semibold">14,500</span>
                           </li>
                           <li className="flex justify-between">
                             <span>Grade B University</span>
-                            <span className="font-semibold">৳ 12,500</span>
+                            <span className="font-semibold">12,500</span>
                           </li>
                           <li className="flex justify-between">
                             <span>Grade C University</span>
-                            <span className="font-semibold">৳ 8,500</span>
+                            <span className="font-semibold">8,500</span>
                           </li>
                         </ul>
                       </div>
@@ -1780,7 +1780,7 @@ export default function OnboardingPage() {
                         <ul className="mt-2 space-y-1 text-xs text-slate-700">
                           <li className="flex justify-between">
                             <span>Tourist Visa</span>
-                            <span className="font-semibold">৳ 500</span>
+                            <span className="font-semibold">500</span>
                           </li>
                           <li className="flex justify-between">
                             <span>Tour Package</span>
@@ -1799,8 +1799,8 @@ export default function OnboardingPage() {
                         </div>
                         <ul className="mt-2 space-y-1 text-xs text-slate-700">
                           <li className="flex justify-between">
-                            <span>Performance (≥60% KPI)</span>
-                            <span className="font-semibold">৳ 1,000/mo</span>
+                            <span>Performance (60%+ target)</span>
+                            <span className="font-semibold">1,000/mo</span>
                           </li>
                           <li className="flex justify-between">
                             <span>Overtime / Holiday</span>
@@ -1834,7 +1834,7 @@ export default function OnboardingPage() {
                       {t.nomineeKycTitle}
                     </h3>
                     <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-                      Smart KYC
+                      ID Check
                     </span>
                   </div>
 
@@ -2097,7 +2097,7 @@ export default function OnboardingPage() {
                   />
                   <SmartMediaUpload
                     label="Applicant NID — Front Side"
-                    specText="Smart Verification • JPG / PNG • Max 5 MB"
+                    specText="Clear photo • JPG / PNG • Max 5 MB"
                     accept="image/jpeg,image/png"
                     captureMode="environment"
                     value={mediaFiles.applicantNidFront}
@@ -2107,7 +2107,7 @@ export default function OnboardingPage() {
                   />
                   <SmartMediaUpload
                     label="Applicant NID — Back Side"
-                    specText="Smart Verification • JPG / PNG • Max 5 MB"
+                    specText="Clear photo • JPG / PNG • Max 5 MB"
                     accept="image/jpeg,image/png"
                     captureMode="environment"
                     value={mediaFiles.applicantNidBack}

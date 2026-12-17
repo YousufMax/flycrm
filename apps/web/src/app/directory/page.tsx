@@ -172,6 +172,22 @@ interface FullEmployeeProfile extends EmployeeListItem {
   }>;
 }
 
+interface OnboardingAppItem {
+  id: string;
+  generatedEmployeeId?: string;
+  fullName: string;
+  email: string;
+  mobileNumber: string;
+  employeeCategory: string;
+  jobCategory?: string;
+  position?: string;
+  status: string;
+  nomineeName: string;
+  nomineeWhatsappNumber?: string;
+  nomineeVerificationStatus: string;
+  createdAt: string;
+}
+
 const inputCls =
   'h-9 border-slate-200 bg-white text-xs text-slate-900 placeholder:text-slate-400 focus-visible:ring-[#E2136E]';
 const selectCls =
@@ -192,6 +208,9 @@ function getInitials(name: string): string {
 
 export default function EmployeeDirectoryPage() {
   const [employees, setEmployees] = useState<EmployeeListItem[]>([]);
+  const [onboardingApps, setOnboardingApps] = useState<OnboardingAppItem[]>([]);
+  const [mainTab, setMainTab] = useState<'directory' | 'approvals'>('directory');
+  const [approvalFilter, setApprovalFilter] = useState<'pending' | 'all'>('pending');
   const [branches, setBranches] = useState<BranchItem[]>([]);
   const [contractTypes, setContractTypes] = useState<ContractTypeItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -261,10 +280,11 @@ export default function EmployeeDirectoryPage() {
     setLoading(true);
     setAuthError(null);
     try {
-      const [empRes, brRes, ctRes] = await Promise.all([
+      const [empRes, brRes, ctRes, obRes] = await Promise.all([
         fetch(`${API_BASE}/employees`, { credentials: 'include' }),
         fetch(`${API_BASE}/organization/branches/public`),
         fetch(`${API_BASE}/employees/contract-types`, { credentials: 'include' }),
+        fetch(`${API_BASE}/onboarding`, { credentials: 'include' }).catch(() => null),
       ]);
       if (empRes.status === 401 || empRes.status === 403) {
         setAuthError('Please sign in to view the Employee Directory.');
@@ -274,6 +294,10 @@ export default function EmployeeDirectoryPage() {
       if (empRes.ok) setEmployees(await empRes.json());
       if (brRes.ok) setBranches(await brRes.json());
       if (ctRes.ok) setContractTypes(await ctRes.json());
+      if (obRes && obRes.ok) {
+        const obData = await obRes.json();
+        setOnboardingApps(Array.isArray(obData) ? obData : []);
+      }
     } catch {
       setBanner({ type: 'err', text: 'Unable to reach API server.' });
     } finally {
@@ -283,7 +307,26 @@ export default function EmployeeDirectoryPage() {
 
   useEffect(() => {
     loadDirectory();
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const empId = params.get('employeeId');
+      if (empId) {
+        openProfile(empId);
+      }
+      if (params.get('tab') === 'approvals') {
+        setMainTab('approvals');
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loadDirectory]);
+
+  const pendingOnboardingApps = useMemo(
+    () =>
+      onboardingApps.filter(
+        (a) => a.status === 'SUBMITTED' || a.status === 'UNDER_REVIEW',
+      ),
+    [onboardingApps],
+  );
 
   const openProfile = async (id: string) => {
     setProfileLoading(true);
@@ -491,41 +534,45 @@ export default function EmployeeDirectoryPage() {
             </div>
             <div>
               <h1 className="text-lg font-bold tracking-tight text-slate-900 sm:text-xl">
-                Employee Directory &amp; Management
+                People Directory
               </h1>
               <p className="text-xs text-slate-500">
-                {filtered.length} of {stats.total} employees shown
+                {stats.total} employees{pendingOnboardingApps.length > 0 ? ` • ${pendingOnboardingApps.length} pending approval` : ''}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5">
-              <button
-                type="button"
-                onClick={() => setViewMode('grid')}
-                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold ${
-                  viewMode === 'grid' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                }`}
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Cards</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('table')}
-                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold ${
-                  viewMode === 'table' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                }`}
-              >
-                <List className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Table</span>
-              </button>
-            </div>
-            <button type="button" onClick={() => exportCsv(filtered)} className={secondaryBtnCls}>
-              <Download className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Export CSV</span>
-            </button>
+            {mainTab === 'directory' && (
+              <>
+                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('grid')}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold ${
+                      viewMode === 'grid' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                    }`}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Cards</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('table')}
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold ${
+                      viewMode === 'table' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
+                    }`}
+                  >
+                    <List className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">Table</span>
+                  </button>
+                </div>
+                <button type="button" onClick={() => exportCsv(filtered)} className={secondaryBtnCls}>
+                  <Download className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Export CSV</span>
+                </button>
+              </>
+            )}
             <Link href="/onboarding" className={primaryBtnCls}>
               <Plus className="h-3.5 w-3.5" />
               <span>Register</span>
@@ -561,6 +608,244 @@ export default function EmployeeDirectoryPage() {
           </div>
         )}
 
+        {/* Clean 2-Tab Switcher: Directory & Approvals */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => setMainTab('directory')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+                mainTab === 'directory'
+                  ? 'bg-[#E2136E] text-white shadow-sm'
+                  : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
+              }`}
+            >
+              <Users className="h-3.5 w-3.5" />
+              Staff ({stats.total})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMainTab('approvals')}
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+                mainTab === 'approvals'
+                  ? 'bg-[#E2136E] text-white shadow-sm'
+                  : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
+              }`}
+            >
+              <UserCheck className="h-3.5 w-3.5" />
+              Approvals
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  mainTab === 'approvals'
+                    ? 'bg-white/20 text-white'
+                    : pendingOnboardingApps.length > 0
+                      ? 'bg-rose-100 text-[#E2136E]'
+                      : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {pendingOnboardingApps.length}
+              </span>
+            </button>
+          </div>
+
+          {mainTab === 'approvals' && (
+            <div className="inline-flex rounded-xl border border-slate-200 bg-white p-0.5">
+              <button
+                type="button"
+                onClick={() => setApprovalFilter('pending')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  approvalFilter === 'pending'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Pending ({pendingOnboardingApps.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setApprovalFilter('all')}
+                className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                  approvalFilter === 'all'
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                All ({onboardingApps.length})
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Sleek Pending Alert Banner when on Directory tab */}
+        {mainTab === 'directory' && pendingOnboardingApps.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2136E]/25 bg-[#E2136E]/[0.04] px-4 py-3">
+            <div className="flex items-center gap-2.5 text-xs font-semibold text-slate-800">
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-[#E2136E] text-[11px] font-bold text-white">
+                {pendingOnboardingApps.length}
+              </span>
+              <span>New staff registration waiting for approval</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMainTab('approvals')}
+              className="rounded-xl bg-[#E2136E] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#c8105f]"
+            >
+              Review Now
+            </button>
+          </div>
+        )}
+
+        {mainTab === 'approvals' && (
+          <div className="space-y-3">
+            {(() => {
+              const list =
+                approvalFilter === 'pending' ? pendingOnboardingApps : onboardingApps;
+              if (list.length === 0) {
+                return (
+                  <div className="rounded-2xl border border-slate-200 bg-white py-14 text-center shadow-sm">
+                    <UserCheck className="mx-auto h-8 w-8 text-slate-300" />
+                    <p className="mt-2 text-xs font-semibold text-slate-500">
+                      {approvalFilter === 'pending'
+                        ? 'No pending staff approvals.'
+                        : 'No registration applications yet.'}
+                    </p>
+                  </div>
+                );
+              }
+              return list.map((app) => {
+                const isPending =
+                  app.status === 'SUBMITTED' || app.status === 'UNDER_REVIEW';
+                const statusBadge =
+                  app.status === 'APPROVED'
+                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    : app.status === 'REJECTED'
+                      ? 'bg-rose-50 text-rose-700 border-rose-200'
+                      : 'bg-amber-50 text-amber-800 border-amber-200';
+                const nomineeVerified = app.nomineeVerificationStatus === 'VERIFIED';
+
+                return (
+                  <div
+                    key={app.id}
+                    className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-slate-300 sm:flex-row sm:items-center sm:px-5"
+                  >
+                    <div className="flex min-w-0 items-start gap-3.5">
+                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#E2136E]/10 text-xs font-extrabold text-[#E2136E]">
+                        {getInitials(app.fullName)}
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="truncate text-sm font-bold text-slate-900">
+                            {app.fullName}
+                          </h3>
+                          {app.generatedEmployeeId && (
+                            <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-slate-600">
+                              {app.generatedEmployeeId}
+                            </span>
+                          )}
+                          <span
+                            className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${statusBadge}`}
+                          >
+                            {app.status.replace(/_/g, ' ')}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
+                          <span className="inline-flex items-center gap-1 font-medium text-slate-700">
+                            <Briefcase className="h-3.5 w-3.5 text-slate-400" />
+                            {app.position || app.jobCategory || app.employeeCategory.replace(/_/g, ' ')}
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Mail className="h-3.5 w-3.5 text-slate-400" />
+                            {app.email}
+                          </span>
+                          <span className="inline-flex items-center gap-1">
+                            <Phone className="h-3.5 w-3.5 text-slate-400" />
+                            {app.mobileNumber}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[11px] text-slate-500">
+                          <span>
+                            Nominee: <strong className="text-slate-700">{app.nomineeName}</strong>
+                            {app.nomineeWhatsappNumber ? ` (${app.nomineeWhatsappNumber})` : ''}
+                          </span>
+                          <span
+                            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                              nomineeVerified
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-slate-100 text-slate-600'
+                            }`}
+                          >
+                            {nomineeVerified ? 'Nominee Verified' : 'Nominee Pending'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {!nomineeVerified && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            apiAction(
+                              `/onboarding/${app.id}/nominee-verification`,
+                              'PATCH',
+                              { status: 'VERIFIED' },
+                              'Nominee verified.',
+                            )
+                          }
+                          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
+                        >
+                          <BadgeCheck className="h-3.5 w-3.5" />
+                          Verify Nominee
+                        </button>
+                      )}
+
+                      {isPending && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              apiAction(
+                                `/onboarding/${app.id}/status`,
+                                'PATCH',
+                                { status: 'APPROVED' },
+                                `${app.fullName} approved & added to Directory.`,
+                              )
+                            }
+                            className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Approve
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!window.confirm(`Reject ${app.fullName}'s application?`)) return;
+                              apiAction(
+                                `/onboarding/${app.id}/status`,
+                                'PATCH',
+                                { status: 'REJECTED', notes: 'Rejected by Admin' },
+                                `${app.fullName}'s application rejected.`,
+                              );
+                            }}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 text-xs font-semibold text-rose-600 transition hover:bg-rose-50"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            Reject
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        )}
+
+        {mainTab === 'directory' && (
+          <>
         {/* Clickable KPI Summary Strip */}
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           {[
@@ -686,7 +971,7 @@ export default function EmployeeDirectoryPage() {
                 employeeCode={emp.employeeCode}
                 dateOfBirth={emp.joiningDate.slice(0, 10)}
                 branchCity={emp.branch?.name ?? 'Head Office'}
-                nidOrPassport={emp.nomineeVerificationStatus === 'VERIFIED' ? 'KYC Verified' : 'KYC Pending'}
+                nidOrPassport={emp.nomineeVerificationStatus === 'VERIFIED' ? 'ID Verified' : 'ID Pending'}
                 jobCategory={emp.jobCategory ?? emp.category}
                 position={emp.position ?? 'Staff'}
                 reportingManager={emp.reportingManagerName ?? 'Management'}
@@ -727,7 +1012,7 @@ export default function EmployeeDirectoryPage() {
                   <th className="p-3">Employee</th>
                   <th className="p-3">Role &amp; Branch</th>
                   <th className="p-3">Contract</th>
-                  <th className="p-3">Compensation</th>
+                  <th className="p-3">Salary</th>
                   <th className="p-3">Status</th>
                   <th className="p-3 text-right">Actions</th>
                 </tr>
@@ -771,7 +1056,7 @@ export default function EmployeeDirectoryPage() {
                       </span>
                     </td>
                     <td className="p-3 font-semibold tabular-nums text-slate-900">
-                      {emp.currency} {Number(emp.basicSalary).toLocaleString()}
+                      {emp.currency === 'BDT' ? '' : `${emp.currency} `}{Number(emp.basicSalary).toLocaleString()}
                     </td>
                     <td className="p-3">
                       <span
@@ -796,6 +1081,8 @@ export default function EmployeeDirectoryPage() {
               </tbody>
             </table>
           </div>
+        )}
+          </>
         )}
 
         {/* MOBILE-RESPONSIVE FULL PROFILE & MANAGEMENT MODAL */}
@@ -856,7 +1143,7 @@ export default function EmployeeDirectoryPage() {
                           { id: 'compensation', label: 'Salary & Claims' },
                           { id: 'nominee', label: 'Nominee & Bank' },
                           { id: 'documents', label: `Documents (${selectedProfile.documents?.length ?? 0})` },
-                          { id: 'manage', label: 'Lifecycle & Delete' },
+                          { id: 'manage', label: 'Status & Delete' },
                         ].map((t) => (
                           <button
                             key={t.id}
@@ -886,8 +1173,8 @@ export default function EmployeeDirectoryPage() {
                               branchCity={selectedProfile.branch?.name ?? 'Head Office'}
                               nidOrPassport={
                                 selectedProfile.nomineeVerificationStatus === 'VERIFIED'
-                                  ? 'KYC Verified'
-                                  : 'KYC Pending'
+                                  ? 'ID Verified'
+                                  : 'ID Pending'
                               }
                               jobCategory={selectedProfile.jobCategory ?? selectedProfile.category}
                               position={selectedProfile.position ?? 'Staff'}
@@ -1097,7 +1384,7 @@ export default function EmployeeDirectoryPage() {
                           <div className="space-y-3 rounded-2xl border border-slate-200 p-4">
                             <h4 className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
                               <CalendarClock className="h-4 w-4 text-[#E2136E]" />
-                              Assign / Progress Contract Level
+                              Update Contract &amp; Level
                             </h4>
                             <div className="grid gap-2 sm:grid-cols-4">
                               <select
@@ -1256,7 +1543,7 @@ export default function EmployeeDirectoryPage() {
                             {selectedProfile.allowances.map((a) => (
                               <div key={a.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
                                 <span>
-                                  <strong>{a.title}</strong> ({a.kind}) — {a.currency} {Number(a.amount).toLocaleString()}
+                                  <strong>{a.title}</strong> ({a.kind === 'OTHER_BENEFIT' ? 'Other Benefit' : 'Allowance'}) — {a.currency} {Number(a.amount).toLocaleString()}
                                 </span>
                                 <button
                                   type="button"
@@ -1342,7 +1629,7 @@ export default function EmployeeDirectoryPage() {
                                         : 'border border-slate-200 bg-white text-slate-700'
                                     }`}
                                   >
-                                    {st}
+                                    {st.charAt(0) + st.slice(1).toLowerCase()}
                                   </button>
                                 ))}
                               </div>
@@ -1451,7 +1738,7 @@ export default function EmployeeDirectoryPage() {
                       {profileTab === 'manage' && (
                         <div className="space-y-4">
                           <div className="rounded-2xl border border-slate-200 p-4">
-                            <h4 className="text-xs font-bold text-slate-900">Employment Lifecycle Control</h4>
+                            <h4 className="text-xs font-bold text-slate-900">Employment Status</h4>
                             <p className="mt-1 text-xs text-slate-500">
                               Current Status: <strong>{selectedProfile.isActive ? 'Active' : 'Inactive / Suspended'}</strong>
                             </p>
@@ -1501,7 +1788,7 @@ export default function EmployeeDirectoryPage() {
                           <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-4">
                             <h4 className="text-xs font-bold text-rose-900">Danger Zone — Delete Employee</h4>
                             <p className="mt-1 text-xs text-rose-700">
-                              Permanently removes this employee profile and disables their login account (recorded in Audit Logs).
+                              Permanently deletes this staff profile and disables their login.
                             </p>
                             {!deleteConfirm ? (
                               <button

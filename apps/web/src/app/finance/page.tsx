@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { PermissionAction } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
+import { useI18n } from '@/lib/i18n';
 import { usePermissions } from '@/lib/permissions';
 import {
   CommissionEnginePanel,
@@ -118,6 +119,7 @@ interface CategorySetting {
 }
 
 export default function FinancePage() {
+  const { t } = useI18n();
   const { ctx, loading: permsLoading, canAny } = usePermissions();
   const [tab, setTab] = useState<'invoices' | 'accounting' | 'statements' | 'payroll' | 'commissions'>('invoices');
 
@@ -130,11 +132,11 @@ export default function FinancePage() {
   const canPostLedger = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['accounting', 'finance', 'income_expenses'], PermissionAction.CREATE));
 
   const visibleFinanceTabs = [
-    ...(canViewInvoices ? [{ id: 'invoices' as const, label: 'Invoices & Payments' }] : []),
-    ...(canViewExpenses ? [{ id: 'accounting' as const, label: 'Double-Entry GL (আয়-ব্যয়)' }] : []),
-    ...(canViewStatements ? [{ id: 'statements' as const, label: 'P&L & Branch Reports' }] : []),
-    ...(canViewPayroll ? [{ id: 'payroll' as const, label: 'Payroll & Bi-Weekly Benefits' }] : []),
-    ...(canViewCommissions ? [{ id: 'commissions' as const, label: 'Commission Engine' }] : []),
+    ...(canViewInvoices ? [{ id: 'invoices' as const, label: t.financeTabs.invoices }] : []),
+    ...(canViewExpenses ? [{ id: 'accounting' as const, label: t.financeTabs.accounting }] : []),
+    ...(canViewStatements ? [{ id: 'statements' as const, label: t.financeTabs.statements }] : []),
+    ...(canViewPayroll ? [{ id: 'payroll' as const, label: t.financeTabs.payroll }] : []),
+    ...(canViewCommissions ? [{ id: 'commissions' as const, label: t.financeTabs.commissions }] : []),
   ];
 
   useEffect(() => {
@@ -449,7 +451,7 @@ export default function FinancePage() {
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        setNotice(`Payment of ৳${payAmount} recorded for ${payInv.invoiceNumber}.`);
+        setNotice(`Payment of ${payAmount} recorded for ${payInv.invoiceNumber}.`);
         setPayInv(null);
         setPayCustomMethod('');
         setPayRef('');
@@ -503,7 +505,7 @@ export default function FinancePage() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
             <FileSpreadsheet className="h-6 w-6 text-[#E2136E]" />
-            Invoices, Payments, Accounting &amp; Commissions
+            Finance &amp; Billing
           </h1>
         </div>
 
@@ -558,7 +560,7 @@ export default function FinancePage() {
             <>
               <ContourLineChart
                 title="Latest 12 Invoices vs Collected Payments"
-                subtitle="Most recent 12 invoices — billed crest vs collected cash/bKash ribbon"
+                subtitle="Billed vs. collected for the last 12 invoices"
                 topLabel="Billed Amount"
                 baseLabel="Collected Paid"
                 spreadLabel="Outstanding Due"
@@ -618,7 +620,7 @@ export default function FinancePage() {
                     Collected Payments
                   </div>
                   <div className="mt-1 text-2xl font-extrabold tabular-nums text-emerald-600">
-                    ৳
+                    
                     {invoices
                       .filter((i) => i.status !== 'REFUNDED')
                       .reduce((s, i) => s + Number(i.paidAmount || 0), 0)
@@ -627,10 +629,10 @@ export default function FinancePage() {
                 </div>
                 <div className="flex flex-col justify-center rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Total Due Receivable
+                    Total Unpaid Due
                   </div>
                   <div className="mt-1 text-2xl font-extrabold tabular-nums text-[#E2136E]">
-                    ৳
+                    
                     {invoices
                       .filter((i) => i.status !== 'REFUNDED')
                       .reduce(
@@ -663,11 +665,8 @@ export default function FinancePage() {
                 <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
                   <div>
                     <h2 className="text-base font-extrabold text-slate-900">
-                      Issue New Invoice (Single / Multiple / Separate Billing)
+                      New Invoice
                     </h2>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      Select the client service file, billing type, and payment breakdown.
-                    </p>
                   </div>
                   <button
                     type="button"
@@ -738,7 +737,7 @@ export default function FinancePage() {
 
                   <div className="space-y-1">
                     <label className="block text-[11px] font-bold text-slate-600">
-                      Regular Price (৳)
+                      Regular Price
                     </label>
                     <input
                       type="number"
@@ -752,7 +751,7 @@ export default function FinancePage() {
 
                   <div className="space-y-1">
                     <label className="block text-[11px] font-bold text-slate-600">
-                      Discount (৳)
+                      Discount
                     </label>
                     <input
                       type="number"
@@ -766,7 +765,7 @@ export default function FinancePage() {
 
                   <div className="space-y-1 sm:col-span-2">
                     <label className="block text-[11px] font-bold text-slate-600">
-                      Advance Payment Received (৳)
+                      Advance Payment Received
                     </label>
                     <input
                       type="number"
@@ -783,7 +782,7 @@ export default function FinancePage() {
                   <div>
                     <div className="text-[11px] text-slate-500">Net Payable Amount</div>
                     <div className="text-base font-extrabold text-slate-900">
-                      ৳{Math.max(0, (Number(regularPrice) || 0) - (Number(discount) || 0)).toLocaleString()}
+                      {Math.max(0, (Number(regularPrice) || 0) - (Number(discount) || 0)).toLocaleString()}
                     </div>
                     <div className="text-[11px] text-slate-500">
                       {amountToWords(Math.max(0, (Number(regularPrice) || 0) - (Number(discount) || 0)), 'BDT')}
@@ -853,11 +852,11 @@ export default function FinancePage() {
                     </div>
                     <div className="mt-2.5 flex items-center justify-between border-t border-slate-100 pt-2.5 text-xs">
                       <span className="font-bold text-slate-900">
-                        ৳{total.toLocaleString()}
+                        {total.toLocaleString()}
                       </span>
                       <span className="text-[11px] font-semibold text-emerald-700">
-                        Paid ৳{paid.toLocaleString()} •{' '}
-                        <span className="text-rose-600">Due ৳{due.toLocaleString()}</span>
+                        Paid {paid.toLocaleString()} •{' '}
+                        <span className="text-rose-600">Due {due.toLocaleString()}</span>
                       </span>
                     </div>
                     <div className="mt-3 flex flex-wrap gap-1.5">
@@ -960,17 +959,17 @@ export default function FinancePage() {
                         </td>
                         <td className="px-4 py-3">
                           <div className="font-bold text-slate-900">
-                            ৳{total.toLocaleString()}
+                            {total.toLocaleString()}
                           </div>
                           {isRefunded ? (
                             <div className="text-[11px] font-semibold text-slate-500">
-                              Refunded • Due: ৳0
+                              Refunded • Due: 0
                             </div>
                           ) : (
                             <div className="text-[11px] text-emerald-700">
-                              Paid: ৳{paid.toLocaleString()} •{' '}
+                              Paid: {paid.toLocaleString()} •{' '}
                               <span className="text-rose-600">
-                                Due: ৳{due.toLocaleString()}
+                                Due: {due.toLocaleString()}
                               </span>
                             </div>
                           )}
@@ -1167,7 +1166,7 @@ export default function FinancePage() {
               <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                 <div>
                   <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
-                    Regular Price (৳)
+                    Regular Price
                   </label>
                   <input
                     type="number"
@@ -1180,7 +1179,7 @@ export default function FinancePage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
-                    Discount (৳)
+                    Discount
                   </label>
                   <input
                     type="number"
@@ -1193,7 +1192,7 @@ export default function FinancePage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
-                    Tax / Extra Fee (৳)
+                    Tax / Extra Fee
                   </label>
                   <input
                     type="number"
@@ -1206,7 +1205,7 @@ export default function FinancePage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
-                    Paid Amount (৳)
+                    Paid Amount
                   </label>
                   <input
                     type="number"
@@ -1223,13 +1222,13 @@ export default function FinancePage() {
                 <div>
                   <span className="text-slate-500">New Total Payable: </span>
                   <strong className="text-slate-900">
-                    ৳{Math.max(0, Number(editSubtotal || 0) - Number(editDiscount || 0) + Number(editTax || 0)).toLocaleString()}
+                    {Math.max(0, Number(editSubtotal || 0) - Number(editDiscount || 0) + Number(editTax || 0)).toLocaleString()}
                   </strong>
                 </div>
                 <div>
                   <span className="text-slate-500">Remaining Due: </span>
                   <strong className="text-rose-600">
-                    ৳{Math.max(0, Number(editSubtotal || 0) - Number(editDiscount || 0) + Number(editTax || 0) - Number(editPaid || 0)).toLocaleString()}
+                    {Math.max(0, Number(editSubtotal || 0) - Number(editDiscount || 0) + Number(editTax || 0) - Number(editPaid || 0)).toLocaleString()}
                   </strong>
                 </div>
               </div>
@@ -1325,7 +1324,7 @@ export default function FinancePage() {
                         <>
                           <div>
                             <span className="font-bold text-emerald-700">
-                              ৳{Number(p.amount).toLocaleString()}
+                              {Number(p.amount).toLocaleString()}
                             </span>{' '}
                             <span className="font-semibold text-slate-700">• {p.method}</span>
                             {p.referenceNo && (
@@ -1422,7 +1421,7 @@ export default function FinancePage() {
               required
               value={refundAmount}
               onChange={(e) => setRefundAmount(e.target.value)}
-              placeholder="Amount (৳)"
+              placeholder="Amount"
               className="h-9 w-full rounded-xl border border-slate-200 px-3 font-bold"
             />
             <textarea
@@ -1430,7 +1429,7 @@ export default function FinancePage() {
               rows={2}
               value={refundReason}
               onChange={(e) => setRefundReason(e.target.value)}
-              placeholder="Mandatory audit reason for refund or credit note..."
+              placeholder="Reason for refund..."
               className="w-full rounded-xl border border-slate-200 p-2.5"
             />
             <button
@@ -1438,7 +1437,7 @@ export default function FinancePage() {
               disabled={submittingAction}
               className="h-9 w-full rounded-xl bg-rose-600 font-semibold text-white hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {submittingAction ? 'Processing...' : 'Confirm & Post Reversal Journal'}
+              {submittingAction ? 'Processing...' : 'Confirm Refund'}
             </button>
           </form>
         </div>
@@ -1718,7 +1717,7 @@ export default function FinancePage() {
                             {due <= 0 ? 'Completed' : 'In Progress'}
                           </td>
                           <td className="px-4 py-3 text-right font-extrabold tabular-nums text-slate-900">
-                            ৳{subtotal.toLocaleString()}
+                            {subtotal.toLocaleString()}
                           </td>
                         </tr>
                       </tbody>
@@ -1752,25 +1751,25 @@ export default function FinancePage() {
                       <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4 text-[11px]">
                         <div className="flex justify-between py-1 text-slate-600">
                           <span>Regular Amount</span>
-                          <span className="font-bold tabular-nums text-slate-900">৳{subtotal.toLocaleString()}</span>
+                          <span className="font-bold tabular-nums text-slate-900">{subtotal.toLocaleString()}</span>
                         </div>
                         {displayDisc > 0 && (
                           <div className="flex justify-between py-1 text-amber-700">
                             <span>Corporate Discount</span>
-                            <span className="font-bold tabular-nums">-৳{displayDisc.toLocaleString()}</span>
+                            <span className="font-bold tabular-nums">-{displayDisc.toLocaleString()}</span>
                           </div>
                         )}
                         <div className="flex justify-between py-1 text-slate-700">
                           <span className="font-semibold">Total Payable</span>
-                          <span className="font-extrabold tabular-nums text-slate-900">৳{total.toLocaleString()}</span>
+                          <span className="font-extrabold tabular-nums text-slate-900">{total.toLocaleString()}</span>
                         </div>
                         <div className="flex justify-between py-1 text-emerald-700">
                           <span>Paid Amount</span>
-                          <span className="font-bold tabular-nums">৳{paid.toLocaleString()}</span>
+                          <span className="font-bold tabular-nums">{paid.toLocaleString()}</span>
                         </div>
                         <div className="mt-2 flex justify-between border-t border-slate-200 pt-2 text-xs font-extrabold text-rose-600">
                           <span>Remaining Balance</span>
-                          <span className="tabular-nums">৳{due.toLocaleString()}</span>
+                          <span className="tabular-nums">{due.toLocaleString()}</span>
                         </div>
                       </div>
                       <div className="mt-6 text-right">
@@ -1785,23 +1784,23 @@ export default function FinancePage() {
                   <div className="mb-4 grid grid-cols-5 gap-2 rounded-xl border border-slate-200 p-3 text-center">
                     <div>
                       <div className="text-[10px] text-slate-500">Regular Price</div>
-                      <div className="font-bold">৳{subtotal.toLocaleString()}</div>
+                      <div className="font-bold">{subtotal.toLocaleString()}</div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-500">Discount</div>
-                      <div className="font-bold text-amber-700">-৳{displayDisc.toLocaleString()}</div>
+                      <div className="font-bold text-amber-700">-{displayDisc.toLocaleString()}</div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-500">Total Payable</div>
-                      <div className="font-extrabold text-slate-900">৳{total.toLocaleString()}</div>
+                      <div className="font-extrabold text-slate-900">{total.toLocaleString()}</div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-500">Advance / Paid</div>
-                      <div className="font-bold text-emerald-700">৳{paid.toLocaleString()}</div>
+                      <div className="font-bold text-emerald-700">{paid.toLocaleString()}</div>
                     </div>
                     <div>
                       <div className="text-[10px] text-slate-500">Due Balance</div>
-                      <div className="font-extrabold text-[#E2136E]">৳{due.toLocaleString()}</div>
+                      <div className="font-extrabold text-[#E2136E]">{due.toLocaleString()}</div>
                     </div>
                   </div>
 

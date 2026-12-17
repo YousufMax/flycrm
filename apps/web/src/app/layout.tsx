@@ -16,9 +16,9 @@ const hindSiliguri = Hind_Siliguri({
 });
 
 export const metadata: Metadata = {
-  title: 'Fly Foreign Enterprise ERP',
+  title: 'Fly Foreign',
   description:
-    'Enterprise Business Management Platform for Travel, Tourism, Visa Consultancy, Student Consultancy, Ticketing, HRM & Accounting',
+    'Travel, Visa, Ticketing, CRM, HR & Finance Management for Fly Foreign',
   icons: {
     icon: '/fly-foreign-logo.png',
     shortcut: '/fly-foreign-logo.png',

@@ -32,16 +32,15 @@ interface QuickHit {
 }
 
 const STATIC_PAGES: QuickHit[] = [
-  { id: 'p-1', kind: 'PAGE', title: 'Management Dashboard', sub: 'Executive overview & charts', href: '/' },
-  { id: 'p-org', kind: 'PAGE', title: 'Branch & Organization Management', sub: 'Branches, feature customization, shifts & departments', href: '/organization' },
-  { id: 'p-2', kind: 'PAGE', title: 'CRM & Leads Pipeline', sub: 'Customers, inquiries & applicants', href: '/crm' },
-  { id: 'p-3', kind: 'PAGE', title: 'Add New Customer', sub: '4-step customer registration', href: '/crm/new' },
-  { id: 'p-4', kind: 'PAGE', title: 'All Service Files', sub: 'Visa, tour & ticket operations', href: '/travel-ops' },
-  { id: 'p-5', kind: 'PAGE', title: 'Finance, GL & Commissions', sub: 'Invoices, income-expense & payroll', href: '/finance' },
-  { id: 'p-6', kind: 'PAGE', title: 'BI & Analytics', sub: 'Live KPIs & CSV export', href: '/reports' },
-  { id: 'p-7', kind: 'PAGE', title: 'HR Admin Panel', sub: 'Salaries, contracts & wallets', href: '/employees' },
+  { id: 'p-1', kind: 'PAGE', title: 'Dashboard', sub: 'Overview & charts', href: '/' },
+  { id: 'p-org', kind: 'PAGE', title: 'Branches', sub: 'Branches & office hours', href: '/organization' },
+  { id: 'p-2', kind: 'PAGE', title: 'Clients & Leads', sub: 'Clients, inquiries & applicants', href: '/crm' },
+  { id: 'p-3', kind: 'PAGE', title: 'New Client', sub: 'Register a new client', href: '/crm/new' },
+  { id: 'p-4', kind: 'PAGE', title: 'Service Files', sub: 'Visa, tour & ticket files', href: '/travel-ops' },
+  { id: 'p-5', kind: 'PAGE', title: 'Finance & Billing', sub: 'Invoices, expenses & salary', href: '/finance' },
+  { id: 'p-7', kind: 'PAGE', title: 'People Directory', sub: 'Employees, salaries & approvals', href: '/directory' },
   { id: 'p-8', kind: 'PAGE', title: 'Attendance & Leave', sub: 'Daily check-in & leave requests', href: '/attendance' },
-  { id: 'p-9', kind: 'PAGE', title: 'Client Live Order Tracker', sub: 'Public 18-stage application tracking', href: '/track' },
+  { id: 'p-9', kind: 'PAGE', title: 'Live Tracker', sub: 'Track client applications', href: '/track' },
 ];
 
 function makeInitials(name?: string | null): string {
@@ -145,8 +144,8 @@ export function GlobalHeaderExtras() {
               id: `al-mysal-${h.id}`,
               category: 'finance',
               user: { name: 'Fly Foreign Payroll', fallback: 'FP' },
-              action: 'disbursed your',
-              target: `${h.title} (৳${Number(h.amount || 0).toLocaleString()})`,
+              action: 'paid your',
+              target: `${h.title} (${Number(h.amount || 0).toLocaleString()})`,
               content: h.source || 'Salary paid — open Dashboard to download your Corporate Payslip PDF.',
               timestamp: new Date(h.paidAt || h.earnedAt || Date.now()).toLocaleDateString('en-GB', {
                 weekday: 'short',
@@ -163,9 +162,9 @@ export function GlobalHeaderExtras() {
             financeAlerts.push({
               id: `al-mycomm-${h.id}`,
               category: 'finance',
-              user: { name: 'Commission Engine', fallback: 'CE' },
-              action: h.status === 'SETTLED' || h.status === 'PAID' ? 'settled your commission' : 'credited commission',
-              target: `৳${Number(h.amount || 0).toLocaleString()}`,
+              user: { name: 'Commissions', fallback: 'CM' },
+              action: h.status === 'SETTLED' || h.status === 'PAID' ? 'paid your commission' : 'added commission',
+              target: `${Number(h.amount || 0).toLocaleString()}`,
               content: `${h.title} • ${h.source}`,
               timestamp: new Date(h.earnedAt || Date.now()).toLocaleDateString('en-GB', {
                 weekday: 'short',
@@ -253,7 +252,7 @@ export function GlobalHeaderExtras() {
               },
               action: `file (${sc.status}) in`,
               target: `${sc.caseCode}${sc.destination ? ` • ${sc.destination}` : ''}`,
-              content: `${sc.category.replace(/_/g, ' ')} • Selling ৳${Number(sc.sellingPrice || 0).toLocaleString()}`,
+              content: `${sc.category.replace(/_/g, ' ')} • Selling ${Number(sc.sellingPrice || 0).toLocaleString()}`,
               timestamp: new Date(sc.createdAt || Date.now()).toLocaleDateString('en-GB', {
                 weekday: 'short',
                 month: 'short',
@@ -282,7 +281,7 @@ export function GlobalHeaderExtras() {
             id: `inv-${inv.id}`,
             kind: 'INVOICE',
             title: inv.invoiceNumber,
-            sub: `${clientName} • ৳${totalAmt.toLocaleString()} (${inv.status})`,
+            sub: `${clientName} • ${totalAmt.toLocaleString()} (${inv.status})`,
             href: '/finance',
           });
           if (due > 0 && financeAlerts.length < 6) {
@@ -295,7 +294,7 @@ export function GlobalHeaderExtras() {
               },
               action: 'has unpaid invoice due on',
               target: inv.invoiceNumber,
-              content: `Due ৳${due.toLocaleString()} (Paid ৳${paidAmt.toLocaleString()} of ৳${totalAmt.toLocaleString()})`,
+              content: `Due ${due.toLocaleString()} (Paid ${paidAmt.toLocaleString()} of ${totalAmt.toLocaleString()})`,
               timestamp: new Date(inv.createdAt || Date.now()).toLocaleDateString('en-GB', {
                 weekday: 'short',
                 month: 'short',
@@ -306,7 +305,7 @@ export function GlobalHeaderExtras() {
               file: inv.qrVerifyToken
                 ? {
                     name: `${inv.invoiceNumber}.pdf`,
-                    size: `Due ৳${due.toLocaleString()}`,
+                    size: `Due ${due.toLocaleString()}`,
                     type: 'INV',
                     href: `/verify/${inv.qrVerifyToken}`,
                   }
@@ -333,12 +332,12 @@ export function GlobalHeaderExtras() {
             id: `al-comm-summary`,
             category: 'finance',
             user: {
-              name: 'Commission Engine',
-              fallback: 'CE',
+              name: 'Commissions',
+              fallback: 'CM',
             },
             action: 'has pending payouts for',
             target: `${pendingComms.length} Staff Case(s)`,
-            content: `Total unsettled commission wallet balance: ৳${totalComm.toLocaleString()}`,
+            content: `Unpaid commission total: ${totalComm.toLocaleString()}`,
             timestamp: 'Payroll & Commissions',
             timeAgo: 'Action ready',
             isRead: false,
@@ -357,7 +356,7 @@ export function GlobalHeaderExtras() {
             kind: 'EMPLOYEE',
             title: `${e.fullName} (${e.employeeCode})`,
             sub: e.position || 'Employee Profile',
-            href: `/employees?employeeId=${e.id}`,
+            href: `/directory?employeeId=${e.id}`,
           });
         }
       }
@@ -374,15 +373,15 @@ export function GlobalHeaderExtras() {
             },
             action: 'contract expires within 30 days',
             target: ex.employeeCode,
-            content: `${ex.position || 'Staff'} • Review renewal or contract progression.`,
+            content: `${ex.position || 'Staff'} • Contract ending soon — review renewal.`,
             timestamp: 'HR Compliance',
             timeAgo: '30d alert',
             isRead: false,
             secondaryActionLabel: 'Directory',
-            secondaryActionHref: '/employees',
-            primaryActionLabel: 'Review Wallet',
-            primaryActionHref: `/employees?employeeId=${ex.id}`,
-            href: `/employees?employeeId=${ex.id}`,
+            secondaryActionHref: '/directory',
+            primaryActionLabel: 'Review Profile',
+            primaryActionHref: `/directory?employeeId=${ex.id}`,
+            href: `/directory?employeeId=${ex.id}`,
           });
         }
       }
@@ -538,7 +537,7 @@ export function GlobalHeaderExtras() {
                 autoFocus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search customer, phone, FF-CUS, FF-APP, FF-INV, employee, or page..."
+                placeholder="Search client, phone, ID, invoice, staff, or page..."
                 className="flex-1 bg-transparent text-sm text-slate-900 outline-none placeholder:text-slate-400"
               />
               <button

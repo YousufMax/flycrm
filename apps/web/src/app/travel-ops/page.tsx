@@ -459,8 +459,11 @@ function TravelOpsInner() {
           maxSizeMb: t.maxSizeMb ?? 2,
         })),
     );
+    if (activeCategoryDef && !activeCategoryDef.id.startsWith('cat-')) {
+      return items;
+    }
     return items.length > 0 ? items : CORE_VISA_DOCS;
-  }, [createChecklistGrouped]);
+  }, [createChecklistGrouped, activeCategoryDef]);
 
   const createApplication = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -536,6 +539,7 @@ function TravelOpsInner() {
           docName: c.docName,
           fileName: c.fileName,
           dataUrl: c.dataUrl,
+          maxSizeMb: c.maxMb,
         })),
       ];
       for (const doc of allUploads) {
@@ -547,6 +551,7 @@ function TravelOpsInner() {
             documentType: doc.docName,
             fileName: doc.fileName,
             dataUrl: doc.dataUrl,
+            ...(doc.maxSizeMb ? { maxSizeMb: doc.maxSizeMb } : {}),
           }),
         });
       }
@@ -1090,7 +1095,7 @@ function TravelOpsInner() {
         <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900 print:hidden">
           <span className="flex items-center gap-2">
             <AlertTriangle className="h-4 w-4 text-amber-600" />
-            Please sign in to load live Customers, Categories, and Service Files from the database.
+            Please sign in to view service files.
           </span>
           <Link
             href="/login"
@@ -1132,7 +1137,7 @@ function TravelOpsInner() {
             Net Margin
           </div>
           <div className="mt-1 text-2xl font-extrabold text-[#E2136E]">
-            ৳{kpiStats.totalMargin.toLocaleString()}
+            {kpiStats.totalMargin.toLocaleString()}
           </div>
         </div>
       </div>
@@ -1712,13 +1717,13 @@ function TravelOpsInner() {
                 </div>
                 <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2.5 text-xs">
                   <div>
-                    <span className="font-bold text-slate-900">৳{selling.toLocaleString()}</span>
+                    <span className="font-bold text-slate-900">{selling.toLocaleString()}</span>
                     <span className="ml-1.5 text-[11px] font-semibold text-emerald-600">
-                      (Margin ৳{margin.toLocaleString()})
+                      (Margin {margin.toLocaleString()})
                     </span>
                   </div>
                   <span className="text-[11px] font-semibold text-rose-600">
-                    {due === 0 ? 'Paid' : `Due ৳${due.toLocaleString()}`}
+                    {due === 0 ? 'Paid' : `Due ${due.toLocaleString()}`}
                   </span>
                 </div>
                 <div className="mt-3 flex flex-wrap gap-1.5">
@@ -1854,7 +1859,7 @@ function TravelOpsInner() {
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-semibold text-slate-900">
-                          ৳{selling.toLocaleString()}
+                          {selling.toLocaleString()}
                         </span>
                         {selling > 0 && (
                           <span
@@ -1866,12 +1871,12 @@ function TravelOpsInner() {
                                   : 'bg-rose-50 text-rose-700'
                             }`}
                           >
-                            {due === 0 ? 'Paid' : `Due ৳${due.toLocaleString()}`}
+                            {due === 0 ? 'Paid' : `Due ${due.toLocaleString()}`}
                           </span>
                         )}
                       </div>
                       <div className="text-[11px] font-bold text-emerald-600">
-                        Margin: ৳{margin.toLocaleString()}
+                        Margin: {margin.toLocaleString()}
                       </div>
                     </td>
                     <td className="px-4 py-3">
@@ -1933,7 +1938,7 @@ function TravelOpsInner() {
                               onClick={() => setOpenRowMenuId(null)}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-semibold text-[#E2136E] hover:bg-pink-50"
                             >
-                              <Users className="h-3.5 w-3.5" /> Open Customer 360°
+                              <Users className="h-3.5 w-3.5" /> Open Client Profile
                             </Link>
                             <button
                               type="button"
@@ -2113,13 +2118,13 @@ function TravelOpsInner() {
                             onChange={(e) => handleUpdateDocReviewStatus(d.id, e.target.value)}
                             className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[10.5px] font-bold text-slate-700"
                           >
-                            <option value="UPLOADED">UPLOADED</option>
-                            <option value="UNDER_REVIEW">UNDER_REVIEW</option>
-                            <option value="VERIFIED">VERIFIED</option>
-                            <option value="REJECTED">REJECTED</option>
-                            <option value="EXPIRED">EXPIRED</option>
-                            <option value="REUPLOAD_REQUIRED">REUPLOAD_REQUIRED</option>
-                            <option value="NOT_APPLICABLE">NOT_APPLICABLE</option>
+                            <option value="UPLOADED">Uploaded</option>
+                            <option value="UNDER_REVIEW">Under Review</option>
+                            <option value="VERIFIED">Verified</option>
+                            <option value="REJECTED">Rejected</option>
+                            <option value="EXPIRED">Expired</option>
+                            <option value="REUPLOAD_REQUIRED">Reupload Required</option>
+                            <option value="NOT_APPLICABLE">Not Applicable</option>
                           </select>
                           {d.isCurrentVersion === false && (
                             <button
@@ -2307,7 +2312,7 @@ function TravelOpsInner() {
           >
             <div className="mb-4 flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-900">
-                Update 18-Stage Progress — {statusCase.caseCode}
+                Update Status — {statusCase.caseCode}
               </h3>
               <button
                 type="button"
@@ -2401,9 +2406,6 @@ function TravelOpsInner() {
                 <h3 className="text-sm font-bold text-slate-900">
                   Passport Custody &amp; Barcode — {custodyCase.caseCode}
                 </h3>
-                <p className="text-[11px] text-slate-500">
-                  Permanent scannable custody barcode (stays fixed on update)
-                </p>
               </div>
               <button type="button" aria-label="Close" onClick={() => setCustodyCase(null)}>
                 <X className="h-4 w-4 text-slate-400 hover:text-slate-700" />
@@ -2442,7 +2444,7 @@ function TravelOpsInner() {
                       if (e.target.checked) setCustodyMarkDelivered(false);
                     }}
                   />
-                  Office Holds Passport (Yes/No)
+                  Office Holds Passport
                 </label>
                 <label className="inline-flex items-center gap-1.5">
                   <input
@@ -2453,7 +2455,7 @@ function TravelOpsInner() {
                       if (e.target.checked) setCustodyMarkDelivered(false);
                     }}
                   />
-                  Office Holds Original Docs (Yes/No)
+                  Office Holds Original Docs
                 </label>
               </div>
               <select
@@ -2670,7 +2672,7 @@ function TravelOpsInner() {
                     2-Copy Corporate Application File — {printCase.caseCode}
                   </h3>
                   <p className="text-[11px] text-slate-500">
-                    Generates 2-page Apple-grade PDF (Office Copy + Client Copy) with Logo, Watermark, Branch Info, Barcode &amp; QR
+                    Downloads Office Copy &amp; Client Copy PDF.
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -2749,9 +2751,9 @@ function TravelOpsInner() {
                     </div>
                     <div>
                       <span className="text-slate-500">Selling / Paid / Due:</span>{' '}
-                      <strong>৳{selling.toLocaleString()}</strong> /{' '}
-                      <span className="font-bold text-emerald-700">৳{confirmedPaid.toLocaleString()}</span> /{' '}
-                      <span className="font-bold text-rose-600">৳{outstandingDue.toLocaleString()}</span>
+                      <strong>{selling.toLocaleString()}</strong> /{' '}
+                      <span className="font-bold text-emerald-700">{confirmedPaid.toLocaleString()}</span> /{' '}
+                      <span className="font-bold text-rose-600">{outstandingDue.toLocaleString()}</span>
                     </div>
                   </div>
                 </div>

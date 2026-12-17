@@ -81,7 +81,7 @@ export function TeamPerformanceBoard() {
         <div className="flex items-center gap-2">
           <Award className="h-4 w-4 text-[#E2136E]" />
           <h2 className="text-sm font-bold text-slate-900">
-            Live Team Duty &amp; Performance Leaderboard (সব এমপ্লয়ি পারফরম্যান্স)
+            Team Attendance &amp; Performance
           </h2>
           <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
             {data.onDutyNow} On Duty Now
@@ -180,11 +180,11 @@ export function TeamPerformanceBoard() {
                   {row.totalWorkHours}h ({row.presentDays}d)
                 </td>
                 <td className="px-4 py-3 text-right font-bold tabular-nums text-[#E2136E]">
-                  ৳{row.totalCommissionEarned.toLocaleString()}
+                  {row.totalCommissionEarned.toLocaleString()}
                 </td>
                 <td className="px-5 py-3 text-right">
                   <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2 py-0.5 font-bold tabular-nums text-emerald-700">
-                    {row.scorePct}% ({row.grade})
+                    {row.scorePct}%
                   </span>
                 </td>
               </tr>

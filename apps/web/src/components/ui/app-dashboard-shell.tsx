@@ -38,7 +38,6 @@ import {
   Plane,
   Search,
   Table2,
-  UserCircle2,
   UserPlus,
   Users,
   X,
@@ -143,11 +142,9 @@ export const DASHBOARD_NAV: DashboardNavGroup[] = [
     label: 'Organization & Portals',
     items: [
       { id: 'directory', label: 'Employee Directory', icon: Users },
-      { id: 'employees', label: 'HR Admin Panel', icon: Users },
       { id: 'roles-permissions', label: 'Roles & Permissions', icon: FolderLock },
       { id: 'admin-config', label: 'Admin Config Center', icon: Settings },
       { id: 'onboarding', label: 'Staff Onboarding', icon: UserPlus, badge: 'New' },
-      { id: 'portals', label: 'Employee & Agent Portals', icon: UserCircle2 },
       { id: 'login', label: 'Switch Account', icon: Users },
     ],
   },
@@ -369,21 +366,19 @@ export function sampleDashboardSeries(range: DashboardRange): DashboardSeries {
   };
 }
 
-function useFormatters(currency: string, locale: string) {
+function useFormatters(_currency: string, locale: string) {
   return useMemo(() => {
     const money = new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency,
+      style: 'decimal',
       maximumFractionDigits: 0,
     });
     const moneyCents = new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency,
+      style: 'decimal',
       minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
     });
     const compact = new Intl.NumberFormat(locale, {
-      style: 'currency',
-      currency,
+      style: 'decimal',
       notation: 'compact',
       maximumFractionDigits: 1,
     });
@@ -398,7 +393,7 @@ function useFormatters(currency: string, locale: string) {
       cents: (v: number) => moneyCents.format(v / 100),
       compact: (v: number) => compact.format(v),
     };
-  }, [currency, locale]);
+  }, [locale]);
 }
 
 function orderDate(iso: string) {

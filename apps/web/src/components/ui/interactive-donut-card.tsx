@@ -9,7 +9,7 @@ export function InteractiveDonutCard({
   title,
   totalLabel,
   data,
-  valuePrefix = "৳",
+  valuePrefix = "",
   valueSuffix = "",
   centerTotalOverride,
   size = 210,
@@ -117,7 +117,7 @@ export function InteractiveDonutCard({
               onMouseEnter={() => setHoveredLabel(segment.label)}
               onMouseLeave={() => setHoveredLabel(null)}
               className={cn(
-                "flex cursor-pointer items-center justify-between rounded-xl px-2.5 py-1.5 text-xs transition-colors",
+                "flex cursor-pointer items-center justify-between gap-3 rounded-xl px-2.5 py-1.5 text-xs transition-colors",
                 isHovered ? "bg-slate-100/90" : "hover:bg-slate-50"
               )}
             >

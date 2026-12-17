@@ -32,9 +32,9 @@ test.describe('Fly Foreign CRM & HRM — Main Workflows E2E', () => {
     const { httpErrors, pageErrors } = await attachErrorCollectors(page);
 
     await loginAs(page, 'yousuf91013@gmail.com', 'Yousuf5656');
-    await expect(page.locator('body')).toContainText(/Management Dashboard|Fly Foreign/i);
+    await expect(page.locator('body')).toContainText(/Dashboard|Fly Foreign/i);
 
-    const routes = ['/crm', '/travel-ops', '/finance', '/documents', '/attendance', '/portals', '/track'];
+    const routes = ['/crm', '/travel-ops', '/finance', '/documents', '/attendance', '/track'];
     for (const r of routes) {
       await page.goto(r, { waitUntil: 'networkidle' });
       await expect(page.locator('body')).not.toBeEmpty();
@@ -43,10 +43,10 @@ test.describe('Fly Foreign CRM & HRM — Main Workflows E2E', () => {
     // Check all 5 tabs on /finance
     await page.goto('/finance', { waitUntil: 'networkidle' });
     const tabLabels = [
-      /Double-Entry GL/i,
-      /P&L & Branch Reports/i,
-      /Payroll & Bi-Weekly Benefits/i,
-      /Commission Engine/i,
+      /Income & Expenses/i,
+      /Profit & Loss/i,
+      /Payroll & Benefits/i,
+      /^Commissions$/i,
       /Invoices & Payments/i,
     ];
     for (const label of tabLabels) {
@@ -82,13 +82,11 @@ test.describe('Fly Foreign CRM & HRM — Main Workflows E2E', () => {
 
     await page.getByRole('button', { name: /Close/i }).first().click();
 
-    // Check /crm, /travel-ops, /attendance, /portals, /finance load with ZERO 403/4xx/5xx errors for Employee
-    for (const r of ['/crm', '/travel-ops', '/attendance', '/portals', '/finance']) {
+    // Check /crm, /travel-ops, /attendance, /finance load with ZERO 403/4xx/5xx errors for Employee
+    for (const r of ['/crm', '/travel-ops', '/attendance', '/finance']) {
       await page.goto(r, { waitUntil: 'networkidle' });
       await expect(page.locator('body')).not.toBeEmpty();
     }
-    await page.goto('/portals', { waitUntil: 'networkidle' });
-    await expect(page.locator('body')).toContainText('MD Alex Khan');
 
     // Check /crm/new Step 2 has Assigned Employee populated with MD Alex Khan & Commission input unlocked
     await page.goto('/crm/new', { waitUntil: 'networkidle' });

@@ -2,37 +2,25 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
+import { BackupRecoveryPanel } from '@/components/admin/AdminConfigExtrasTabs';
 import {
-  BackupRecoveryPanel,
-  PartnersManagementPanel,
-  SystemSettingsPanel,
-} from '@/components/admin/AdminConfigExtrasTabs';
-import {
+  Check,
   CheckCircle2,
   Edit3,
   FileText,
+  HardDrive,
   Layers,
   Plus,
   RefreshCw,
   Settings,
-  Sliders,
   Trash2,
+  X,
 } from 'lucide-react';
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
-interface CustomFieldDef {
-  id: string;
-  fieldKey: string;
-  label: string;
-  fieldType: string;
-  isRequired: boolean;
-  employeeVisible: boolean;
-  customerVisible: boolean;
-  invoiceVisible: boolean;
-  isEnabled: boolean;
-}
+const MB_OPTIONS = [1, 2, 5, 10, 15, 20, 50];
 
 interface DocumentTemplateDef {
   id: string;
@@ -56,42 +44,32 @@ interface BusinessCategory {
   sortOrder: number;
   isEnabled: boolean;
   allowCustomerPaymentUpload: boolean;
-  customFields: CustomFieldDef[];
   documentTemplates: DocumentTemplateDef[];
 }
 
 export default function AdminConfigPage() {
   const [categories, setCategories] = useState<BusinessCategory[]>([]);
   const [selectedCatId, setSelectedCatId] = useState<string>('');
-  const [tab, setTab] = useState<
-    'categories' | 'fields' | 'templates' | 'partners' | 'settings' | 'backup'
-  >('categories');
+  const [tab, setTab] = useState<'categories' | 'templates' | 'backup'>('categories');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [busyDocId, setBusyDocId] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Add Category form
+  // Add Service Category form
   const [catCode, setCatCode] = useState('');
   const [catName, setCatName] = useState('');
   const [catDesc, setCatDesc] = useState('');
 
-  // Add Custom Field form
-  const [editingFieldId, setEditingFieldId] = useState<string | null>(null);
-  const [fieldKey, setFieldKey] = useState('');
-  const [fieldLabel, setFieldLabel] = useState('');
-  const [fieldType, setFieldType] = useState('TEXT');
-  const [fieldRequired, setFieldRequired] = useState(false);
-  const [fieldInvoiceVisible, setFieldInvoiceVisible] = useState(false);
-
-  // Add Document Template form
-  const [tplSection, setTplSection] = useState('Bangladesh Documents');
-  const [tplCountry, setTplCountry] = useState('');
+  // Clean Add Document form
   const [tplName, setTplName] = useState('');
-  const [tplInstructions, setTplInstructions] = useState('');
-  const [tplFormats, setTplFormats] = useState('PDF,JPG,JPEG,PNG');
-  const [tplMaxMb, setTplMaxMb] = useState(2);
-  const [tplHasExpiry, setTplHasExpiry] = useState(false);
+  const [tplMaxMb, setTplMaxMb] = useState<number>(5);
+  const [tplRequired, setTplRequired] = useState<boolean>(true);
+
+  // Inline Edit Document state
+  const [editingDocId, setEditingDocId] = useState<string | null>(null);
+  const [editingDocName, setEditingDocName] = useState('');
 
   const loadCategories = useCallback(async () => {
     setLoading(true);
@@ -128,7 +106,7 @@ export default function AdminConfigPage() {
       .replace(/[^A-Z0-9_]+/g, '_')
       .replace(/^_+|_+$/g, '');
     if (!resolvedName || !resolvedCode) {
-      setError('Please enter Display Name (and Category Code).');
+      setError('Please enter Service Name.');
       return;
     }
     setSaving(true);
@@ -148,14 +126,14 @@ export default function AdminConfigPage() {
         setCatCode('');
         setCatName('');
         setCatDesc('');
-        setNotice(`Business category "${resolvedName}" saved.`);
+        setNotice(`Service "${resolvedName}" added.`);
         await loadCategories();
         window.dispatchEvent(new CustomEvent('ff:categories-updated'));
       } else {
-        setError(data?.message ?? 'Failed to add business category.');
+        setError(data?.message ?? 'Failed to add service.');
       }
     } catch {
-      setError('Network error while adding category.');
+      setError('Network error while adding service.');
     } finally {
       setSaving(false);
     }
@@ -174,15 +152,15 @@ export default function AdminConfigPage() {
         },
       );
       if (res.ok) {
-        setNotice(`Category "${cat.name}" ${!cat.isEnabled ? 'enabled' : 'disabled'}.`);
+        setNotice(`"${cat.name}" ${!cat.isEnabled ? 'enabled' : 'disabled'}.`);
         await loadCategories();
         window.dispatchEvent(new CustomEvent('ff:categories-updated'));
       } else {
         const d = await res.json().catch(() => ({}));
-        setError(d?.message ?? 'Failed to update category status.');
+        setError(d?.message ?? 'Failed to update status.');
       }
     } catch {
-      setError('Network error while updating category.');
+      setError('Network error while updating status.');
     }
   };
 
@@ -202,91 +180,27 @@ export default function AdminConfigPage() {
       );
       if (res.ok) {
         setNotice(
-          `Customer Payment Upload for ${cat.name} turned ${!cat.allowCustomerPaymentUpload ? 'ON' : 'OFF'}.`,
+          `Payment Slip Upload for ${cat.name}: ${!cat.allowCustomerPaymentUpload ? 'ON' : 'OFF'}.`,
         );
         await loadCategories();
       } else {
         const d = await res.json().catch(() => ({}));
-        setError(d?.message ?? 'Failed to toggle payment upload.');
+        setError(d?.message ?? 'Failed to update payment upload.');
       }
     } catch {
-      setError('Network error while toggling payment upload.');
+      setError('Network error.');
     }
   };
 
-  const addCustomField = async (e: React.FormEvent) => {
+  const addDocument = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError(null);
-    if (!selectedCategory || !fieldLabel.trim() || (!editingFieldId && !fieldKey.trim())) {
-      setError('Please enter Field Key and Label.');
+    const clean = tplName.trim();
+    if (!selectedCategory || !clean) {
+      setError('Enter document name.');
       return;
     }
-    const url = editingFieldId
-      ? `${API_BASE}/config-center/fields/${editingFieldId}`
-      : `${API_BASE}/config-center/categories/${selectedCategory.id}/fields`;
-    try {
-      const res = await fetch(url, {
-        method: editingFieldId ? 'PATCH' : 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(
-          editingFieldId
-            ? {
-                label: fieldLabel.trim(),
-                fieldType,
-                isRequired: fieldRequired,
-              }
-            : {
-                fieldKey: fieldKey.trim().toLowerCase().replace(/\s+/g, '_'),
-                label: fieldLabel.trim(),
-                fieldType,
-                isRequired: fieldRequired,
-                invoiceVisible: fieldInvoiceVisible,
-              },
-        ),
-      });
-      if (res.ok) {
-        setEditingFieldId(null);
-        setFieldKey('');
-        setFieldLabel('');
-        setNotice(editingFieldId ? 'Custom field updated.' : 'Custom field added to category.');
-        await loadCategories();
-      } else {
-        const d = await res.json().catch(() => ({}));
-        setError(d?.message ?? 'Failed to save custom field.');
-      }
-    } catch {
-      setError('Network error while saving custom field.');
-    }
-  };
-
-  const deleteCustomField = async (fieldId: string, label: string) => {
-    if (!window.confirm(`Delete custom field "${label}"?`)) return;
     setError(null);
-    try {
-      const res = await fetch(`${API_BASE}/config-center/fields/${fieldId}`, {
-        method: 'DELETE',
-        credentials: 'include',
-      });
-      if (res.ok) {
-        setNotice(`Deleted custom field "${label}".`);
-        await loadCategories();
-      } else {
-        const d = await res.json().catch(() => ({}));
-        setError(d?.message ?? 'Failed to delete custom field.');
-      }
-    } catch {
-      setError('Network error while deleting custom field.');
-    }
-  };
-
-  const addTemplate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    if (!selectedCategory || !tplName.trim()) {
-      setError('Please enter Document Template Name.');
-      return;
-    }
+    setBusyDocId('adding');
     try {
       const res = await fetch(
         `${API_BASE}/config-center/categories/${selectedCategory.id}/documents`,
@@ -295,39 +209,108 @@ export default function AdminConfigPage() {
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
           body: JSON.stringify({
-            sectionName: tplSection.trim() || undefined,
-            country: tplCountry.trim() || undefined,
-            name: tplName.trim(),
-            instructions: tplInstructions.trim() || undefined,
-            allowedFormats: tplFormats.trim() || 'PDF,JPG,JPEG,PNG',
-            maxSizeMb: Number(tplMaxMb) || 2,
-            hasExpiry: tplHasExpiry,
+            name: clean,
+            isRequired: tplRequired,
+            maxSizeMb: tplMaxMb,
           }),
         },
       );
       if (res.ok) {
         setTplName('');
-        setTplInstructions('');
-        setNotice('Document template added.');
+        setNotice(`"${clean}" (${tplMaxMb} MB) added.`);
         await loadCategories();
       } else {
         const d = await res.json().catch(() => ({}));
-        setError(d?.message ?? 'Failed to add document template.');
+        setError(d?.message ?? 'Failed to add document.');
       }
     } catch {
-      setError('Network error while adding document template.');
+      setError('Network error while adding document.');
+    } finally {
+      setBusyDocId(null);
+    }
+  };
+
+  const patchDocument = async (
+    doc: DocumentTemplateDef,
+    payload: { name?: string; isRequired?: boolean; maxSizeMb?: number },
+    successMsg?: string,
+  ) => {
+    setError(null);
+    setBusyDocId(doc.id);
+    try {
+      const res = await fetch(`${API_BASE}/config-center/documents/${doc.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) {
+        if (successMsg) setNotice(successMsg);
+        await loadCategories();
+        return true;
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setError(d?.message ?? 'Failed to update document.');
+        return false;
+      }
+    } catch {
+      setError('Network error while updating document.');
+      return false;
+    } finally {
+      setBusyDocId(null);
+    }
+  };
+
+  const saveDocumentRename = async (doc: DocumentTemplateDef) => {
+    const clean = editingDocName.trim();
+    if (!clean) {
+      setError('Document name cannot be empty.');
+      return;
+    }
+    if (clean === doc.name) {
+      setEditingDocId(null);
+      return;
+    }
+    const ok = await patchDocument(doc, { name: clean }, `Updated to "${clean}".`);
+    if (ok) {
+      setEditingDocId(null);
+      setEditingDocName('');
+    }
+  };
+
+  const deleteDocument = async (doc: DocumentTemplateDef) => {
+    setError(null);
+    setBusyDocId(doc.id);
+    try {
+      const res = await fetch(`${API_BASE}/config-center/documents/${doc.id}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (res.ok) {
+        if (editingDocId === doc.id) {
+          setEditingDocId(null);
+          setEditingDocName('');
+        }
+        setNotice(`"${doc.name}" deleted.`);
+        await loadCategories();
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setError(d?.message ?? 'Failed to delete document.');
+      }
+    } catch {
+      setError('Network error while deleting document.');
+    } finally {
+      setBusyDocId(null);
     }
   };
 
   return (
-    <AppShell title="Admin Config Center">
+    <AppShell title="System Settings">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
-            <Settings className="h-6 w-6 text-[#E2136E]" />
-            Admin Configuration Center
-          </h1>
-        </div>
+        <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
+          <Settings className="h-6 w-6 text-[#E2136E]" />
+          System Settings
+        </h1>
         <button
           type="button"
           onClick={loadCategories}
@@ -357,76 +340,40 @@ export default function AdminConfigPage() {
         <button
           type="button"
           onClick={() => setTab('categories')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
             tab === 'categories'
               ? 'bg-[#E2136E] text-white shadow-sm'
-              : 'border border-slate-200 bg-white text-slate-600'
+              : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
           }`}
         >
           <Layers className="h-3.5 w-3.5" />
-          Business Categories ({categories.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('fields')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
-            tab === 'fields'
-              ? 'bg-[#E2136E] text-white shadow-sm'
-              : 'border border-slate-200 bg-white text-slate-600'
-          }`}
-        >
-          <Sliders className="h-3.5 w-3.5" />
-          Custom Field Builder
+          Service Types ({categories.length})
         </button>
         <button
           type="button"
           onClick={() => setTab('templates')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
             tab === 'templates'
               ? 'bg-[#E2136E] text-white shadow-sm'
-              : 'border border-slate-200 bg-white text-slate-600'
+              : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
           }`}
         >
           <FileText className="h-3.5 w-3.5" />
-          Document Checklists
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('partners')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
-            tab === 'partners'
-              ? 'bg-[#E2136E] text-white shadow-sm'
-              : 'border border-slate-200 bg-white text-slate-600'
-          }`}
-        >
-          Partners &amp; Agencies
-        </button>
-        <button
-          type="button"
-          onClick={() => setTab('settings')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
-            tab === 'settings'
-              ? 'bg-[#E2136E] text-white shadow-sm'
-              : 'border border-slate-200 bg-white text-slate-600'
-          }`}
-        >
-          Countries, Statuses &amp; Rules
+          Documents
         </button>
         <button
           type="button"
           onClick={() => setTab('backup')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
             tab === 'backup'
               ? 'bg-[#E2136E] text-white shadow-sm'
-              : 'border border-slate-200 bg-white text-slate-600'
+              : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
           }`}
         >
           Backup &amp; Recovery
         </button>
       </div>
 
-      {tab === 'partners' && <PartnersManagementPanel onNotice={setNotice} />}
-      {tab === 'settings' && <SystemSettingsPanel onNotice={setNotice} />}
       {tab === 'backup' && <BackupRecoveryPanel onNotice={setNotice} />}
 
       {tab === 'categories' && (
@@ -436,21 +383,21 @@ export default function AdminConfigPage() {
             className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-4"
           >
             <input
-              value={catCode}
-              onChange={(e) => setCatCode(e.target.value)}
-              placeholder="Category Code (e.g. MEDICAL_ASSIST)"
+              value={catName}
+              onChange={(e) => setCatName(e.target.value)}
+              placeholder="Service Name (e.g. Ads Service)"
               className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none"
             />
             <input
-              value={catName}
-              onChange={(e) => setCatName(e.target.value)}
-              placeholder="Display Name"
+              value={catCode}
+              onChange={(e) => setCatCode(e.target.value)}
+              placeholder="Code (optional)"
               className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none"
             />
             <input
               value={catDesc}
               onChange={(e) => setCatDesc(e.target.value)}
-              placeholder="Description (optional)"
+              placeholder="Note (optional)"
               className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none"
             />
             <button
@@ -459,7 +406,7 @@ export default function AdminConfigPage() {
               className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f] disabled:cursor-not-allowed disabled:opacity-60"
             >
               <Plus className="h-3.5 w-3.5" />
-              {saving ? 'Adding...' : 'Add Category'}
+              {saving ? 'Adding...' : 'Add Service'}
             </button>
           </form>
 
@@ -467,36 +414,38 @@ export default function AdminConfigPage() {
             <table className="w-full text-left text-xs">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
                 <tr>
-                  <th className="px-4 py-3 font-semibold">Code</th>
-                  <th className="px-4 py-3 font-semibold">Category Name</th>
-                  <th className="px-4 py-3 font-semibold">Custom Fields</th>
-                  <th className="px-4 py-3 font-semibold">Doc Templates</th>
-                  <th className="px-4 py-3 font-semibold">Payment Slip Upload</th>
+                  <th className="px-4 py-3 font-semibold">Service Name</th>
+                  <th className="px-4 py-3 font-semibold">Documents</th>
+                  <th className="px-4 py-3 font-semibold">Payment Slip</th>
                   <th className="px-4 py-3 font-semibold">Status</th>
-                  <th className="px-4 py-3 font-semibold">Action</th>
+                  <th className="px-4 py-3 text-right font-semibold">Action</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {loading ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
-                      Loading categories...
+                    <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                      Loading...
                     </td>
                   </tr>
                 ) : (
                   categories.map((cat) => (
                     <tr key={cat.id} className="hover:bg-slate-50/70">
-                      <td className="px-4 py-3 font-mono font-semibold text-slate-700">
-                        {cat.code}
-                      </td>
                       <td className="px-4 py-3 font-semibold text-slate-900">
                         {cat.name}
                       </td>
-                      <td className="px-4 py-3 text-slate-600">
-                        {cat.customFields.length}
-                      </td>
-                      <td className="px-4 py-3 text-slate-600">
-                        {cat.documentTemplates.length}
+                      <td className="px-4 py-3">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCatId(cat.id);
+                            setTab('templates');
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                        >
+                          <FileText className="h-3 w-3" />
+                          {cat.documentTemplates.length}
+                        </button>
                       </td>
                       <td className="px-4 py-3">
                         <button
@@ -522,7 +471,7 @@ export default function AdminConfigPage() {
                           {cat.isEnabled ? 'Enabled' : 'Disabled'}
                         </span>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-4 py-3 text-right">
                         <button
                           type="button"
                           onClick={() => toggleCategory(cat)}
@@ -540,251 +489,245 @@ export default function AdminConfigPage() {
         </div>
       )}
 
-      {(tab === 'fields' || tab === 'templates') && (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-            <label className="text-xs font-semibold text-slate-700">
-              Select Category:
-            </label>
-            <select
-              value={selectedCategory?.id ?? ''}
-              onChange={(e) => setSelectedCatId(e.target.value)}
-              className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-900 focus:border-[#E2136E] focus:outline-none"
-            >
-              {categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name} ({c.code})
-                </option>
-              ))}
-            </select>
+      {tab === 'templates' && (
+        <div className="space-y-4">
+          {/* Service Tabs */}
+          <div className="flex flex-wrap gap-2 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+            {categories.map((c) => {
+              const active = selectedCategory?.id === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedCatId(c.id);
+                    setEditingDocId(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                    active
+                      ? 'bg-[#E2136E] text-white shadow-sm'
+                      : 'border border-slate-200 bg-slate-50 text-slate-700 hover:border-[#E2136E]/40 hover:bg-white'
+                  }`}
+                >
+                  <span>{c.name}</span>
+                  <span
+                    className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-200/80 text-slate-600'
+                    }`}
+                  >
+                    {c.documentTemplates.length}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
-          {tab === 'fields' && selectedCategory && (
-            <>
-              <form
-                onSubmit={addCustomField}
-                className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-5"
-              >
-                <input
-                  value={fieldKey}
-                  onChange={(e) => setFieldKey(e.target.value)}
-                  placeholder="Field Key (e.g. university_name)"
-                  className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
-                />
-                <input
-                  value={fieldLabel}
-                  onChange={(e) => setFieldLabel(e.target.value)}
-                  placeholder="Field Label"
-                  className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
-                />
-                <select
-                  value={fieldType}
-                  onChange={(e) => setFieldType(e.target.value)}
-                  className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 py-0 text-xs text-slate-900 leading-9"
-                >
-                  <option value="TEXT">Text</option>
-                  <option value="TEXTAREA">Long Text</option>
-                  <option value="NUMBER">Number</option>
-                  <option value="CURRENCY">Currency</option>
-                  <option value="DATE">Date</option>
-                  <option value="DROPDOWN">Dropdown</option>
-                  <option value="YES_NO">Yes / No</option>
-                  <option value="FILE">File Upload</option>
-                </select>
-                <div className="flex items-center gap-3 text-xs text-slate-700">
-                  <label className="inline-flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={fieldRequired}
-                      onChange={(e) => setFieldRequired(e.target.checked)}
-                    />
-                    Required
-                  </label>
-                  <label className="inline-flex items-center gap-1.5">
-                    <input
-                      type="checkbox"
-                      checked={fieldInvoiceVisible}
-                      onChange={(e) => setFieldInvoiceVisible(e.target.checked)}
-                    />
-                    Invoice
-                  </label>
+          {/* Clean Add Bar + Document List */}
+          {selectedCategory && (
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/60 px-5 py-4">
+                <div className="flex items-center gap-2.5">
+                  <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-pink-50 text-[#E2136E]">
+                    <FileText className="h-4 w-4" />
+                  </div>
+                  <div>
+                    <h2 className="text-sm font-extrabold text-slate-900">
+                      {selectedCategory.name}
+                    </h2>
+                    <span className="text-[11px] font-semibold text-slate-500">
+                      {selectedCategory.documentTemplates.length}{' '}
+                      {selectedCategory.documentTemplates.length === 1
+                        ? 'Document'
+                        : 'Documents'}
+                    </span>
+                  </div>
                 </div>
-                <button
-                  type="submit"
-                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {editingFieldId ? 'Update Field' : 'Add Field'}
-                </button>
-              </form>
 
-              <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                    <tr>
-                      <th className="px-4 py-3 font-semibold">Key</th>
-                      <th className="px-4 py-3 font-semibold">Label</th>
-                      <th className="px-4 py-3 font-semibold">Type</th>
-                      <th className="px-4 py-3 font-semibold">Required</th>
-                      <th className="px-4 py-3 font-semibold">Invoice</th>
-                      <th className="px-4 py-3 text-right font-semibold">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {selectedCategory.customFields.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={6}
-                          className="px-4 py-8 text-center text-slate-400"
-                        >
-                          No custom fields configured for {selectedCategory.name} yet.
-                        </td>
-                      </tr>
-                    ) : (
-                      selectedCategory.customFields.map((f) => (
-                        <tr key={f.id}>
-                          <td className="px-4 py-3 font-mono text-slate-700">
-                            {f.fieldKey}
-                          </td>
-                          <td className="px-4 py-3 font-semibold text-slate-900">
-                            {f.label}
-                          </td>
-                          <td className="px-4 py-3 text-slate-600">{f.fieldType}</td>
-                          <td className="px-4 py-3">
-                            {f.isRequired ? 'Yes' : 'No'}
-                          </td>
-                          <td className="px-4 py-3">
-                            {f.invoiceVisible ? 'Shown' : 'Hidden'}
-                          </td>
-                          <td className="px-4 py-3 text-right">
-                            <div className="inline-flex items-center gap-1">
+                <form
+                  onSubmit={addDocument}
+                  className="flex flex-wrap items-center gap-2"
+                >
+                  <input
+                    value={tplName}
+                    onChange={(e) => setTplName(e.target.value)}
+                    placeholder="Document name..."
+                    className="h-9 w-56 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-900 shadow-xs focus:border-[#E2136E] focus:outline-none sm:w-64"
+                  />
+
+                  <div className="relative inline-flex items-center">
+                    <HardDrive className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-slate-400" />
+                    <select
+                      value={tplMaxMb}
+                      onChange={(e) => setTplMaxMb(Number(e.target.value))}
+                      className="h-9 rounded-xl border border-slate-200 bg-white pl-8 pr-3 text-xs font-semibold text-slate-700 shadow-xs focus:border-[#E2136E] focus:outline-none"
+                      title="Max file size (MB)"
+                    >
+                      {MB_OPTIONS.map((mb) => (
+                        <option key={mb} value={mb}>
+                          Max {mb} MB
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setTplRequired((v) => !v)}
+                    className={`h-9 rounded-xl border px-3.5 text-xs font-semibold transition ${
+                      tplRequired
+                        ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                        : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {tplRequired ? 'Required' : 'Optional'}
+                  </button>
+
+                  <button
+                    type="submit"
+                    disabled={busyDocId !== null}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-xs transition hover:bg-[#c8105f] disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add
+                  </button>
+                </form>
+              </div>
+
+              {selectedCategory.documentTemplates.length === 0 ? (
+                <div className="py-12 text-center text-xs font-medium text-slate-400">
+                  No documents added yet.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {selectedCategory.documentTemplates.map((tpl, index) => {
+                    const isEditing = editingDocId === tpl.id;
+                    const isBusy = busyDocId === tpl.id;
+                    const currentMb = MB_OPTIONS.includes(tpl.maxSizeMb)
+                      ? tpl.maxSizeMb
+                      : 2;
+
+                    return (
+                      <div
+                        key={tpl.id}
+                        className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 transition hover:bg-slate-50/70"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[11px] font-bold text-slate-500">
+                            {index + 1}
+                          </span>
+                          {isEditing ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                value={editingDocName}
+                                onChange={(e) => setEditingDocName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    saveDocumentRename(tpl);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingDocId(null);
+                                  }
+                                }}
+                                autoFocus
+                                className="h-8 w-60 rounded-lg border border-[#E2136E] bg-white px-3 text-xs font-semibold text-slate-900 focus:outline-none"
+                              />
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setEditingFieldId(f.id);
-                                  setFieldKey(f.fieldKey);
-                                  setFieldLabel(f.label);
-                                  setFieldType(f.fieldType);
-                                  setFieldRequired(f.isRequired);
-                                  setFieldInvoiceVisible(f.invoiceVisible);
-                                }}
-                                className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:border-[#E2136E] hover:text-[#E2136E]"
-                                title="Edit field"
+                                onClick={() => saveDocumentRename(tpl)}
+                                disabled={isBusy}
+                                className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#E2136E] px-3 text-[11px] font-semibold text-white hover:bg-[#c8105f]"
                               >
-                                <Edit3 className="h-3.5 w-3.5" />
+                                <Check className="h-3.5 w-3.5" />
+                                Save
                               </button>
                               <button
                                 type="button"
-                                onClick={() => deleteCustomField(f.id, f.label)}
-                                className="rounded-lg border border-rose-200 p-1.5 text-rose-600 hover:bg-rose-50"
-                                title="Delete field"
+                                onClick={() => setEditingDocId(null)}
+                                className="inline-flex h-8 items-center rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-600 hover:bg-slate-50"
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
+                                <X className="h-3.5 w-3.5" />
                               </button>
                             </div>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          )}
+                          ) : (
+                            <span className="truncate text-xs font-bold text-slate-900">
+                              {tpl.name}
+                            </span>
+                          )}
+                        </div>
 
-          {tab === 'templates' && selectedCategory && (
-            <>
-              <form
-                onSubmit={addTemplate}
-                className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-6"
-              >
-                <input
-                  value={tplSection}
-                  onChange={(e) => setTplSection(e.target.value)}
-                  placeholder="Section (e.g. EMGS)"
-                  className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
-                />
-                <input
-                  value={tplCountry}
-                  onChange={(e) => setTplCountry(e.target.value)}
-                  placeholder="Country (optional)"
-                  className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
-                />
-                <input
-                  value={tplName}
-                  onChange={(e) => setTplName(e.target.value)}
-                  placeholder="Document Name"
-                  className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
-                />
-                <input
-                  value={tplFormats}
-                  onChange={(e) => setTplFormats(e.target.value)}
-                  placeholder="Formats (PDF,JPG)"
-                  className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900"
-                />
-                <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700">
-                  <input
-                    type="number"
-                    min={1}
-                    max={50}
-                    value={tplMaxMb}
-                    onChange={(e) => setTplMaxMb(Number(e.target.value))}
-                    className="h-9 w-16 rounded-xl border border-slate-200 bg-slate-50 px-2 text-xs"
-                  />
-                  <span className="font-semibold text-slate-600">MB Max</span>
-                  <label className="inline-flex items-center gap-1.5 font-medium">
-                    <input
-                      type="checkbox"
-                      checked={tplHasExpiry}
-                      onChange={(e) => setTplHasExpiry(e.target.checked)}
-                    />
-                    Track Expiry
-                  </label>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={currentMb}
+                            disabled={isBusy}
+                            onChange={(e) => {
+                              const nextMb = Number(e.target.value);
+                              patchDocument(
+                                tpl,
+                                { maxSizeMb: nextMb },
+                                `"${tpl.name}" limit set to ${nextMb} MB.`,
+                              );
+                            }}
+                            className="h-7 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-700 transition hover:border-[#E2136E]/40 focus:border-[#E2136E] focus:bg-white focus:outline-none disabled:opacity-50"
+                            title="Change max file size"
+                          >
+                            {MB_OPTIONS.map((mb) => (
+                              <option key={mb} value={mb}>
+                                {mb} MB
+                              </option>
+                            ))}
+                          </select>
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() =>
+                              patchDocument(
+                                tpl,
+                                { isRequired: !tpl.isRequired },
+                                `"${tpl.name}" set to ${!tpl.isRequired ? 'Required' : 'Optional'}.`,
+                              )
+                            }
+                            className={`h-7 rounded-lg px-2.5 text-[11px] font-semibold transition disabled:opacity-50 ${
+                              tpl.isRequired
+                                ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                            }`}
+                          >
+                            {tpl.isRequired ? 'Required' : 'Optional'}
+                          </button>
+
+                          {!isEditing && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingDocId(tpl.id);
+                                setEditingDocName(tpl.name);
+                              }}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-600 transition hover:border-[#E2136E] hover:text-[#E2136E]"
+                            >
+                              <Edit3 className="h-3 w-3" />
+                              Edit
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => deleteDocument(tpl)}
+                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 text-[11px] font-semibold text-rose-600 transition hover:bg-rose-50 disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
-                <button
-                  type="submit"
-                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Add Template
-                </button>
-              </form>
-
-              <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-                <table className="w-full text-left text-xs">
-                  <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-                    <tr>
-                      <th className="px-4 py-3 font-semibold">Section</th>
-                      <th className="px-4 py-3 font-semibold">Document Name</th>
-                      <th className="px-4 py-3 font-semibold">Country</th>
-                      <th className="px-4 py-3 font-semibold">Formats / Max</th>
-                      <th className="px-4 py-3 font-semibold">Expiry</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {selectedCategory.documentTemplates.map((tpl) => (
-                      <tr key={tpl.id}>
-                        <td className="px-4 py-3 text-slate-600">
-                          {tpl.sectionName ?? 'General'}
-                        </td>
-                        <td className="px-4 py-3 font-semibold text-slate-900">
-                          {tpl.name}
-                        </td>
-                        <td className="px-4 py-3 text-slate-600">
-                          {tpl.country ?? 'All Countries'}
-                        </td>
-                        <td className="px-4 py-3 text-slate-600">
-                          {tpl.allowedFormats} ({tpl.maxSizeMb} MB)
-                        </td>
-                        <td className="px-4 py-3">
-                          {tpl.hasExpiry ? 'Tracked' : 'No'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </>
+              )}
+            </div>
           )}
         </div>
       )}

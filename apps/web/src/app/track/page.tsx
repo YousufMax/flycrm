@@ -148,7 +148,7 @@ function PublicTrackerInner() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-[#E2136E]/40 hover:text-[#E2136E]"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            ERP Workspace
+            Back to Dashboard
           </Link>
         </div>
       </header>
@@ -299,7 +299,7 @@ function PublicTrackerInner() {
                       Privacy Protected — Phone Verification Required
                     </div>
                     <p className="mt-1.5 text-[11.5px] text-amber-800">
-                      To protect customer privacy, full name, invoice amounts, and QR certificate are hidden. Enter the last 4 digits of your registered phone number in the search bar above and click <strong>Track Status</strong> to unlock.
+                      Enter the last 4 digits of your phone number above and click <strong>Track Status</strong> to view full details.
                     </p>
                   </div>
                 ) : result.billing && (result.billing.invoiceNumber || result.billing.totalAmount > 0) ? (
@@ -316,19 +316,19 @@ function PublicTrackerInner() {
                       <div className="rounded-xl border border-slate-100 p-3">
                         <div className="text-[10.5px] text-slate-400">Total</div>
                         <div className="mt-0.5 font-extrabold tabular-nums text-slate-900">
-                          ৳{result.billing.totalAmount.toLocaleString()}
+                          {result.billing.totalAmount.toLocaleString()}
                         </div>
                       </div>
                       <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 p-3">
                         <div className="text-[10.5px] text-emerald-700">Paid</div>
                         <div className="mt-0.5 font-extrabold tabular-nums text-emerald-800">
-                          ৳{result.billing.paidAmount.toLocaleString()}
+                          {result.billing.paidAmount.toLocaleString()}
                         </div>
                       </div>
                       <div className="rounded-xl border border-rose-100 bg-rose-50/60 p-3">
                         <div className="text-[10.5px] text-rose-700">Due</div>
                         <div className="mt-0.5 font-extrabold tabular-nums text-rose-800">
-                          ৳{result.billing.dueAmount.toLocaleString()}
+                          {result.billing.dueAmount.toLocaleString()}
                         </div>
                       </div>
                     </div>

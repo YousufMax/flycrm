@@ -164,7 +164,7 @@ export default function LoginPage() {
                 href="/onboarding"
                 className="font-semibold text-[#E2136E] hover:underline"
               >
-                Registration
+                Register New Staff
               </Link>
             </p>
           </div>

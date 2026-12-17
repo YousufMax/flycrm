@@ -127,7 +127,7 @@ export function PricingAndCommissionSection({
                 : 'bg-rose-100 text-rose-700'
             }`}
           >
-            Due: ৳{due.toLocaleString()}
+            Due: {due.toLocaleString()}
           </span>
           <span
             className={`rounded-full px-2.5 py-0.5 ${
@@ -136,7 +136,7 @@ export function PricingAndCommissionSection({
                 : 'bg-rose-100 text-rose-700'
             }`}
           >
-            Net Margin: ৳{margin.toLocaleString()}
+            Net Margin: {margin.toLocaleString()}
           </span>
         </div>
       </div>
@@ -144,7 +144,7 @@ export function PricingAndCommissionSection({
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
         <div>
           <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-            Regular Price (৳)
+            Regular Price
           </label>
           <input
             type="number"
@@ -157,7 +157,7 @@ export function PricingAndCommissionSection({
         </div>
         <div>
           <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-            Discount (৳)
+            Discount
           </label>
           <input
             type="number"
@@ -170,7 +170,7 @@ export function PricingAndCommissionSection({
         </div>
         <div>
           <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-            Selling Price (৳)
+            Selling Price
           </label>
           <input
             type="number"
@@ -183,7 +183,7 @@ export function PricingAndCommissionSection({
         </div>
         <div>
           <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-            Advance Paid (৳)
+            Advance Paid
           </label>
           <input
             type="number"
@@ -196,7 +196,7 @@ export function PricingAndCommissionSection({
         </div>
         <div>
           <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-            Supplier Cost (৳)
+            Supplier Cost
           </label>
           <input
             type="number"
@@ -251,14 +251,14 @@ export function PricingAndCommissionSection({
               className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-900"
             >
               <option value="NONE">No Commission</option>
-              <option value="FIXED">Fixed Amount (৳)</option>
+              <option value="FIXED">Fixed Amount</option>
               <option value="PERCENT_SELLING">% of Selling Price</option>
               <option value="PERCENT_MARGIN">% of Net Margin</option>
             </select>
           </div>
           <div>
             <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-              {value.commissionType === 'FIXED' ? 'Commission Amount (৳)' : 'Commission Rate (%)'}
+              {value.commissionType === 'FIXED' ? 'Commission Amount' : 'Commission Rate (%)'}
             </label>
             <input
               type="number"
@@ -275,7 +275,7 @@ export function PricingAndCommissionSection({
 
         {commAmount > 0 && (
           <div className="mt-2 inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-semibold text-emerald-800">
-            + ৳{commAmount.toLocaleString()} will be added to this employee&apos;s Commission Balance upon save.
+            + {commAmount.toLocaleString()} will be added to this employee&apos;s Commission Balance upon save.
           </div>
         )}
       </div>

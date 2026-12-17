@@ -402,26 +402,16 @@ function NewCustomerInner() {
   }, [relationships]);
 
   const countryDocsList: ChecklistDocDef[] = useMemo(() => {
-    const useCoreSix = [
-      'TOURIST_VISA',
-      'FAMILY_VISA',
-      'TOUR_PACKAGE',
-      'HOTEL_RESERVATION',
-      'ATTRACTION_TOUR',
-      'PARTNERSHIP',
-    ].includes(orderCategory);
-    if (useCoreSix) {
-      return CORE_VISA_DOCS;
-    }
     const cat = categories.find((c) => c.code === orderCategory);
-    const tpls = (cat?.documentTemplates ?? []).filter((t) => {
-      if (!t.isEnabled) return false;
-      if (!t.country) return true;
-      return orderDestination
-        .toLowerCase()
-        .includes(t.country.split('/')[0].trim().toLowerCase());
-    });
-    if (tpls.length > 0) return tpls;
+    if (cat) {
+      return (cat.documentTemplates ?? []).filter((t) => {
+        if (!t.isEnabled) return false;
+        if (!t.country) return true;
+        return orderDestination
+          .toLowerCase()
+          .includes(t.country.split('/')[0].trim().toLowerCase());
+      });
+    }
     return CORE_VISA_DOCS;
   }, [categories, orderCategory, orderDestination]);
 
@@ -483,6 +473,7 @@ function NewCustomerInner() {
         docName: c.docName,
         fileName: c.fileName,
         dataUrl: c.dataUrl,
+        maxSizeMb: c.maxMb,
       })),
     ];
     for (const d of allDocs) {
@@ -495,6 +486,7 @@ function NewCustomerInner() {
             documentType: `${applicantLabel} — ${d.docName}`.slice(0, 200),
             fileName: d.fileName,
             dataUrl: d.dataUrl,
+            ...(d.maxSizeMb ? { maxSizeMb: d.maxSizeMb } : {}),
             ...(applicantId ? { applicantId } : {}),
           }),
         });
@@ -792,7 +784,7 @@ function NewCustomerInner() {
               <ArrowLeft className="h-3.5 w-3.5" /> Back to Customer CRM
             </Link>
             <h1 className="text-xl font-extrabold tracking-tight text-slate-900 sm:text-2xl">
-              Customer &amp; Applicant Registration
+              New Client Registration
             </h1>
           </div>
 
@@ -948,7 +940,7 @@ function NewCustomerInner() {
             <div className="mb-6 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-900">
               <span className="flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
-                Please sign in first (same localhost:3005 browser) so your registration can be saved.
+                Please sign in first to save this registration.
               </span>
               <Link
                 href="/login"
@@ -1035,7 +1027,7 @@ function NewCustomerInner() {
                       </div>
                     </div>
                     <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-800">
-                      Auto-Filled • No Duplicate
+                      Details Loaded
                     </span>
                   </div>
 
@@ -1379,7 +1371,7 @@ function NewCustomerInner() {
                     {canCapturePhoto && (
                       <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
                         <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                          Customer Photo (Round • Staff Only)
+                          Client Photo (Staff Only)
                         </h3>
                         <CustomerPhotoCapture
                           currentPhotoUrl={photoDataUrl}
@@ -1405,9 +1397,6 @@ function NewCustomerInner() {
                     <h2 className="text-xl font-bold tracking-tight text-slate-900">
                       Service Sector, Country &amp; Application Mode
                     </h2>
-                    <p className="text-xs text-slate-500">
-                      Choose Single or Multiple Apply and select the destination country to load required documents.
-                    </p>
                   </div>
 
                   <div className="grid gap-6 sm:grid-cols-2">
@@ -1446,7 +1435,7 @@ function NewCustomerInner() {
                       {applicationMode === 'MULTIPLE' && (
                         <div className="space-y-2 pt-2">
                           <Label className="text-[#E2136E]">
-                            How Many Applicants? (Opens separate boxes)
+                            Number of Applicants
                           </Label>
                           <ApplicantCountSelector
                             value={applicantCount}
@@ -1512,10 +1501,10 @@ function NewCustomerInner() {
                 >
                   <div>
                     <h2 className="text-xl font-bold tracking-tight text-slate-900">
-                      Applicants, Relationships &amp; 2 MB Country Documents
+                      Applicants &amp; Documents
                     </h2>
                     <p className="text-xs text-slate-500">
-                      Upload country-based and custom documents individually for each applicant.
+                      Upload required files (max 2 MB each).
                     </p>
                   </div>
 

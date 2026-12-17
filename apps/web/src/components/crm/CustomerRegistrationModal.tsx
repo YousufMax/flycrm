@@ -320,14 +320,15 @@ export function CustomerRegistrationModal({
 
   const countryDocsList = useMemo(() => {
     const cat = categories.find((c) => c.code === orderCategory);
-    const tpls = (cat?.documentTemplates ?? []).filter((t) => {
-      if (!t.isEnabled) return false;
-      if (!t.country) return true;
-      return orderDestination
-        .toLowerCase()
-        .includes(t.country.split('/')[0].trim().toLowerCase());
-    });
-    if (tpls.length > 0) return tpls;
+    if (cat) {
+      return (cat.documentTemplates ?? []).filter((t) => {
+        if (!t.isEnabled) return false;
+        if (!t.country) return true;
+        return orderDestination
+          .toLowerCase()
+          .includes(t.country.split('/')[0].trim().toLowerCase());
+      });
+    }
     return [
       { id: 'prev-pp', name: 'Previous Passport (JPG)', isRequired: false, maxSizeMb: 2, isEnabled: true },
       { id: 'new-pp', name: 'New Passport (Digital Image)', isRequired: true, maxSizeMb: 2, isEnabled: true },
@@ -350,13 +351,14 @@ export function CustomerRegistrationModal({
     return pCount + eCount;
   }, [primaryDocs, primaryCustomDocs, applicationMode, extraApplicants]);
 
-  const readFileUnder2Mb = (
+  const readFileWithLimit = (
     file: File | undefined,
+    maxMb: number,
     onRead: (dataUrl: string, fileName: string) => void,
   ) => {
     if (!file) return;
-    if (file.size > 2 * 1024 * 1024) {
-      setError(`"${file.name}" exceeds the 2 MB maximum file size limit.`);
+    if (file.size > maxMb * 1024 * 1024) {
+      setError(`"${file.name}" exceeds the ${maxMb} MB maximum file size limit.`);
       return;
     }
     setError(null);
@@ -673,7 +675,7 @@ export function CustomerRegistrationModal({
   const renderDocUploadGrid = (
     boxKey: string,
     docsMap: Record<string, UploadedDocDraft>,
-    onSetDoc: (docName: string, file: File | undefined) => void,
+    onSetDoc: (docName: string, file: File | undefined, maxMb: number) => void,
     customList: Array<{ id: string; docName: string; fileName: string; dataUrl: string }>,
     onAddCustomDoc: (docName: string, file: File | undefined) => void,
     onRemoveCustomDoc: (id: string) => void,
@@ -682,7 +684,7 @@ export function CustomerRegistrationModal({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800">
           <Globe2 className="h-3.5 w-3.5 text-[#E2136E]" />
-          {orderDestination} Checklist ({Object.keys(docsMap).length}/{countryDocsList.length} uploaded • Max 2 MB)
+          {orderDestination} Documents ({Object.keys(docsMap).length}/{countryDocsList.length} uploaded)
         </span>
       </div>
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
@@ -705,7 +707,7 @@ export function CustomerRegistrationModal({
                   {uploaded ? (
                     <span className="font-medium text-emerald-700">✓ {uploaded.fileName}</span>
                   ) : (
-                    'Drop or click to upload (≤2MB)'
+                    `Max ${tpl.maxSizeMb ?? 2} MB`
                   )}
                 </div>
               </div>
@@ -722,7 +724,7 @@ export function CustomerRegistrationModal({
                 type="file"
                 accept=".pdf,.jpg,.jpeg,.png"
                 className="hidden"
-                onChange={(e) => onSetDoc(tpl.name, e.target.files?.[0])}
+                onChange={(e) => onSetDoc(tpl.name, e.target.files?.[0], tpl.maxSizeMb ?? 2)}
               />
             </label>
           );
@@ -1578,8 +1580,8 @@ export function CustomerRegistrationModal({
                       {renderDocUploadGrid(
                         'PRIMARY',
                         primaryDocs,
-                        (docName, file) =>
-                          readFileUnder2Mb(file, (dataUrl, fileName) =>
+                        (docName, file, maxMb) =>
+                          readFileWithLimit(file, maxMb, (dataUrl, fileName) =>
                             setPrimaryDocs((prev) => ({
                               ...prev,
                               [docName]: { docName, fileName, dataUrl },
@@ -1587,7 +1589,7 @@ export function CustomerRegistrationModal({
                           ),
                         primaryCustomDocs,
                         (docName, file) =>
-                          readFileUnder2Mb(file, (dataUrl, fileName) =>
+                          readFileWithLimit(file, 10, (dataUrl, fileName) =>
                             setPrimaryCustomDocs((prev) => [
                               ...prev,
                               { id: `${Date.now()}`, docName, fileName, dataUrl },
@@ -1725,8 +1727,8 @@ export function CustomerRegistrationModal({
                           {renderDocUploadGrid(
                             `EXTRA-${idx}`,
                             ap.docs,
-                            (docName, file) =>
-                              readFileUnder2Mb(file, (dataUrl, fileName) =>
+                            (docName, file, maxMb) =>
+                              readFileWithLimit(file, maxMb, (dataUrl, fileName) =>
                                 setExtraApplicants((prev) =>
                                   prev.map((item, i) =>
                                     i === idx
@@ -1743,7 +1745,7 @@ export function CustomerRegistrationModal({
                               ),
                             ap.customDocs,
                             (docName, file) =>
-                              readFileUnder2Mb(file, (dataUrl, fileName) =>
+                              readFileWithLimit(file, 10, (dataUrl, fileName) =>
                                 setExtraApplicants((prev) =>
                                   prev.map((item, i) =>
                                     i === idx

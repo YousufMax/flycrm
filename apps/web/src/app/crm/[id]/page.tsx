@@ -330,7 +330,7 @@ export default function CustomerProfilePage() {
         setError(body?.message || 'Failed to record payment.');
         return;
       }
-      setNotice(`Payment of ৳${Number(wsPayAmt).toLocaleString()} recorded on ${wsPayInv.invoiceNumber}.`);
+      setNotice(`Payment of ${Number(wsPayAmt).toLocaleString()} recorded on ${wsPayInv.invoiceNumber}.`);
       setWsPayInv(null);
       await loadProfile();
     } finally {
@@ -676,7 +676,7 @@ export default function CustomerProfilePage() {
       }),
     });
     if (res.ok) {
-      setNotice('Customer workspace updated (immutable Customer ID preserved).');
+      setNotice('Client details saved.');
       await loadProfile();
     }
   };
@@ -824,7 +824,7 @@ export default function CustomerProfilePage() {
     if (!profile || !mergeSourceId) return;
     if (
       !window.confirm(
-        'Confirm controlled duplicate merge? All applications, documents, and logs from the selected duplicate will move into this customer profile.',
+        'Merge this duplicate client into this profile? All orders and files will be moved here.',
       )
     ) {
       return;
@@ -1034,7 +1034,7 @@ export default function CustomerProfilePage() {
           <div className="space-y-4">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <h2 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                Staff-Only Circular Photograph
+                Client Photo (Staff Only)
               </h2>
               {isStaff ? (
                 <CustomerPhotoCapture
@@ -1050,7 +1050,7 @@ export default function CustomerProfilePage() {
               )}
               <div className="mt-4 space-y-1.5 border-t border-slate-100 pt-3 text-xs">
                 <div>
-                  <span className="text-slate-500">Immutable Customer ID:</span>{' '}
+                  <span className="text-slate-500">Client ID:</span>{' '}
                   <span className="font-mono font-bold text-[#E2136E]">
                     {profile.customerCode}
                   </span>
@@ -1082,19 +1082,19 @@ export default function CustomerProfilePage() {
               <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
                 <div className="text-[11px] font-semibold text-slate-500">Total Billed</div>
                 <div className="mt-1 text-xl font-extrabold tabular-nums text-slate-900">
-                  ৳{fin.totalInvoiced.toLocaleString()}
+                  {fin.totalInvoiced.toLocaleString()}
                 </div>
               </div>
               <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-sm">
                 <div className="text-[11px] font-semibold text-emerald-700">Confirmed Paid</div>
                 <div className="mt-1 text-xl font-extrabold tabular-nums text-emerald-800">
-                  ৳{fin.totalPaid.toLocaleString()}
+                  {fin.totalPaid.toLocaleString()}
                 </div>
               </div>
               <div className="rounded-2xl border border-rose-200 bg-rose-50/40 p-4 shadow-sm">
                 <div className="text-[11px] font-semibold text-rose-700">Outstanding Due</div>
                 <div className="mt-1 text-xl font-extrabold tabular-nums text-rose-800">
-                  ৳{fin.outstandingDue.toLocaleString()}
+                  {fin.outstandingDue.toLocaleString()}
                 </div>
               </div>
               <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1155,7 +1155,7 @@ export default function CustomerProfilePage() {
               Personal, Contact &amp; Emergency Details
             </h2>
             <span className="font-mono text-[11px] text-slate-400">
-              Immutable ID: {profile.customerCode}
+              Client ID: {profile.customerCode}
             </span>
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1511,7 +1511,7 @@ export default function CustomerProfilePage() {
                 </div>
                 <div className="mt-0.5 text-slate-600">
                   {sc.category.replace(/_/g, ' ')} {sc.destination ? `• ${sc.destination}` : ''} •
-                  Selling: <strong>৳{Number(sc.sellingPrice || 0).toLocaleString()}</strong>
+                  Selling: <strong>{Number(sc.sellingPrice || 0).toLocaleString()}</strong>
                 </div>
                 {(() => {
                   const cf = (sc as unknown as { details?: { customFields?: Record<string, string> } }).details?.customFields;
@@ -1623,7 +1623,7 @@ export default function CustomerProfilePage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Regular Price (৳)</label>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Regular Price</label>
                 <input
                   type="number"
                   min="0"
@@ -1633,7 +1633,7 @@ export default function CustomerProfilePage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Discount (৳)</label>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Discount</label>
                 <input
                   type="number"
                   min="0"
@@ -1757,7 +1757,7 @@ export default function CustomerProfilePage() {
               Documents &amp; Version History ({(profile.documents ?? []).length})
             </h2>
             <Link href="/documents" className="font-bold text-[#E2136E] hover:underline">
-              Central Vault →
+              All Documents →
             </Link>
           </div>
           <div className="overflow-x-auto">
@@ -1783,7 +1783,7 @@ export default function CustomerProfilePage() {
                         v{d.version}
                       </span>{' '}
                       {d.isCurrentVersion === false && (
-                        <span className="text-[10px] text-amber-600">(Archived ver)</span>
+                        <span className="text-[10px] text-amber-600">(Old version)</span>
                       )}
                     </td>
                     <td className="px-3 py-2.5">
@@ -1902,9 +1902,9 @@ export default function CustomerProfilePage() {
                     </span>{' '}
                     <span className="text-slate-500">({inv.caseCode})</span>
                     <div className="mt-0.5 tabular-nums text-slate-600">
-                      Total: <strong>৳{totalAmt.toLocaleString()}</strong> • Paid:{' '}
-                      <strong className="text-emerald-700">৳{paidAmt.toLocaleString()}</strong> • Due:{' '}
-                      <strong className="text-rose-600">৳{due.toLocaleString()}</strong>
+                      Total: <strong>{totalAmt.toLocaleString()}</strong> • Paid:{' '}
+                      <strong className="text-emerald-700">{paidAmt.toLocaleString()}</strong> • Due:{' '}
+                      <strong className="text-rose-600">{due.toLocaleString()}</strong>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1999,11 +1999,8 @@ export default function CustomerProfilePage() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-extrabold text-slate-900">
-                Payment Running Ledger &amp; Installment History ({paymentLedgerRows.length})
+                Payment History ({paymentLedgerRows.length})
               </h2>
-              <p className="text-[11px] text-slate-500">
-                Chronological tracking of Previous Due → Paid Now → Remaining Balance
-              </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <button
@@ -2069,7 +2066,7 @@ export default function CustomerProfilePage() {
                 Total Billed
               </div>
               <div className="mt-1 text-base font-extrabold tabular-nums text-slate-900">
-                ৳{fin.totalInvoiced.toLocaleString()}
+                {fin.totalInvoiced.toLocaleString()}
               </div>
             </div>
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-3">
@@ -2077,7 +2074,7 @@ export default function CustomerProfilePage() {
                 Total Paid
               </div>
               <div className="mt-1 text-base font-extrabold tabular-nums text-emerald-700">
-                ৳{fin.totalPaid.toLocaleString()}
+                {fin.totalPaid.toLocaleString()}
               </div>
             </div>
             <div className="rounded-xl border border-rose-200 bg-rose-50/60 p-3">
@@ -2085,7 +2082,7 @@ export default function CustomerProfilePage() {
                 Current Due
               </div>
               <div className="mt-1 text-base font-extrabold tabular-nums text-rose-600">
-                ৳{fin.outstandingDue.toLocaleString()}
+                {fin.outstandingDue.toLocaleString()}
               </div>
             </div>
             <div className="rounded-xl border border-slate-200 bg-white p-3">
@@ -2189,19 +2186,19 @@ export default function CustomerProfilePage() {
                         )}
                       </td>
                       <td className="px-3 py-2.5 text-right font-medium tabular-nums text-slate-500">
-                        ৳{p.previousDue.toLocaleString()}
+                        {p.previousDue.toLocaleString()}
                       </td>
                       <td className="px-3 py-2.5 text-right font-extrabold tabular-nums text-emerald-700">
-                        +৳{p.paidNum.toLocaleString()}
+                        +{p.paidNum.toLocaleString()}
                       </td>
                       <td className="px-3 py-2.5 text-right font-extrabold tabular-nums">
                         {p.balanceAfter <= 0 ? (
                           <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10.5px] text-emerald-700">
-                            ৳0 (PAID)
+                            0 (PAID)
                           </span>
                         ) : (
                           <span className="text-rose-600">
-                            ৳{p.balanceAfter.toLocaleString()}
+                            {p.balanceAfter.toLocaleString()}
                           </span>
                         )}
                       </td>
@@ -2247,12 +2244,12 @@ export default function CustomerProfilePage() {
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-extrabold text-slate-900">
-                Outstanding Receivables Breakdown
+                Unpaid Invoices
               </h2>
               <p className="text-slate-500">
                 Total Unpaid Balance:{' '}
                 <strong className="text-rose-600">
-                  ৳{fin.outstandingDue.toLocaleString()}
+                  {fin.outstandingDue.toLocaleString()}
                 </strong>
               </p>
             </div>
@@ -2286,7 +2283,7 @@ export default function CustomerProfilePage() {
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="font-extrabold tabular-nums text-rose-700">
-                      Due ৳{due.toLocaleString()}
+                      Due {due.toLocaleString()}
                     </span>
                     {canEdit && (
                       <button
@@ -2345,13 +2342,13 @@ export default function CustomerProfilePage() {
               >
                 {allInvoices.map((inv) => (
                   <option key={inv.id} value={inv.id}>
-                    {inv.invoiceNumber} (Due ৳{Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount)).toLocaleString()})
+                    {inv.invoiceNumber} (Due {Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount)).toLocaleString()})
                   </option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Amount (৳)</label>
+              <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Amount</label>
               <input
                 type="number"
                 required
@@ -2436,7 +2433,7 @@ export default function CustomerProfilePage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Total Payable (৳)</label>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Total Payable</label>
                 <input
                   type="number"
                   min="0"
@@ -2447,7 +2444,7 @@ export default function CustomerProfilePage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Paid Amount (৳)</label>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Paid Amount</label>
                 <input
                   type="number"
                   min="0"
@@ -2459,7 +2456,7 @@ export default function CustomerProfilePage() {
               </div>
             </div>
             <div className="rounded-xl bg-slate-50 px-3 py-2 text-right font-bold text-rose-600">
-              Remaining Due: ৳{Math.max(0, Number(wsEditTotal || 0) - Number(wsEditPaid || 0)).toLocaleString()}
+              Remaining Due: {Math.max(0, Number(wsEditTotal || 0) - Number(wsEditPaid || 0)).toLocaleString()}
             </div>
             <div className="flex justify-end gap-2 pt-1">
               <button
@@ -2527,7 +2524,7 @@ export default function CustomerProfilePage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Regular Price (৳)</label>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Regular Price</label>
                 <input
                   type="number"
                   min="0"
@@ -2537,7 +2534,7 @@ export default function CustomerProfilePage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Discount (৳)</label>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Discount</label>
                 <input
                   type="number"
                   min="0"
@@ -2714,8 +2711,8 @@ export default function CustomerProfilePage() {
               Review &amp; Merge Duplicate Record
             </h2>
             <p className="text-[11px] text-slate-600">
-              Moves all orders, family applicants, documents, and logs from a duplicate record into{' '}
-              <strong>{profile.customerCode}</strong> without losing history.
+              Moves all orders and files from the duplicate profile into{' '}
+              <strong>{profile.customerCode}</strong>.
             </p>
             <select
               required
@@ -2733,7 +2730,7 @@ export default function CustomerProfilePage() {
             <input
               value={mergeReason}
               onChange={(e) => setMergeReason(e.target.value)}
-              placeholder="Audit reason for merge..."
+              placeholder="Reason for merge..."
               className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
             />
             <button
@@ -2848,7 +2845,7 @@ export default function CustomerProfilePage() {
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
           <h2 className="mb-3 flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
             <Clock className="h-4 w-4 text-[#E2136E]" />
-            Immutable Change &amp; Audit Timeline
+            Activity History
           </h2>
           <div className="space-y-2">
             {(profile.auditTimeline ?? []).map((a) => (
@@ -2997,10 +2994,10 @@ export default function CustomerProfilePage() {
         <div className="grid gap-4 sm:grid-cols-2 text-xs print:hidden">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="text-sm font-extrabold text-slate-900">
-              2-Copy Official Customer Statement (Photo-Free)
+              2-Copy Client Statement
             </h3>
             <p className="mt-1 text-slate-500">
-              Generates Original Copy (1 of 2) &amp; Duplicate Copy (2 of 2) with scannable barcode and audit print tracking.
+              Office &amp; client copies with barcode.
             </p>
             <button
               type="button"
@@ -3012,10 +3009,10 @@ export default function CustomerProfilePage() {
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="text-sm font-extrabold text-slate-900">
-              Staff Photo-Enabled Identification Sheet
+              Staff ID Sheet (With Photo)
             </h3>
             <p className="mt-1 text-slate-500">
-              Separate authorized printout displaying circular customer photograph, family applicants, and barcode.
+              Internal sheet with client photo and barcode.
             </p>
             <button
               type="button"
@@ -3165,15 +3162,15 @@ export default function CustomerProfilePage() {
                       <div className="space-y-1 text-[11px]">
                         <div className="flex justify-between">
                           <span className="text-slate-600">Total Billed</span>
-                          <span className="font-extrabold text-slate-900">৳{fin.totalInvoiced.toLocaleString()}</span>
+                          <span className="font-extrabold text-slate-900">{fin.totalInvoiced.toLocaleString()}</span>
                         </div>
                         <div className="flex justify-between">
                           <span className="text-slate-600">Confirmed Paid</span>
-                          <span className="font-extrabold text-emerald-700">৳{fin.totalPaid.toLocaleString()}</span>
+                          <span className="font-extrabold text-emerald-700">{fin.totalPaid.toLocaleString()}</span>
                         </div>
                         <div className="flex justify-between border-t border-slate-200 pt-1">
                           <span className="font-bold text-rose-600">Outstanding Due</span>
-                          <span className="font-extrabold text-rose-600">৳{fin.outstandingDue.toLocaleString()}</span>
+                          <span className="font-extrabold text-rose-600">{fin.outstandingDue.toLocaleString()}</span>
                         </div>
                       </div>
                     </div>

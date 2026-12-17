@@ -5,7 +5,6 @@ import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  BarChart3,
   Briefcase,
   Building2,
   CarFront,
@@ -217,7 +216,6 @@ function AppShellInner({
         { href: '/crm', label: t.crm, icon: Briefcase, resources: ['crm', 'leads', 'customers'] },
         { href: '/travel-ops', label: t.allServiceFiles, icon: Plane, resources: ['crm', 'sales', 'customers', 'travel_ops'] },
         { href: '/finance', label: t.accounting, icon: FileSpreadsheet, resources: ['finance', 'accounts', 'accounting', 'income_expenses', 'payroll', 'commission'] },
-        { href: '/reports', label: t.biAnalytics, icon: BarChart3, resources: ['reports'] },
         { href: '/documents', label: t.documents, icon: FolderLock, resources: ['documents'] },
       ],
     },
@@ -230,12 +228,10 @@ function AppShellInner({
       items: [
         { href: '/organization', label: t.branchManagement, icon: Building2, resources: ['organization', 'branches'] },
         { href: '/directory', label: t.empDirectory, icon: Users, resources: ['employees', 'hr'] },
-        { href: '/employees', label: t.hrAdminPanel, icon: Users, resources: ['employees', 'hr'] },
         { href: '/attendance', label: t.attendanceLeave, icon: Clock, resources: ['attendance', 'leave_management'] },
         { href: '/roles-permissions', label: t.rolesPermissions, icon: FolderLock, resources: ['roles_permissions'] },
         { href: '/admin-config', label: t.adminConfigCenter, icon: Settings, resources: ['settings', 'system_config'] },
         { href: '/onboarding', label: t.onboarding, icon: UserPlus, badge: t.badgeNew, resources: ['onboarding'] },
-        { href: '/portals', label: t.portals, icon: UserCircle2 },
         { href: '/track', label: t.clientLiveTracker, icon: Globe },
       ],
     },
@@ -456,12 +452,12 @@ function AppShellInner({
                   {ctx?.username || ctx?.email?.split('@')[0] || 'Staff Member'}
                 </div>
                 <div className="truncate text-[11px] text-slate-500">
-                  {ctx?.email || 'Fly Foreign ERP'}
+                  {ctx?.email || 'Fly Foreign'}
                 </div>
               </div>
               <div className="mt-1 space-y-0.5 text-xs">
                 <Link
-                  href="/employees"
+                  href="/"
                   onClick={() => {
                     setAccountOpen(false);
                     setDrawerOpen(false);
@@ -643,15 +639,15 @@ function AppShellInner({
                 </div>
                 <h2 className="text-base font-bold text-slate-900">Access Restricted</h2>
                 <p className="mt-1.5 text-xs leading-relaxed text-slate-500">
-                  Your assigned role ({ctx?.category?.replace(/_/g, ' ') || 'Staff'}) does not have permission to view{' '}
-                  <span className="font-semibold text-slate-700">{pageTitle}</span>. Contact your Administrator or Founder if you need access.
+                  You don&apos;t have access to{' '}
+                  <span className="font-semibold text-slate-700">{pageTitle}</span>. Ask your manager or admin if you need it.
                 </p>
                 <div className="mt-5 flex items-center justify-center gap-2">
                   <Link
-                    href="/portals"
+                    href="/"
                     className="btn-zoom inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f]"
                   >
-                    Go to My Portal
+                    Go to Dashboard
                   </Link>
                   <Link
                     href="/attendance"

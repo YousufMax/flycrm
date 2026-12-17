@@ -75,13 +75,13 @@ export default function DocumentsPage() {
       if (activeRes.ok) {
         setActiveDocs(await activeRes.json());
       } else {
-        setError('Sign in required to view Document Vault.');
+        setError('Please sign in to view documents.');
       }
       if (trashRes.ok) {
         setTrashedDocs(await trashRes.json());
       }
     } catch {
-      setError('Failed to connect to Document Vault API.');
+      setError('Could not load documents.');
     } finally {
       setLoading(false);
     }
@@ -166,7 +166,7 @@ export default function DocumentsPage() {
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
             <FolderLock className="h-6 w-6 text-[#E2136E]" />
-            Document Vault &amp; Trash File
+            Documents &amp; Trash
           </h1>
         </div>
 
@@ -302,7 +302,7 @@ export default function DocumentsPage() {
 
         <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
           <h2 className="mb-4 text-sm font-bold text-[#E2136E]">
-            Trash File (Recycle Bin • {trashedDocs.length})
+            Trash ({trashedDocs.length})
           </h2>
           {trashedDocs.length === 0 ? (
             <p className="text-xs text-slate-400">Trash is empty.</p>
@@ -353,7 +353,7 @@ export default function DocumentsPage() {
                           className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-600 hover:bg-rose-100"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
-                          Purge
+                          Delete Forever
                         </button>
                       </>
                     )}

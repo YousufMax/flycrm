@@ -517,7 +517,7 @@ export function BackupRecoveryPanel({
       a.download = `fly-foreign-backup-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      onNotice('Database backup snapshot exported & audited (SHA-256 verified).');
+      onNotice('Backup file downloaded.');
     } finally {
       setBusy(false);
     }
@@ -536,11 +536,11 @@ export function BackupRecoveryPanel({
     const body = await res.json().catch(() => ({}));
     if (res.ok && body.checksumValid) {
       setVerifyResult(
-        `VERIFIED SAFE: Checksum ${body.computedChecksum.slice(0, 16)}... valid (${Object.values(body.verifiedCounts as Record<string, number>).reduce((a, b) => a + b, 0)} records restorable).`,
+        `Backup file is valid (${Object.values(body.verifiedCounts as Record<string, number>).reduce((a, b) => a + b, 0)} records ready to restore).`,
       );
-      onNotice('Backup recovery integrity verification passed.');
+      onNotice('Backup file check passed.');
     } else {
-      setVerifyResult(body?.message || 'Backup integrity verification failed.');
+      setVerifyResult(body?.message || 'Backup file check failed.');
     }
   };
 
@@ -549,10 +549,10 @@ export function BackupRecoveryPanel({
       <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
           <Database className="h-4 w-4 text-[#E2136E]" />
-          Full Tenant Database Backup Export
+          Download Full Backup
         </div>
         <p className="text-slate-600">
-          Exports all customers, applicants, service files, invoices, payments, double-entry journals, employees, commissions, partners, and configurations with SHA-256 tamper protection.
+          Saves a complete copy of all clients, files, invoices, staff, and settings.
         </p>
         <button
           type="button"
@@ -561,16 +561,13 @@ export function BackupRecoveryPanel({
           className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 font-semibold text-white hover:bg-[#c8105f] disabled:opacity-50"
         >
           <Download className="h-3.5 w-3.5" />
-          {busy ? 'Generating Snapshot...' : 'Export Backup Snapshot (JSON)'}
+          {busy ? 'Preparing Backup...' : 'Download Backup File'}
         </button>
 
         {snapshotInfo && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-[11px] text-emerald-900">
             <div className="flex items-center gap-1.5 font-bold">
-              <CheckCircle2 className="h-3.5 w-3.5" /> Snapshot Generated ({snapshotInfo.exportedAt})
-            </div>
-            <div className="mt-1 font-mono text-[10px]">
-              SHA-256: {snapshotInfo.checksumSha256}
+              <CheckCircle2 className="h-3.5 w-3.5" /> Backup Ready ({snapshotInfo.exportedAt})
             </div>
           </div>
         )}
@@ -579,14 +576,14 @@ export function BackupRecoveryPanel({
       <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
           <ShieldCheck className="h-4 w-4 text-emerald-600" />
-          Backup Recovery &amp; Integrity Verification
+          Check a Backup File
         </div>
         <p className="text-slate-600">
-          Upload any Fly Foreign `.json` backup snapshot to verify its SHA-256 checksum and record integrity before recovery.
+          Upload a Fly Foreign backup file to verify it is valid and safe to restore.
         </p>
         <label className="inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-4 font-semibold text-slate-800 hover:border-[#E2136E]">
           <Upload className="h-3.5 w-3.5 text-[#E2136E]" />
-          Verify Backup File Integrity
+          Check Backup File
           <input
             type="file"
             accept=".json,application/json"

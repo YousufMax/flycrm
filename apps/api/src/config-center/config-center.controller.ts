@@ -137,6 +137,41 @@ export class ConfigCenterController {
     );
   }
 
+  @Patch('documents/:templateId')
+  @RequirePermission('documents', PermissionAction.MANAGE)
+  updateDocumentTemplate(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('templateId') templateId: string,
+    @Body()
+    body: {
+      name?: string;
+      isRequired?: boolean;
+      isEnabled?: boolean;
+      maxSizeMb?: number;
+      country?: string | null;
+    },
+  ) {
+    return this.configService.updateDocumentTemplate(
+      req.user.tenantId,
+      req.user.userId,
+      templateId,
+      body,
+    );
+  }
+
+  @Delete('documents/:templateId')
+  @RequirePermission('documents', PermissionAction.MANAGE)
+  deleteDocumentTemplate(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('templateId') templateId: string,
+  ) {
+    return this.configService.deleteDocumentTemplate(
+      req.user.tenantId,
+      req.user.userId,
+      templateId,
+    );
+  }
+
   @Patch('categories/:id')
   @RequirePermission('organization', PermissionAction.MANAGE)
   updateCategoryDetails(

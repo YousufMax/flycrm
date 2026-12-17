@@ -56,9 +56,9 @@ function computeCatmullRom(points: Point2D[], segments = 24): Point2D[] {
 
 function formatCompactBdt(n: number): string {
   const abs = Math.abs(n);
-  if (abs >= 1_000_000) return `৳${(n / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `৳${(n / 1_000).toFixed(1)}k`;
-  return `৳${Math.round(n)}`;
+  if (abs >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return `${Math.round(n)}`;
 }
 
 export interface ContourLineChartProps {
@@ -545,14 +545,14 @@ export function ContourLineChart({
             <span className="h-2.5 w-2.5 rounded-full bg-[#2563eb]" />
             {topLabel}:{' '}
             <strong className="tabular-nums text-slate-900">
-              ৳{Math.round(totalTop).toLocaleString()}
+              {Math.round(totalTop).toLocaleString()}
             </strong>
           </span>
           <span className="inline-flex items-center gap-1.5 font-semibold text-slate-600">
             <span className="h-2.5 w-2.5 rounded-full bg-[#E2136E]" />
             {baseLabel}:{' '}
             <strong className="tabular-nums text-emerald-600">
-              ৳{Math.round(totalBase).toLocaleString()}
+              {Math.round(totalBase).toLocaleString()}
             </strong>
           </span>
         </div>
@@ -581,7 +581,7 @@ export function ContourLineChart({
                 {points[peakTopIdx]?.label}
               </span>
               <span className="text-sm font-extrabold tabular-nums text-[#2563eb]">
-                ৳{Math.round(points[peakTopIdx]?.top ?? 0).toLocaleString()}
+                {Math.round(points[peakTopIdx]?.top ?? 0).toLocaleString()}
               </span>
             </div>
           </button>
@@ -606,18 +606,18 @@ export function ContourLineChart({
                 {points[peakBaseIdx]?.label}
               </span>
               <span className="text-sm font-extrabold tabular-nums text-emerald-600">
-                ৳{Math.round(points[peakBaseIdx]?.base ?? 0).toLocaleString()}
+                {Math.round(points[peakBaseIdx]?.base ?? 0).toLocaleString()}
               </span>
             </div>
           </button>
 
           <div className="rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5">
             <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
-              Overall Efficiency Ratio
+              Profit Margin
             </div>
             <div className="mt-0.5 flex items-baseline justify-between gap-2">
               <span className="text-xs font-bold text-slate-700">
-                {points.length} Active Segments
+                {points.length} Categories
               </span>
               <span className="text-sm font-extrabold tabular-nums text-[#E2136E]">
                 {totalTop > 0 ? ((totalBase / totalTop) * 100).toFixed(1) : '0.0'}%
@@ -668,19 +668,19 @@ export function ContourLineChart({
               <div className="flex justify-between">
                 <span className="text-slate-500">{topLabel}:</span>
                 <span className="font-bold tabular-nums text-[#2563eb]">
-                  ৳{Math.round(hoveredPoint.top).toLocaleString()}
+                  {Math.round(hoveredPoint.top).toLocaleString()}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">{baseLabel}:</span>
                 <span className="font-bold tabular-nums text-emerald-600">
-                  ৳{Math.round(hoveredPoint.base).toLocaleString()}
+                  {Math.round(hoveredPoint.base).toLocaleString()}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">{spreadLabel}:</span>
                 <span className="font-semibold tabular-nums text-slate-700">
-                  ৳{Math.round(hoveredPoint.top - hoveredPoint.base).toLocaleString()}
+                  {Math.round(hoveredPoint.top - hoveredPoint.base).toLocaleString()}
                 </span>
               </div>
               <div className="flex justify-between border-t border-slate-100 pt-1">
@@ -723,12 +723,12 @@ export function ContourLineChart({
                 : 'border-slate-200 bg-white text-slate-600',
             )}
           >
-            Nodes
+            Labels
           </button>
 
           <div className="hidden items-center gap-2 text-slate-600 sm:flex">
             <Layers className="h-3.5 w-3.5 text-slate-400" />
-            <span className="text-[11px] font-medium">Wave Strata:</span>
+            <span className="text-[11px] font-medium">Layers:</span>
             <input
               type="range"
               min={4}
@@ -773,10 +773,10 @@ export function ContourLineChart({
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 px-6 py-4">
               <div>
                 <h4 className="text-sm font-extrabold text-slate-900">
-                  {title} — Live Breakdown &amp; What-If Simulator
+                  {title} — Data Breakdown
                 </h4>
                 <p className="text-[11px] text-slate-500">
-                  Click a row to pin on the contour graph, or adjust values to simulate revenue targets.
+                  Click a row to highlight it on the chart, or edit numbers to test targets.
                 </p>
               </div>
               <div className="flex items-center gap-2">
@@ -830,8 +830,8 @@ export function ContourLineChart({
                   <tr>
                     <th className="px-4 py-2.5 font-semibold">Segment</th>
                     <th className="px-4 py-2.5 font-semibold">Detail</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">{topLabel} (৳)</th>
-                    <th className="px-4 py-2.5 text-right font-semibold">{baseLabel} (৳)</th>
+                    <th className="px-4 py-2.5 text-right font-semibold">{topLabel}</th>
+                    <th className="px-4 py-2.5 text-right font-semibold">{baseLabel}</th>
                     <th className="px-4 py-2.5 text-right font-semibold">{spreadLabel}</th>
                     <th className="px-4 py-2.5 text-right font-semibold">Ratio</th>
                   </tr>
@@ -881,7 +881,7 @@ export function ContourLineChart({
                           />
                         </td>
                         <td className="px-4 py-2.5 text-right font-medium tabular-nums text-slate-600">
-                          ৳{Math.round(pt.top - pt.base).toLocaleString()}
+                          {Math.round(pt.top - pt.base).toLocaleString()}
                         </td>
                         <td className="px-4 py-2.5 text-right font-bold tabular-nums text-[#E2136E]">
                           {ratio}%

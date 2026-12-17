@@ -371,7 +371,7 @@ export class EmployeesController {
       tips.push(`You have ${myCases.length - completedCases} active file(s) in progress — closing them unlocks more commission.`);
     }
     if (pendingCommission > 0) {
-      tips.push(`৳${pendingCommission.toLocaleString()} commission is pending payout approval.`);
+      tips.push(`${pendingCommission.toLocaleString()} commission is pending payout approval.`);
     }
 
     const history = [

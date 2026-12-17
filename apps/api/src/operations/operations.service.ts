@@ -2053,13 +2053,25 @@ export class OperationsService {
     const buffer = Buffer.from(match[2], 'base64');
 
     const cleanDocType = input.documentType.trim().slice(0, 200);
-    // Look up matching DocumentTemplate for dynamic size & format rules
-    const matchingTemplate = await this.prisma.documentTemplate.findFirst({
-      where: {
-        tenantId,
-        name: { equals: cleanDocType, mode: 'insensitive' },
-      },
-    });
+    const baseDocName = cleanDocType.includes(' — ')
+      ? cleanDocType.split(' — ').slice(1).join(' — ').trim()
+      : cleanDocType;
+
+    // Look up matching DocumentTemplate for dynamic size & format rules (category-scoped first)
+    const matchingTemplate =
+      (await this.prisma.documentTemplate.findFirst({
+        where: {
+          tenantId,
+          category: { code: serviceCase.category },
+          name: { equals: baseDocName, mode: 'insensitive' },
+        },
+      })) ??
+      (await this.prisma.documentTemplate.findFirst({
+        where: {
+          tenantId,
+          name: { equals: baseDocName, mode: 'insensitive' },
+        },
+      }));
     const allowedMb = Math.min(
       50,
       Math.max(1, Number(input.maxSizeMb ?? matchingTemplate?.maxSizeMb ?? 2)),
