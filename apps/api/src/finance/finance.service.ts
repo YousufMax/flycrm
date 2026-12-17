@@ -506,7 +506,8 @@ export class FinanceService {
 
     const fs = await import('fs');
     const path = await import('path');
-    const dir = path.resolve(process.cwd(), 'uploads', 'payment-slips', tenantId);
+    const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
+    const dir = path.resolve(baseDir, 'uploads', 'payment-slips', tenantId);
     fs.mkdirSync(dir, { recursive: true });
     const ext = match[1].includes('pdf')
       ? 'pdf'
@@ -542,7 +543,8 @@ export class FinanceService {
     if (!invoice) throw new NotFoundException('Invoice not found');
     const fs = await import('fs');
     const path = await import('path');
-    const dir = path.resolve(process.cwd(), 'uploads', 'payment-slips', tenantId);
+    const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
+    const dir = path.resolve(baseDir, 'uploads', 'payment-slips', tenantId);
     const safeName = path.basename(fileName);
     const resolved = path.resolve(dir, safeName);
     if (!resolved.startsWith(dir + path.sep) || !fs.existsSync(resolved)) {

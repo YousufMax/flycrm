@@ -33,8 +33,10 @@ const ADMIN_CATEGORIES = new Set<string>([
   UserCategory.OFFICE_ADMIN,
 ]);
 
+const UPLOAD_BASE_DIR = process.env.VERCEL ? '/tmp' : process.cwd();
+
 export const DOCUMENTS_UPLOAD_ROOT = path.resolve(
-  process.cwd(),
+  UPLOAD_BASE_DIR,
   'uploads',
   'documents',
 );

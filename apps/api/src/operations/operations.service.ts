@@ -18,8 +18,10 @@ import {
   validateBinaryFileSignature,
 } from '../rbac/scope.util';
 
+const UPLOAD_BASE_DIR = process.env.VERCEL ? '/tmp' : process.cwd();
+
 export const CUSTOMER_PHOTOS_ROOT = path.resolve(
-  process.cwd(),
+  UPLOAD_BASE_DIR,
   'uploads',
   'customer-photos',
 );
@@ -2094,7 +2096,7 @@ export class OperationsService {
     );
 
     const docsDir = path.resolve(
-      process.cwd(),
+      UPLOAD_BASE_DIR,
       'uploads',
       'documents',
       tenantId,

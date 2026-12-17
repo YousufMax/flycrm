@@ -285,14 +285,19 @@ async function main() {
     },
   });
 
-  await prisma.userRoleAssignment.create({
-    data: {
-      userId: adminUser.id,
-      roleId: superAdminRole.id,
-      companyId: company.id,
-      branchId: branch.id,
-    },
+  const existingAdminRole = await prisma.userRoleAssignment.findFirst({
+    where: { userId: adminUser.id, roleId: superAdminRole.id },
   });
+  if (!existingAdminRole) {
+    await prisma.userRoleAssignment.create({
+      data: {
+        userId: adminUser.id,
+        roleId: superAdminRole.id,
+        companyId: company.id,
+        branchId: branch.id,
+      },
+    });
+  }
 
   const ownerPass = process.env.OWNER_ADMIN_PASSWORD ?? 'Yousuf5656';
   const ownerHash = await hashSecret(ownerPass);
