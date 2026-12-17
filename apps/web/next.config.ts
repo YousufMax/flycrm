@@ -7,6 +7,16 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  async rewrites() {
+    const backendOrigin =
+      process.env.BACKEND_API_ORIGIN ?? 'https://flyforeign-api.vercel.app';
+    return [
+      {
+        source: '/api/v1/:path*',
+        destination: `${backendOrigin}/api/v1/:path*`,
+      },
+    ];
+  },
   async headers() {
     return [
       {
