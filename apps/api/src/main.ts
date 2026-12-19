@@ -73,3 +73,4 @@ async function bootstrap() {
 }
 
 bootstrap();
+// Vercel serverless entrypoint
