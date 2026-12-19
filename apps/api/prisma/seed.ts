@@ -329,6 +329,36 @@ async function main() {
     });
   }
 
+  const infoAdminPass = process.env.INFO_ADMIN_PASSWORD ?? 'superadmin123';
+  const infoAdminHash = await hashSecret(infoAdminPass);
+  const infoAdminUser = await prisma.user.upsert({
+    where: { tenantId_email: { tenantId: tenant.id, email: 'admin@flyforeign.info' } },
+    update: { passwordHash: infoAdminHash, isActive: true, isSuspended: false },
+    create: {
+      tenantId: tenant.id,
+      username: 'admin_flyforeign',
+      email: 'admin@flyforeign.info',
+      passwordHash: infoAdminHash,
+      category: UserCategory.SUPER_ADMIN,
+      isActive: true,
+    },
+  });
+
+  const existingInfoRole = await prisma.userRoleAssignment.findFirst({
+    where: { userId: infoAdminUser.id, roleId: ownerRoleId },
+  });
+  if (!existingInfoRole) {
+    await prisma.userRoleAssignment.create({
+      data: {
+        userId: infoAdminUser.id,
+        roleId: ownerRoleId,
+        companyId: company.id,
+        branchId: branch.id,
+        reason: 'Super Admin owner assignment',
+      },
+    });
+  }
+
   const existingOwnerSuperAdmin = await prisma.userRoleAssignment.findFirst({
     where: { userId: ownerUser.id, roleId: superAdminRole.id },
   });
