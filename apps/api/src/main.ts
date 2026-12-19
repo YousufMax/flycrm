@@ -6,7 +6,7 @@ import { json, urlencoded } from 'express';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 
-async function bootstrap() {
+export async function createConfiguredApp() {
   const app = await NestFactory.create(AppModule);
   const httpAdapter = app.getHttpAdapter();
   const instance = httpAdapter?.getInstance?.();
@@ -68,9 +68,15 @@ async function bootstrap() {
     SwaggerModule.setup('api/docs', app, document);
   }
 
+  return app;
+}
+
+async function bootstrap() {
+  const app = await createConfiguredApp();
   const port = Number(process.env.PORT ?? process.env.APP_PORT ?? 4000);
   await app.listen(port, '0.0.0.0');
 }
 
-bootstrap();
-// Vercel serverless entrypoint
+if (!process.env.VERCEL) {
+  bootstrap();
+}
