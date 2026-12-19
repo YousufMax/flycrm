@@ -552,4 +552,180 @@ export class FinanceService {
     }
     return resolved;
   }
+
+  async saveJournalReceipt(
+    tenantId: string,
+    companyId: string,
+    actorId: string,
+    entryId: string,
+    entryNumber: string,
+    dataUrl: string,
+    originalFileName?: string,
+  ) {
+    if (!dataUrl || typeof dataUrl !== 'string') {
+      throw new BadRequestException('Receipt file data is required.');
+    }
+    const match = /^data:(application\/pdf|image\/jpeg|image\/jpg|image\/png|image\/webp);base64,([A-Za-z0-9+/=\s]+)$/i.exec(
+      dataUrl.trim(),
+    );
+    if (!match) {
+      throw new BadRequestException('Receipt must be PDF, JPG, PNG, or WEBP.');
+    }
+    const rawMime = match[1].toLowerCase();
+    const mimeType = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
+    const buf = Buffer.from(match[2].replace(/\s+/g, ''), 'base64');
+    if (buf.length === 0) {
+      throw new BadRequestException('Receipt file is empty.');
+    }
+    if (buf.length > 10 * 1024 * 1024) {
+      throw new BadRequestException('Receipt file must be 10 MB or smaller.');
+    }
+
+    const fs = await import('fs');
+    const path = await import('path');
+    const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
+    const dir = path.resolve(baseDir, 'uploads', 'journal-receipts', tenantId);
+    fs.mkdirSync(dir, { recursive: true });
+
+    const ext = mimeType.includes('pdf')
+      ? 'pdf'
+      : mimeType.includes('png')
+        ? 'png'
+        : mimeType.includes('webp')
+          ? 'webp'
+          : 'jpg';
+    const safePrefix = (entryNumber || 'JE').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'JE';
+    const storageFileName = `${safePrefix}-${Date.now()}.${ext}`;
+    const fullPath = path.join(dir, storageFileName);
+    fs.writeFileSync(fullPath, buf);
+
+    const safeDisplayName = path.basename((originalFileName || storageFileName).trim()).slice(0, 180) || storageFileName;
+    const storageKey = `journal-receipts/${tenantId}/${storageFileName}`;
+
+    // Soft-replace any previous receipt on the same entry
+    await this.prisma.documentRecord.updateMany({
+      where: {
+        tenantId,
+        ownerType: 'JOURNAL_ENTRY',
+        ownerId: entryId,
+        isTrashed: false,
+      },
+      data: {
+        isTrashed: true,
+        trashedAt: new Date(),
+        trashedById: actorId,
+      },
+    });
+
+    const doc = await this.prisma.documentRecord.create({
+      data: {
+        tenantId,
+        companyId,
+        ownerType: 'JOURNAL_ENTRY',
+        ownerId: entryId,
+        documentType: 'RECEIPT',
+        fileName: safeDisplayName,
+        mimeType,
+        fileSizeBytes: buf.length,
+        storageKey,
+        uploadedById: actorId,
+        reviewStatus: 'UPLOADED',
+      },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'JOURNAL_RECEIPT_UPLOADED',
+      entityType: 'JournalEntry',
+      entityId: entryId,
+      afterJson: {
+        documentId: doc.id,
+        fileName: doc.fileName,
+        mimeType: doc.mimeType,
+        fileSizeBytes: doc.fileSizeBytes,
+        storageKey: doc.storageKey,
+      },
+    });
+
+    return {
+      id: doc.id,
+      fileName: doc.fileName,
+      mimeType: doc.mimeType,
+      fileSizeBytes: doc.fileSizeBytes,
+      url: `/api/v1/finance/journals/${entryId}/receipt`,
+    };
+  }
+
+  async attachReceiptsToJournals<T extends { id: string }>(
+    tenantId: string,
+    entries: T[],
+  ) {
+    if (!entries.length) return entries.map((e) => ({ ...e, receipt: null }));
+    const ids = entries.map((e) => e.id);
+    const docs = await this.prisma.documentRecord.findMany({
+      where: {
+        tenantId,
+        ownerType: 'JOURNAL_ENTRY',
+        ownerId: { in: ids },
+        isTrashed: false,
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        id: true,
+        ownerId: true,
+        fileName: true,
+        mimeType: true,
+        fileSizeBytes: true,
+      },
+    });
+    const byEntry = new Map<
+      string,
+      { id: string; fileName: string; mimeType: string; fileSizeBytes: number; url: string }
+    >();
+    for (const d of docs) {
+      if (!byEntry.has(d.ownerId)) {
+        byEntry.set(d.ownerId, {
+          id: d.id,
+          fileName: d.fileName,
+          mimeType: d.mimeType,
+          fileSizeBytes: d.fileSizeBytes,
+          url: `/api/v1/finance/journals/${d.ownerId}/receipt`,
+        });
+      }
+    }
+    return entries.map((e) => ({
+      ...e,
+      receipt: byEntry.get(e.id) ?? null,
+    }));
+  }
+
+  async getJournalReceiptFile(tenantId: string, entryId: string) {
+    const doc = await this.prisma.documentRecord.findFirst({
+      where: {
+        tenantId,
+        ownerType: 'JOURNAL_ENTRY',
+        ownerId: entryId,
+        isTrashed: false,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!doc) {
+      throw new NotFoundException('Receipt not found for this entry.');
+    }
+    const fs = await import('fs');
+    const path = await import('path');
+    const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
+    const dir = path.resolve(baseDir, 'uploads', 'journal-receipts', tenantId);
+    const safeName = path.basename(doc.storageKey);
+    const resolved = path.resolve(dir, safeName);
+    if (!resolved.startsWith(dir + path.sep) || !fs.existsSync(resolved)) {
+      throw new NotFoundException('Receipt file is missing from storage.');
+    }
+    return {
+      filePath: resolved,
+      fileName: doc.fileName,
+      mimeType: doc.mimeType,
+    };
+  }
 }

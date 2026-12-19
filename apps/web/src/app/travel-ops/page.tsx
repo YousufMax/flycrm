@@ -34,6 +34,8 @@ import {
   getCustodyState,
 } from '@/components/ui/custody-badge';
 import { amountToWords } from '@/lib/number-to-words';
+import { buildWhatsAppUrl } from '@/lib/whatsapp';
+import { WebcamCaptureModal } from '@/components/ui/WebcamCaptureModal';
 import {
   buildCode39Bars,
   downloadCustodyBarcodeStickerPdf,
@@ -41,11 +43,17 @@ import {
 } from '@/lib/service-file-pdf';
 import {
   AlertTriangle,
+  Camera,
   CheckCircle2,
   ClipboardList,
+  PieChart,
   Clock,
   Coins,
+  Download,
+  Eye,
+  FileText,
   FileUp,
+  ImagePlus,
   MessageCircle,
   MoreHorizontal,
   PackageCheck,
@@ -65,22 +73,13 @@ const API_BASE =
 const APPLICATION_STAGES = [
   'NEW',
   'DOCUMENTS_PENDING',
-  'DOCUMENTS_SUBMITTED',
-  'UNDER_VERIFICATION',
-  'APPROVED',
   'IN_PROCESS',
-  'BIOMETRIC_SCHEDULED',
   'EMBASSY_SUBMITTED',
-  'PROCESSING',
-  'DECISION_RECEIVED',
-  'PASSPORT_READY_FOR_DELIVERY',
-  'DELIVERED',
-  'COMPLETED',
   'ON_HOLD',
-  'ADDITIONAL_DOCUMENTS_REQUIRED',
-  'CANCELLED',
+  'APPROVED',
+  'DELIVERED',
   'REJECTED',
-  'CLOSED',
+  'CANCELLED',
 ];
 
 const APPLICATION_COUNTRIES = [
@@ -216,6 +215,7 @@ interface ServiceCaseRow {
     officeHoldsDocs: boolean;
     deliveredDate?: string | null;
     deliveryMethod?: string | null;
+    receivedPhotoUrl?: string | null;
     deliveryPhotoUrl?: string | null;
     receiverName?: string | null;
     receiverPhone?: string | null;
@@ -224,10 +224,39 @@ interface ServiceCaseRow {
 
 function formatElapsed(isoDate: string): string {
   const diffMs = Math.max(0, Date.now() - new Date(isoDate).getTime());
-  const hrs = Math.floor(diffMs / 3_600_000);
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 1) return 'Now';
+  if (mins < 60) return `${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h`;
   const days = Math.floor(hrs / 24);
-  if (days > 0) return `${days}d ${hrs % 24}h`;
-  return `${hrs}h`;
+  if (days < 14) return `${days}d`;
+  const weeks = Math.floor(days / 7);
+  if (days < 60) return `${weeks}w`;
+  return `${Math.floor(days / 30)}mo`;
+}
+
+function getAgeTone(isoDate: string, status: string): string {
+  const norm = status.trim().toUpperCase().replace(/\s+/g, '_');
+  if (['APPROVED', 'DELIVERED', 'COMPLETED', 'CLOSED', 'CANCELLED', 'REJECTED'].includes(norm)) {
+    return 'bg-slate-100 text-slate-500';
+  }
+  const days = Math.floor(Math.max(0, Date.now() - new Date(isoDate).getTime()) / 86_400_000);
+  if (days >= 7) return 'bg-rose-50 text-rose-700 ring-1 ring-inset ring-rose-200/70';
+  if (days >= 3) return 'bg-amber-50 text-amber-700 ring-1 ring-inset ring-amber-200/70';
+  return 'bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200/70';
+}
+
+function formatCreatedTooltip(isoDate: string): string {
+  const d = new Date(isoDate);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString('en-GB', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  });
 }
 
 function formatEnumLabel(val: string): string {
@@ -251,6 +280,7 @@ function TravelOpsInner() {
   const [cases, setCases] = useState<ServiceCaseRow[]>([]);
   const [activeCat, setActiveCat] = useState<string>(urlCat || 'ALL');
   const [tableSearch, setTableSearch] = useState('');
+  const [showCharts, setShowCharts] = useState(false);
   const [showCreate, setShowCreate] = useState(false);
   const [autoFilledDetail, setAutoFilledDetail] = useState<AutoFilledCustomerDetail | null>(null);
   const [showAddClient, setShowAddClient] = useState(false);
@@ -332,8 +362,11 @@ function TravelOpsInner() {
   const [officeHoldsDocs, setOfficeHoldsDocs] = useState(true);
   const [deliveryMethod, setDeliveryMethod] = useState('OFFICE_PICKUP');
   const [customDeliveryMethod, setCustomDeliveryMethod] = useState('');
+  const [receivedPhotoDataUrl, setReceivedPhotoDataUrl] = useState<string | null>(null);
+  const [savedReceivedPhotoUrl, setSavedReceivedPhotoUrl] = useState<string | null>(null);
   const [deliveryPhotoDataUrl, setDeliveryPhotoDataUrl] = useState<string | null>(null);
   const [savedCustodyPhotoUrl, setSavedCustodyPhotoUrl] = useState<string | null>(null);
+  const [cameraTarget, setCameraTarget] = useState<'RECEIVED' | 'DELIVERED' | null>(null);
   const [custodyMarkDelivered, setCustodyMarkDelivered] = useState(false);
   const [custodyReceiverName, setCustodyReceiverName] = useState('');
   const [custodyReceiverPhone, setCustodyReceiverPhone] = useState('');
@@ -351,7 +384,11 @@ function TravelOpsInner() {
   const [docsModalError, setDocsModalError] = useState<string | null>(null);
   const [docsModalNotice, setDocsModalNotice] = useState<string | null>(null);
   const [customDocType, setCustomDocType] = useState('');
+  const [customDocMaxMb, setCustomDocMaxMb] = useState<number>(5);
+  const [docsTab, setDocsTab] = useState<'FILES' | 'UPLOAD'>('FILES');
   const [previewDoc, setPreviewDoc] = useState<CaseDocumentItem | null>(null);
+  const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   // 2-Copy Print Modal
   const [printCase, setPrintCase] = useState<ServiceCaseRow | null>(null);
@@ -703,8 +740,11 @@ function TravelOpsInner() {
       setStatusNote('');
       setCustomerNote('');
       setNextFollowUpAt('');
-      setNotice(`Application ${statusCase.caseCode} moved to ${resolvedStatus}.`);
+      setNotice(`Application ${statusCase.caseCode} moved to ${formatEnumLabel(resolvedStatus)}.`);
       await loadAll();
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.message ?? 'Failed to update status. Please try again.');
     }
   };
 
@@ -714,7 +754,7 @@ function TravelOpsInner() {
     setCustodyName(existing?.applicantName || c.customer?.fullName || '');
     setCustodyPassport(existing?.passportNumber ?? '');
     setOfficeHoldsPassport(existing ? Boolean(existing.officeHoldsPassport) : true);
-    setOfficeHoldsDocs(existing ? Boolean(existing.officeHoldsDocs) : true);
+    setOfficeHoldsDocs(false);
     const dm = existing?.deliveryMethod || 'OFFICE_PICKUP';
     if (dm === 'OFFICE_PICKUP' || dm === 'COURIER' || dm === 'BY_HAND') {
       setDeliveryMethod(dm);
@@ -723,6 +763,8 @@ function TravelOpsInner() {
       setDeliveryMethod('__CUSTOM__');
       setCustomDeliveryMethod(dm);
     }
+    setReceivedPhotoDataUrl(null);
+    setSavedReceivedPhotoUrl(existing?.receivedPhotoUrl ?? null);
     setDeliveryPhotoDataUrl(null);
     setSavedCustodyPhotoUrl(existing?.deliveryPhotoUrl ?? null);
     setCustodyMarkDelivered(Boolean(existing?.deliveredDate));
@@ -758,12 +800,16 @@ function TravelOpsInner() {
             applicantName: custodyName.trim(),
             passportNumber: custodyPassport.trim() || undefined,
             passportReceived: officeHoldsPassport,
-            docsReceivedInOffice: officeHoldsDocs,
+            docsReceivedInOffice: false,
             officeHoldsPassport,
-            officeHoldsDocs,
-            deliveryRequired: resolvedDelivery !== 'OFFICE_PICKUP',
+            officeHoldsDocs: false,
+            deliveryRequired: custodyMarkDelivered && resolvedDelivery !== 'OFFICE_PICKUP',
             deliveryMethod: resolvedDelivery,
-            deliveryPhotoDataUrl: deliveryPhotoDataUrl || undefined,
+            receivedPhotoDataUrl: receivedPhotoDataUrl || undefined,
+            deliveryPhotoDataUrl:
+              custodyMarkDelivered && deliveryPhotoDataUrl
+                ? deliveryPhotoDataUrl
+                : undefined,
             markDelivered: custodyMarkDelivered,
             receiverName: custodyMarkDelivered
               ? custodyReceiverName.trim() || undefined
@@ -777,6 +823,8 @@ function TravelOpsInner() {
       if (res.ok) {
         const saved = await res.json();
         setLatestBarcode(saved.barcodeCode);
+        setSavedReceivedPhotoUrl(saved.receivedPhotoUrl ?? savedReceivedPhotoUrl);
+        setReceivedPhotoDataUrl(null);
         setSavedCustodyPhotoUrl(saved.deliveryPhotoUrl ?? savedCustodyPhotoUrl);
         setDeliveryPhotoDataUrl(null);
         const msg = `Custody saved & barcode verified (${saved.barcodeCode}).`;
@@ -813,7 +861,12 @@ function TravelOpsInner() {
       setDocsModalError(null);
       setDocsModalNotice(null);
       setCustomDocType('');
+      setDocsTab('FILES');
       setPreviewDoc(null);
+      setPreviewBlobUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
     }
     try {
       const res = await fetch(`${API_BASE}/operations/cases/${c.id}/documents`, {
@@ -879,6 +932,7 @@ function TravelOpsInner() {
           setNotice(msg);
           setDocsModalNotice(msg);
           setCustomDocType('');
+          setDocsTab('FILES');
           await openDocsDrawer(docsCase, true);
         } else {
           const data = await res.json().catch(() => ({}));
@@ -895,6 +949,46 @@ function TravelOpsInner() {
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const openDocPreview = async (doc: CaseDocumentItem) => {
+    setPreviewDoc(doc);
+    setPreviewLoading(true);
+    setDocsModalError(null);
+    setPreviewBlobUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    try {
+      const res = await fetch(`${API_BASE}/documents/${doc.id}/file`, {
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        setDocsModalError('Could not load document preview.');
+        setPreviewDoc(null);
+        return;
+      }
+      const blob = await res.blob();
+      setPreviewBlobUrl(URL.createObjectURL(blob));
+    } catch {
+      setDocsModalError('Failed to open document preview.');
+      setPreviewDoc(null);
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const closeDocPreview = () => {
+    setPreviewBlobUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setPreviewDoc(null);
+  };
+
+  const closeDocsModal = () => {
+    closeDocPreview();
+    setDocsCase(null);
   };
 
   const handleUpdateDocReviewStatus = async (docId: string, reviewStatus: string) => {
@@ -1061,13 +1155,13 @@ function TravelOpsInner() {
   const pageCatDef = categories.find((c) => c.code === activeCat);
 
   return (
-    <AppShell title={activeCat === 'ALL' ? 'Services & Client Files' : pageCatDef?.name ?? formatEnumLabel(activeCat)}>
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4 print:hidden">
+    <AppShell title={activeCat === 'ALL' ? 'Service Files' : pageCatDef?.name ?? formatEnumLabel(activeCat)}>
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-4 print:hidden">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
             <Plane className="h-6 w-6 text-[#E2136E]" />
             {activeCat === 'ALL'
-              ? 'Services & Client Files'
+              ? 'Service Files'
               : pageCatDef?.name ?? formatEnumLabel(activeCat)}
           </h1>
         </div>
@@ -1075,7 +1169,7 @@ function TravelOpsInner() {
         <div className="flex flex-wrap items-center gap-2">
           <Link
             href="/crm/new"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#E2136E] bg-white px-4 text-xs font-semibold text-[#E2136E] shadow-sm hover:bg-pink-50"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-[#E2136E]/40 hover:text-[#E2136E]"
           >
             <UserPlus className="h-3.5 w-3.5" />
             Add Client
@@ -1083,10 +1177,10 @@ function TravelOpsInner() {
           <button
             type="button"
             onClick={() => setShowCreate(true)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-[#c8105f]"
           >
             <Plus className="h-3.5 w-3.5" />
-            New Service File
+            New File
           </button>
         </div>
       </div>
@@ -1142,18 +1236,90 @@ function TravelOpsInner() {
         </div>
       </div>
 
-      {/* Pipeline & Sales Donut Charts */}
-      {visibleCases.length > 0 && (
+      {/* Apple-Model Single-Line Toolbar */}
+      <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200 bg-white p-2.5 shadow-sm print:hidden">
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+          <input
+            type="text"
+            value={tableSearch}
+            onChange={(e) => setTableSearch(e.target.value)}
+            placeholder="Search client, ID or phone..."
+            className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs text-slate-800 outline-none focus:border-[#E2136E] focus:bg-white"
+          />
+        </div>
+        <select
+          aria-label="Filter by Service"
+          value={activeCat}
+          onChange={(e) => {
+            const val = e.target.value;
+            setActiveCat(val);
+            if (val !== 'ALL') setCategory(val);
+          }}
+          className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 outline-none focus:border-[#E2136E]"
+        >
+          <option value="ALL">All Services ({cases.length})</option>
+          {categories.map((cat) => (
+            <option key={cat.id} value={cat.code}>
+              {cat.name}
+            </option>
+          ))}
+        </select>
+        {branches.length > 0 && (
+          <select
+            aria-label="Filter by Branch"
+            value={branchFilter}
+            onChange={(e) => setBranchFilter(e.target.value)}
+            className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 outline-none focus:border-[#E2136E]"
+          >
+            <option value="ALL">All Branches</option>
+            {branches.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name} ({b.code})
+              </option>
+            ))}
+          </select>
+        )}
+        <select
+          aria-label="Filter by Passport Status"
+          value={custodyFilter}
+          onChange={(e) => setCustodyFilter(e.target.value)}
+          className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 outline-none focus:border-[#E2136E]"
+        >
+          <option value="ALL">Passport Status</option>
+          <option value="PASSPORT_IN_OFFICE">Passport In Office</option>
+          <option value="DOCS_IN_OFFICE">Docs In Office</option>
+          <option value="DELIVERED">Passport Delivered</option>
+          <option value="NOT_IN_OFFICE">Not With Office</option>
+        </select>
+        {visibleCases.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowCharts((v) => !v)}
+            className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+              showCharts
+                ? 'border-[#E2136E] bg-pink-50 text-[#E2136E]'
+                : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900'
+            }`}
+          >
+            <PieChart className="h-3.5 w-3.5" />
+            {showCharts ? 'Hide Charts' : 'Charts'}
+          </button>
+        )}
+      </div>
+
+      {/* Optional Pipeline & Sales Donut Charts */}
+      {showCharts && visibleCases.length > 0 && (
         <div className="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-2 print:hidden">
           <InteractiveDonutCard
-            title="Sector Sales Revenue"
+            title="Revenue by Service"
             totalLabel="Total Selling"
             size={180}
             strokeWidth={22}
             data={sectorSalesDonut}
           />
           <InteractiveDonutCard
-            title="Files by Processing Stage"
+            title="Files by Stage"
             totalLabel="Total Files"
             valuePrefix=""
             size={180}
@@ -1162,80 +1328,6 @@ function TravelOpsInner() {
           />
         </div>
       )}
-
-      {/* Dedicated Sector Tabs & Quick Search */}
-      <div className="mb-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between print:hidden">
-        <div className="flex gap-1.5 overflow-x-auto pb-1 md:flex-wrap md:overflow-visible">
-          <button
-            type="button"
-            onClick={() => setActiveCat('ALL')}
-            className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-              activeCat === 'ALL'
-                ? 'bg-[#E2136E] text-white shadow-sm'
-                : 'border border-slate-200 bg-white text-slate-600 hover:border-slate-300'
-            }`}
-          >
-            All Sectors ({cases.length})
-          </button>
-          {categories.map((cat) => (
-            <button
-              key={cat.id}
-              type="button"
-              onClick={() => {
-                setActiveCat(cat.code);
-                setCategory(cat.code);
-              }}
-              className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                activeCat === cat.code
-                  ? 'bg-[#E2136E] text-white shadow-sm'
-                  : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
-              }`}
-            >
-              {cat.name}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {branches.length > 0 && (
-            <select
-              aria-label="Filter by Branch"
-              value={branchFilter}
-              onChange={(e) => setBranchFilter(e.target.value)}
-              className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-sm outline-none focus:border-[#E2136E]"
-            >
-              <option value="ALL">All Branches</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.name} ({b.code})
-                </option>
-              ))}
-            </select>
-          )}
-          <select
-            aria-label="Filter by Passport Custody"
-            value={custodyFilter}
-            onChange={(e) => setCustodyFilter(e.target.value)}
-            className="h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 shadow-sm outline-none focus:border-[#E2136E]"
-          >
-            <option value="ALL">All Custody Status</option>
-            <option value="PASSPORT_IN_OFFICE">Passport In Office</option>
-            <option value="DOCS_IN_OFFICE">Docs In Office</option>
-            <option value="DELIVERED">Passport Delivered</option>
-            <option value="NOT_IN_OFFICE">Not With Office</option>
-          </select>
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="text"
-              value={tableSearch}
-              onChange={(e) => setTableSearch(e.target.value)}
-              placeholder="Search case, client, branch..."
-              className="h-9 w-full rounded-xl border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-800 shadow-sm outline-none focus:border-[#E2136E]"
-            />
-          </div>
-        </div>
-      </div>
 
       {notice && (
         <div className="mb-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-800 print:hidden">
@@ -1771,11 +1863,11 @@ function TravelOpsInner() {
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>
-              <th className="px-4 py-3 font-semibold">App / Order ID</th>
-              <th className="px-4 py-3 font-semibold">Customer</th>
-              <th className="px-4 py-3 font-semibold">Sector &amp; Country</th>
-              <th className="px-4 py-3 font-semibold">Processing Age</th>
-              <th className="px-4 py-3 font-semibold">Selling / Margin</th>
+              <th className="px-4 py-3 font-semibold">ID</th>
+              <th className="px-4 py-3 font-semibold">Client</th>
+              <th className="px-4 py-3 font-semibold">Service</th>
+              <th className="px-4 py-3 font-semibold">Age</th>
+              <th className="px-4 py-3 font-semibold">Amount</th>
               <th className="px-4 py-3 font-semibold">Stage</th>
               <th className="px-4 py-3 font-semibold text-right">Actions</th>
             </tr>
@@ -1812,36 +1904,36 @@ function TravelOpsInner() {
                 const openUpward = rowIdx >= visibleCases.length - 2 && visibleCases.length > 2;
                 return (
                   <tr key={c.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3">
-                      <div className="tabular-nums font-bold tracking-tight text-[#E2136E]">
+                    <td className="px-4 py-3.5 align-middle">
+                      <div className="font-mono text-[11.5px] font-bold tracking-tight text-[#E2136E] tabular-nums">
                         {c.caseCode}
                       </div>
-                      <div className="tabular-nums text-[10px] font-medium text-slate-500">
-                        {c.orderCode} ({formatEnumLabel(c.applicationType)})
+                      <div className="mt-0.5 text-[10.5px] font-medium text-slate-400">
+                        {formatEnumLabel(c.applicationType)}
                       </div>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3.5 align-middle">
                       <Link
                         href={`/crm/${c.customer.id}`}
                         prefetch={false}
-                        className="font-semibold text-slate-900 hover:text-[#E2136E]"
+                        className="font-semibold capitalize text-slate-900 transition hover:text-[#E2136E]"
                       >
                         {c.customer?.fullName}
                       </Link>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums text-[10px] font-medium text-slate-500">
-                        <span>{c.customer?.customerCode}</span>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10.5px] text-slate-400 tabular-nums">
+                        <span>{c.customer?.phone || c.customer?.customerCode}</span>
                         {c.branchCode && (
-                          <span className="rounded border border-[#E2136E]/20 bg-pink-50 px-1.5 py-0.2 font-mono text-[9px] font-bold text-[#E2136E]">
+                          <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[9.5px] font-semibold text-slate-600">
                             {c.branchCode}
                           </span>
                         )}
                       </div>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3.5 align-middle">
                       <div className="font-semibold text-slate-800">
                         {formatEnumLabel(c.category)}
                       </div>
-                      <div className="text-[11px] text-slate-500">
+                      <div className="mt-0.5 text-[11px] text-slate-400">
                         {c.category === 'AIR_TICKET' &&
                         Array.isArray((c.details as { flightLegs?: Array<{ from: string; to: string }> } | undefined)?.flightLegs)
                           ? (c.details as { flightLegs: Array<{ from: string; to: string }> }).flightLegs
@@ -1850,20 +1942,23 @@ function TravelOpsInner() {
                           : c.destination ?? 'Global'}
                       </div>
                     </td>
-                    <td className="px-4 py-3">
-                      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 tabular-nums text-[11px] font-semibold text-slate-700">
-                        <Clock className="h-3 w-3 text-[#E2136E]" />
+                    <td className="px-4 py-3.5 align-middle">
+                      <span
+                        title={`Created ${formatCreatedTooltip(c.createdAt)}`}
+                        className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold tabular-nums ${getAgeTone(c.createdAt, c.status)}`}
+                      >
+                        <Clock className="h-3 w-3 opacity-80" />
                         {formatElapsed(c.createdAt)}
                       </span>
                     </td>
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3.5 align-middle">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-slate-900">
+                        <span className="font-bold tabular-nums text-slate-900">
                           {selling.toLocaleString()}
                         </span>
                         {selling > 0 && (
                           <span
-                            className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold tabular-nums ${
                               due === 0
                                 ? 'bg-emerald-50 text-emerald-700'
                                 : adv > 0
@@ -1875,8 +1970,8 @@ function TravelOpsInner() {
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] font-bold text-emerald-600">
-                        Margin: {margin.toLocaleString()}
+                      <div className="mt-0.5 text-[10.5px] font-medium tabular-nums text-emerald-600/90">
+                        Profit {margin.toLocaleString()}
                       </div>
                     </td>
                     <td className="px-4 py-3">
@@ -1908,7 +2003,7 @@ function TravelOpsInner() {
                           }}
                           className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
                         >
-                          <ClipboardList className="h-3 w-3" /> Timeline
+                          <ClipboardList className="h-3 w-3" /> Status
                         </button>
                         <button
                           type="button"
@@ -1938,7 +2033,7 @@ function TravelOpsInner() {
                               onClick={() => setOpenRowMenuId(null)}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-semibold text-[#E2136E] hover:bg-pink-50"
                             >
-                              <Users className="h-3.5 w-3.5" /> Open Client Profile
+                              <Users className="h-3.5 w-3.5" /> Client Profile
                             </Link>
                             <button
                               type="button"
@@ -1948,7 +2043,7 @@ function TravelOpsInner() {
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                             >
-                              <Coins className="h-3.5 w-3.5 text-slate-500" /> Edit Price &amp; Commission
+                              <Coins className="h-3.5 w-3.5 text-slate-500" /> Price &amp; Commission
                             </button>
                             <button
                               type="button"
@@ -1958,7 +2053,7 @@ function TravelOpsInner() {
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                             >
-                              <PackageCheck className="h-3.5 w-3.5 text-slate-500" /> Passport Custody
+                              <PackageCheck className="h-3.5 w-3.5 text-slate-500" /> Passport
                             </button>
                             <button
                               type="button"
@@ -1968,7 +2063,7 @@ function TravelOpsInner() {
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                             >
-                              <Printer className="h-3.5 w-3.5 text-slate-500" /> 2-Copy Print
+                              <Printer className="h-3.5 w-3.5 text-slate-500" /> Print Receipt
                             </button>
                             <button
                               type="button"
@@ -1978,7 +2073,7 @@ function TravelOpsInner() {
                               }}
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-semibold text-rose-600 hover:bg-rose-50"
                             >
-                              <Trash2 className="h-3.5 w-3.5" /> Delete File
+                              <Trash2 className="h-3.5 w-3.5" /> Delete
                             </button>
                           </div>
                         )}
@@ -2042,29 +2137,69 @@ function TravelOpsInner() {
         </div>
       )}
 
-      {/* 2 MB Checklist Document Upload Modal */}
-      {docsCase && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden">
-          <div className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+      {/* Clean Apple-Model Documents Modal */}
+      {docsCase && (() => {
+        const currentFiles = caseDocs.filter((d) => d.isCurrentVersion !== false);
+        return (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs print:hidden"
+          onClick={closeDocsModal}
+        >
+          <div
+            className="flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">
-                  Document Checklist (Max 2 MB/file) — {docsCase.caseCode}
+                  Documents — {docsCase.caseCode}
                 </h3>
-                <p className="text-[11px] text-slate-500">
-                  {formatEnumLabel(docsCase.category)} • {docsCase.destination ?? 'All Countries'}
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  {docsCase.customer?.fullName} • {formatEnumLabel(docsCase.category)}
                 </p>
               </div>
               <button
                 type="button"
                 aria-label="Close"
-                onClick={() => setDocsCase(null)}
-                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                onClick={closeDocsModal}
+                className="rounded-full p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex-1 space-y-4 overflow-y-auto p-6 text-xs">
+
+            {/* Clean 2-Tab Switch */}
+            <div className="flex items-center gap-1 border-b border-slate-100 bg-slate-50/70 px-6 py-2">
+              <button
+                type="button"
+                onClick={() => setDocsTab('FILES')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
+                  docsTab === 'FILES'
+                    ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200/70'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <FileText className="h-3.5 w-3.5" />
+                Files ({currentFiles.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  closeDocPreview();
+                  setDocsTab('UPLOAD');
+                }}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-bold transition ${
+                  docsTab === 'UPLOAD'
+                    ? 'bg-white text-slate-900 shadow-sm ring-1 ring-slate-200/70'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                <FileUp className="h-3.5 w-3.5" />
+                Upload
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-6 text-xs">
               {docsModalError && (
                 <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
                   {docsModalError}
@@ -2075,233 +2210,257 @@ function TravelOpsInner() {
                   {docsModalNotice}
                 </div>
               )}
-              {loadingDocs && (
-                <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-3 text-center text-xs font-semibold text-slate-500">
-                  Loading uploaded documents...
-                </div>
-              )}
-              {!loadingDocs && caseDocs.length === 0 && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2.5 text-xs text-amber-800">
-                  No active uploaded files found for <strong>{docsCase.caseCode}</strong>. Upload files using the checklist below or add a custom document.
-                </div>
-              )}
-              {caseDocs.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-700">
-                    Uploaded Documents ({caseDocs.length})
-                  </div>
-                  <div className="grid grid-cols-1 gap-2">
-                    {caseDocs.map((d) => (
-                      <div
-                        key={d.id}
-                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2"
+
+              {docsTab === 'FILES' && (
+                <>
+                  {loadingDocs ? (
+                    <div className="py-12 text-center text-xs font-semibold text-slate-400">
+                      Loading files...
+                    </div>
+                  ) : currentFiles.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-200 bg-slate-50/50 py-10 text-center">
+                      <FileText className="h-8 w-8 text-slate-300" />
+                      <div>
+                        <div className="font-bold text-slate-700">No files uploaded yet</div>
+                        <p className="mt-0.5 text-[11px] text-slate-400">
+                          Upload documents for this service file to view or download them here.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setDocsTab('UPLOAD')}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-bold text-white hover:bg-[#c8105f]"
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 font-bold text-slate-900">
-                            <span className="truncate">{d.documentType}</span>
-                            <span className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-slate-700 border border-slate-200">
-                              v{d.version ?? 1}
-                            </span>
-                            {d.isCurrentVersion === false && (
-                              <span className="text-[10px] font-semibold text-amber-700">
-                                (History)
-                              </span>
-                            )}
+                        <FileUp className="h-3.5 w-3.5" />
+                        Upload File
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {currentFiles.map((d) => (
+                        <div
+                          key={d.id}
+                          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition ${
+                            previewDoc?.id === d.id
+                              ? 'border-[#E2136E]/40 bg-pink-50/40'
+                              : 'border-slate-200 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-slate-100 text-slate-600">
+                              <FileText className="h-4 w-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="truncate font-bold text-slate-900">
+                                {d.documentType}
+                              </div>
+                              <div className="truncate text-[11px] text-slate-400">
+                                {d.fileName} • {Math.max(1, Math.round(d.fileSizeBytes / 1024))} KB
+                              </div>
+                            </div>
                           </div>
-                          <div className="truncate text-[11px] text-slate-600">
-                            {d.fileName} • {(d.fileSizeBytes / 1024).toFixed(0)} KB
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5">
-                          <select
-                            value={d.reviewStatus ?? 'UPLOADED'}
-                            onChange={(e) => handleUpdateDocReviewStatus(d.id, e.target.value)}
-                            className="h-7 rounded-lg border border-slate-200 bg-white px-2 text-[10.5px] font-bold text-slate-700"
-                          >
-                            <option value="UPLOADED">Uploaded</option>
-                            <option value="UNDER_REVIEW">Under Review</option>
-                            <option value="VERIFIED">Verified</option>
-                            <option value="REJECTED">Rejected</option>
-                            <option value="EXPIRED">Expired</option>
-                            <option value="REUPLOAD_REQUIRED">Reupload Required</option>
-                            <option value="NOT_APPLICABLE">Not Applicable</option>
-                          </select>
-                          {d.isCurrentVersion === false && (
+                          <div className="flex shrink-0 items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => handleRestoreDocVersion(d.id)}
-                              className="rounded-lg border border-amber-300 bg-amber-50 px-2 py-1 text-[10.5px] font-bold text-amber-800"
+                              onClick={() => void openDocPreview(d)}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-pink-200 bg-pink-50 px-2.5 text-[11px] font-bold text-[#E2136E] transition hover:bg-pink-100"
                             >
-                              Restore
+                              <Eye className="h-3.5 w-3.5" />
+                              View
                             </button>
+                            <a
+                              href={`${API_BASE}/documents/${d.id}/file?download=1`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 transition hover:bg-slate-50"
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                            </a>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${d.fileName}`}
+                              onClick={() => handleDeleteCaseDocument(d.id, d.fileName)}
+                              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                              title="Delete"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {previewDoc && (
+                    <div className="mt-3 overflow-hidden rounded-2xl border border-slate-200 bg-slate-50">
+                      <div className="flex items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-2.5">
+                        <div className="min-w-0">
+                          <div className="truncate font-bold text-slate-900">
+                            {previewDoc.documentType}
+                          </div>
+                          <div className="truncate text-[10.5px] text-slate-400">
+                            {previewDoc.fileName}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          {previewBlobUrl && (
+                            <a
+                              href={previewBlobUrl}
+                              download={previewDoc.fileName}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                            >
+                              <Download className="h-3 w-3" />
+                              Download
+                            </a>
                           )}
                           <button
                             type="button"
-                            onClick={() => setPreviewDoc(d)}
-                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                            onClick={closeDocPreview}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                           >
-                            Preview
-                          </button>
-                          <a
-                            href={`${API_BASE}/documents/${d.id}/file?download=1`}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[10.5px] font-semibold text-slate-700 hover:bg-slate-50"
-                          >
-                            Download
-                          </a>
-                          <button
-                            type="button"
-                            aria-label={`Remove ${d.fileName}`}
-                            onClick={() => handleDeleteCaseDocument(d.id, d.fileName)}
-                            className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-100"
-                            title="Delete Document"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <X className="h-4 w-4" />
                           </button>
                         </div>
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {previewDoc && (
-                <div className="rounded-xl border border-slate-200 bg-slate-900/5 p-3">
-                  <div className="mb-2 flex items-center justify-between">
-                    <div className="font-bold text-slate-800">
-                      Preview: {previewDoc.documentType} ({previewDoc.fileName})
+                      <div className="p-3">
+                        {previewLoading ? (
+                          <div className="py-12 text-center text-xs font-semibold text-slate-400">
+                            Loading preview...
+                          </div>
+                        ) : previewBlobUrl ? (
+                          previewDoc.fileName.toLowerCase().endsWith('.pdf') ? (
+                            <iframe
+                              title={previewDoc.fileName}
+                              src={previewBlobUrl}
+                              className="h-80 w-full rounded-xl border border-slate-200 bg-white"
+                            />
+                          ) : (
+                            // eslint-disable-next-line @next/next/no-img-element
+                            <img
+                              src={previewBlobUrl}
+                              alt={previewDoc.fileName}
+                              className="mx-auto max-h-80 rounded-xl border border-slate-200 bg-white object-contain"
+                            />
+                          )
+                        ) : null}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <a
-                        href={`${API_BASE}/documents/${previewDoc.id}/file`}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[11px] font-semibold text-[#E2136E] hover:underline"
-                      >
-                        Open in New Tab
-                      </a>
-                      <button
-                        type="button"
-                        onClick={() => setPreviewDoc(null)}
-                        className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-600 border border-slate-200"
-                      >
-                        Close Preview
-                      </button>
-                    </div>
-                  </div>
-                  {previewDoc.fileName.toLowerCase().endsWith('.pdf') ? (
-                    <iframe
-                      title={previewDoc.fileName}
-                      src={`${API_BASE}/documents/${previewDoc.id}/file`}
-                      className="h-72 w-full rounded-lg border border-slate-200 bg-white"
-                    />
-                  ) : (
-                    <img
-                      src={`${API_BASE}/documents/${previewDoc.id}/file`}
-                      alt={previewDoc.fileName}
-                      className="mx-auto max-h-72 rounded-lg border border-slate-200 bg-white object-contain"
-                    />
                   )}
-                </div>
+                </>
               )}
 
-              <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3">
-                <div className="mb-2 text-[11px] font-extrabold uppercase tracking-wider text-slate-700">
-                  + Upload Custom Document
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="text"
-                    value={customDocType}
-                    onChange={(e) => setCustomDocType(e.target.value)}
-                    placeholder="Document name (e.g. Invitation Letter, Sponsor NID)"
-                    className="h-8 flex-1 min-w-[200px] rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
-                  />
-                  <label
-                    className={`cursor-pointer rounded-lg px-3 py-1.5 text-[11px] font-semibold text-white ${
-                      customDocType.trim()
-                        ? 'bg-[#E2136E] hover:bg-[#c8105f]'
-                        : 'bg-slate-400 cursor-not-allowed'
-                    }`}
-                  >
-                    {uploadingDoc && uploadingDoc === customDocType.trim()
-                      ? 'Uploading...'
-                      : 'Choose File (≤2MB)'}
-                    <input
-                      type="file"
-                      accept=".pdf,.jpg,.jpeg,.png"
-                      disabled={!customDocType.trim()}
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = '';
-                        handleChecklistUpload(customDocType.trim(), file, 2);
-                      }}
-                    />
-                  </label>
-                </div>
-              </div>
-
-              {Object.entries(groupedTemplates).map(([section, tpls]) => (
-                <div key={section} className="space-y-2">
-                  <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#E2136E]">
-                    {section}
-                  </div>
-                  {tpls.map((tpl) => {
-                    const uploaded = caseDocs.filter((d) =>
-                      matchesTemplateDoc(d.documentType, tpl.name),
-                    );
-                    return (
-                      <div
-                        key={tpl.id}
-                        className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 ${
-                          uploaded.length > 0
-                            ? 'border-emerald-200 bg-emerald-50/40'
-                            : 'border-slate-200 bg-slate-50'
+              {docsTab === 'UPLOAD' && (
+                <div className="space-y-4">
+                  <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-3.5">
+                    <div className="mb-2 text-[11px] font-bold text-slate-700">
+                      Custom Document (Max {customDocMaxMb} MB)
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        value={customDocType}
+                        onChange={(e) => setCustomDocType(e.target.value)}
+                        placeholder="Document name (e.g. Invitation Letter)"
+                        className="h-9 flex-1 min-w-[180px] rounded-xl border border-slate-200 bg-white px-3 text-xs outline-none focus:border-[#E2136E]"
+                      />
+                      <select
+                        aria-label="Custom document max file size"
+                        value={customDocMaxMb}
+                        onChange={(e) => setCustomDocMaxMb(Number(e.target.value))}
+                        className="h-9 rounded-xl border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 outline-none focus:border-[#E2136E]"
+                      >
+                        {[1, 2, 5, 10, 15, 20, 50].map((mb) => (
+                          <option key={mb} value={mb}>
+                            {mb} MB
+                          </option>
+                        ))}
+                      </select>
+                      <label
+                        className={`inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-xl px-4 text-xs font-semibold text-white transition ${
+                          customDocType.trim()
+                            ? 'bg-[#E2136E] hover:bg-[#c8105f]'
+                            : 'cursor-not-allowed bg-slate-300'
                         }`}
                       >
-                        <div>
-                          <div className="font-bold text-slate-900">
-                            {tpl.name}{' '}
-                            {tpl.isRequired && (
-                              <span className="text-rose-600">*</span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            Max {tpl.maxSizeMb} MB • Uploaded: {uploaded.length}
-                            {uploaded[0] ? ` (${uploaded[0].fileName})` : ''}
-                          </div>
-                        </div>
-                        <label className="cursor-pointer rounded-lg bg-slate-900 px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800">
-                          {uploadingDoc === tpl.name
-                            ? 'Uploading...'
-                            : `Upload (≤${tpl.maxSizeMb}MB)`}
-                          <input
-                            type="file"
-                            accept=".pdf,.jpg,.jpeg,.png"
-                            className="hidden"
-                            onChange={(e) => {
-                              const file = e.target.files?.[0];
-                              e.target.value = '';
-                              handleChecklistUpload(tpl.name, file, tpl.maxSizeMb);
-                            }}
-                          />
-                        </label>
+                        <FileUp className="h-3.5 w-3.5" />
+                        {uploadingDoc && uploadingDoc === customDocType.trim()
+                          ? 'Uploading...'
+                          : 'Choose File'}
+                        <input
+                          type="file"
+                          accept=".pdf,.jpg,.jpeg,.png,.webp"
+                          disabled={!customDocType.trim()}
+                          className="hidden"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            e.target.value = '';
+                            handleChecklistUpload(customDocType.trim(), file, customDocMaxMb);
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {Object.entries(groupedTemplates).map(([section, tpls]) => (
+                    <div key={section} className="space-y-2">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                        {section}
                       </div>
-                    );
-                  })}
+                      {tpls.map((tpl) => {
+                        const uploaded = currentFiles.filter((d) =>
+                          matchesTemplateDoc(d.documentType, tpl.name),
+                        );
+                        return (
+                          <div
+                            key={tpl.id}
+                            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3.5 py-2.5 ${
+                              uploaded.length > 0
+                                ? 'border-emerald-200 bg-emerald-50/40'
+                                : 'border-slate-200 bg-white'
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="font-bold text-slate-900">
+                                {tpl.name}{' '}
+                                {tpl.isRequired && (
+                                  <span className="text-rose-500">*</span>
+                                )}
+                              </div>
+                              <div className="text-[10.5px] text-slate-400">
+                                Max {tpl.maxSizeMb} MB
+                                {uploaded.length > 0 ? ` • ${uploaded.length} uploaded` : ''}
+                              </div>
+                            </div>
+                            <label className="inline-flex h-8 cursor-pointer items-center gap-1 rounded-lg bg-slate-900 px-3 text-[11px] font-semibold text-white transition hover:bg-slate-800">
+                              <FileUp className="h-3 w-3" />
+                              {uploadingDoc === tpl.name
+                                ? 'Uploading...'
+                                : uploaded.length > 0
+                                  ? 'Replace'
+                                  : 'Upload'}
+                              <input
+                                type="file"
+                                accept=".pdf,.jpg,.jpeg,.png,.webp"
+                                className="hidden"
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = '';
+                                  handleChecklistUpload(tpl.name, file, tpl.maxSizeMb);
+                                }}
+                              />
+                            </label>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ))}
                 </div>
-              ))}
-              {Object.keys(groupedTemplates).length === 0 && (
-                <p className="text-slate-500">
-                  No enabled document templates for this sector.
-                </p>
               )}
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* 18-Stage Timeline Modal */}
       {statusCase && (
@@ -2324,62 +2483,88 @@ function TravelOpsInner() {
               </button>
             </div>
             <div className="space-y-3 text-xs">
-              <select
-                value={newStatus}
-                onChange={(e) => setNewStatus(e.target.value)}
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-              >
-                {APPLICATION_STAGES.map((st) => (
-                  <option key={st} value={st}>
-                    {formatEnumLabel(st)}
-                  </option>
-                ))}
-                <option value="__CUSTOM__">+ Custom Progress Stage...</option>
-              </select>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Stage
+                </label>
+                <select
+                  value={newStatus}
+                  onChange={(e) => setNewStatus(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-semibold text-slate-800 outline-none focus:border-[#E2136E]"
+                >
+                  {newStatus !== '__CUSTOM__' &&
+                    !APPLICATION_STAGES.includes(newStatus) && (
+                      <option value={newStatus}>
+                        {formatEnumLabel(newStatus)} (Current)
+                      </option>
+                    )}
+                  {APPLICATION_STAGES.map((st) => (
+                    <option key={st} value={st}>
+                      {formatEnumLabel(st)}
+                    </option>
+                  ))}
+                  <option value="__CUSTOM__">+ Custom Stage...</option>
+                </select>
+              </div>
               {newStatus === '__CUSTOM__' && (
                 <input
                   required
                   value={customStatus}
                   onChange={(e) => setCustomStatus(e.target.value)}
-                  placeholder="Type custom status / stage name..."
-                  className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
+                  placeholder="Type custom stage name..."
+                  className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3 outline-none focus:border-[#E2136E]"
                 />
               )}
-              <input
-                value={statusNote}
-                onChange={(e) => setStatusNote(e.target.value)}
-                placeholder="Internal staff remark"
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-              />
-              <input
-                value={customerNote}
-                onChange={(e) => setCustomerNote(e.target.value)}
-                placeholder="Customer-visible status note"
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-              />
               <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-500">
-                  Next Follow-Up Date &amp; Time
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Internal Note (Staff only)
+                </label>
+                <input
+                  value={statusNote}
+                  onChange={(e) => setStatusNote(e.target.value)}
+                  placeholder="Private office remark — client cannot see this"
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 outline-none focus:border-slate-400"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-sky-700">
+                  Client Note (Shown on Live Tracker)
+                </label>
+                <input
+                  value={customerNote}
+                  onChange={(e) => setCustomerNote(e.target.value)}
+                  placeholder="Message the client will see when tracking"
+                  className="h-9 w-full rounded-xl border border-sky-200 bg-sky-50/50 px-3 outline-none focus:border-sky-400"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Next Follow-Up (Optional)
                 </label>
                 <input
                   type="datetime-local"
                   value={nextFollowUpAt}
                   onChange={(e) => setNextFollowUpAt(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 outline-none focus:border-[#E2136E]"
                 />
               </div>
-              <div className="flex flex-wrap gap-2">
+              <div className="flex flex-wrap gap-2 pt-1">
                 <button
                   type="submit"
                   className="h-9 flex-1 rounded-xl bg-[#E2136E] px-4 font-semibold text-white hover:bg-[#c8105f]"
                 >
-                  Record Timeline Update
+                  Save Update
                 </button>
                 {statusCase.customer?.phone && (
                   <a
-                    href={`https://wa.me/${statusCase.customer.phone.replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
-                      `Hello ${statusCase.customer.fullName}, your Fly Foreign file ${statusCase.caseCode} is now at stage: ${formatEnumLabel(newStatus)}.`,
-                    )}`}
+                    href={buildWhatsAppUrl(
+                      statusCase.customer.phone,
+                      `Hello ${statusCase.customer.fullName}, your Fly Foreign file ${statusCase.caseCode} is now at stage: ${
+                        newStatus === '__CUSTOM__'
+                          ? customStatus.trim() || 'In Process'
+                          : formatEnumLabel(newStatus)
+                      }.`,
+                    )}
                     target="_blank"
                     rel="noreferrer"
                     className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 font-semibold text-emerald-700 hover:bg-emerald-100"
@@ -2434,109 +2619,169 @@ function TravelOpsInner() {
                 placeholder="Passport Number"
                 className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
               />
-              <div className="flex flex-wrap gap-4">
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={officeHoldsPassport}
-                    onChange={(e) => {
-                      setOfficeHoldsPassport(e.target.checked);
-                      if (e.target.checked) setCustodyMarkDelivered(false);
-                    }}
-                  />
-                  Office Holds Passport
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={officeHoldsDocs}
-                    onChange={(e) => {
-                      setOfficeHoldsDocs(e.target.checked);
-                      if (e.target.checked) setCustodyMarkDelivered(false);
-                    }}
-                  />
-                  Office Holds Original Docs
-                </label>
-              </div>
-              <select
-                value={deliveryMethod}
-                onChange={(e) => setDeliveryMethod(e.target.value)}
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-              >
-                <option value="OFFICE_PICKUP">Office Pickup (Receive in Office)</option>
-                <option value="COURIER">Courier Dispatch (Deliver Passport &amp; Docs)</option>
-                <option value="BY_HAND">By Hand Delivery</option>
-                <option value="__CUSTOM__">+ Custom Delivery Method...</option>
-              </select>
-              {deliveryMethod === '__CUSTOM__' && (
-                <input
-                  required
-                  value={customDeliveryMethod}
-                  onChange={(e) => setCustomDeliveryMethod(e.target.value)}
-                  placeholder="Type custom delivery method (e.g. DHL, Sundarban)..."
-                  className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
-                />
-              )}
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  Documents Delivery Picture (Optional, ≤2 MB)
-                </label>
-                <input
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (!f) return;
-                    if (f.size > 2 * 1024 * 1024) {
-                      setCustodyModalError(`"${f.name}" exceeds 2 MB limit.`);
-                      e.target.value = '';
-                      return;
-                    }
-                    const r = new FileReader();
-                    r.onload = () => setDeliveryPhotoDataUrl(String(r.result));
-                    r.readAsDataURL(f);
+              <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustodyMarkDelivered(false);
+                    setOfficeHoldsPassport(true);
+                    setOfficeHoldsDocs(false);
                   }}
-                  className="text-[11px]"
-                />
-                <CustodyPhotoPreview
-                  savedPhotoUrl={savedCustodyPhotoUrl}
-                  pendingDataUrl={deliveryPhotoDataUrl}
-                  label="Custody / Delivery Photo"
-                />
+                  className={`h-8 rounded-lg text-xs font-bold transition ${
+                    !custodyMarkDelivered
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  In Office
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCustodyMarkDelivered(true);
+                    setOfficeHoldsPassport(false);
+                    setOfficeHoldsDocs(false);
+                  }}
+                  className={`h-8 rounded-lg text-xs font-bold transition ${
+                    custodyMarkDelivered
+                      ? 'bg-emerald-600 text-white shadow-sm'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  Delivered
+                </button>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-2.5">
-                <label className="inline-flex cursor-pointer items-center gap-2 font-semibold text-slate-800">
-                  <input
-                    type="checkbox"
-                    checked={custodyMarkDelivered}
-                    onChange={(e) => {
-                      const checked = e.target.checked;
-                      setCustodyMarkDelivered(checked);
-                      if (checked) {
-                        setOfficeHoldsPassport(false);
-                        setOfficeHoldsDocs(false);
-                      }
-                    }}
-                  />
-                  Mark Passport / Docs as Delivered to Client
-                </label>
-                {custodyMarkDelivered && (
-                  <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {!custodyMarkDelivered && (
+                <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <label className="inline-flex cursor-pointer items-center gap-2 font-medium text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={officeHoldsPassport}
+                      onChange={(e) => setOfficeHoldsPassport(e.target.checked)}
+                    />
+                    Office Holds Passport
+                  </label>
+                  <div className="space-y-2 border-t border-slate-200/80 pt-2.5">
+                    <div className="text-[11px] font-semibold text-slate-600">
+                      Received Passport Photo (Optional, ≤5 MB)
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCameraTarget('RECEIVED')}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[#E2136E] px-3 text-[11px] font-semibold text-white hover:bg-[#c8105f]"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        Take Photo
+                      </button>
+                      <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]">
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        Upload File
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!f) return;
+                            if (f.size > 5 * 1024 * 1024) {
+                              setCustodyModalError(`"${f.name}" exceeds 5 MB limit.`);
+                              return;
+                            }
+                            const r = new FileReader();
+                            r.onload = () => setReceivedPhotoDataUrl(String(r.result));
+                            r.readAsDataURL(f);
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <CustodyPhotoPreview
+                      savedPhotoUrl={savedReceivedPhotoUrl}
+                      pendingDataUrl={receivedPhotoDataUrl}
+                      label="Received Passport Photo"
+                    />
+                  </div>
+                </div>
+              )}
+              {custodyMarkDelivered && (
+                <div className="space-y-3 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3">
+                  <select
+                    value={deliveryMethod}
+                    onChange={(e) => setDeliveryMethod(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                  >
+                    <option value="OFFICE_PICKUP">Office Pickup</option>
+                    <option value="COURIER">Courier Dispatch</option>
+                    <option value="BY_HAND">By Hand Delivery</option>
+                    <option value="__CUSTOM__">+ Custom Delivery Method...</option>
+                  </select>
+                  {deliveryMethod === '__CUSTOM__' && (
+                    <input
+                      required
+                      value={customDeliveryMethod}
+                      onChange={(e) => setCustomDeliveryMethod(e.target.value)}
+                      placeholder="Type custom delivery method (e.g. DHL, Sundarban)..."
+                      className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
+                    />
+                  )}
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <input
                       value={custodyReceiverName}
                       onChange={(e) => setCustodyReceiverName(e.target.value)}
                       placeholder="Receiver Name"
-                      className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+                      className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
                     />
                     <input
                       value={custodyReceiverPhone}
                       onChange={(e) => setCustodyReceiverPhone(e.target.value)}
                       placeholder="Receiver Phone"
-                      className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
+                      className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
                     />
                   </div>
-                )}
-              </div>
+                  <div className="space-y-2 border-t border-emerald-200/70 pt-2.5">
+                    <div className="text-[11px] font-semibold text-emerald-900">
+                      Delivery Proof Photo (Optional, ≤5 MB)
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCameraTarget('DELIVERED')}
+                        className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                      >
+                        <Camera className="h-3.5 w-3.5" />
+                        Take Photo
+                      </button>
+                      <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50">
+                        <ImagePlus className="h-3.5 w-3.5" />
+                        Upload File
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!f) return;
+                            if (f.size > 5 * 1024 * 1024) {
+                              setCustodyModalError(`"${f.name}" exceeds 5 MB limit.`);
+                              return;
+                            }
+                            const r = new FileReader();
+                            r.onload = () => setDeliveryPhotoDataUrl(String(r.result));
+                            r.readAsDataURL(f);
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <CustodyPhotoPreview
+                      savedPhotoUrl={savedCustodyPhotoUrl}
+                      pendingDataUrl={deliveryPhotoDataUrl}
+                      label="Delivery Proof Photo"
+                    />
+                  </div>
+                </div>
+              )}
               <button
                 type="submit"
                 disabled={savingCustody}
@@ -2615,15 +2860,52 @@ function TravelOpsInner() {
         </div>
       )}
 
+      {cameraTarget && (
+        <WebcamCaptureModal
+          title={
+            cameraTarget === 'RECEIVED'
+              ? 'Take Received Passport Photo'
+              : 'Take Delivery Proof Photo'
+          }
+          onCapture={(dataUrl) => {
+            if (cameraTarget === 'RECEIVED') {
+              setReceivedPhotoDataUrl(dataUrl);
+            } else {
+              setDeliveryPhotoDataUrl(dataUrl);
+            }
+          }}
+          onClose={() => setCameraTarget(null)}
+        />
+      )}
+
       {/* 2-Copy Corporate PDF Print Modal (#13) */}
       {printCase && (() => {
-        const selling = Number(printCase.sellingPrice || 0);
-        const invList = printCase.invoices ?? [];
-        const confirmedPaid =
-          invList.length > 0
-            ? invList.reduce((acc, inv) => acc + Number(inv.paidAmount || 0), 0)
-            : Number(printCase.advancePayment || 0);
-        const outstandingDue = Math.max(0, selling - confirmedPaid);
+        const invList = (printCase as unknown as {
+          invoices?: Array<{
+            id: string;
+            invoiceType?: string;
+            totalAmount: string;
+            paidAmount: string;
+            status?: string;
+          }>;
+        }).invoices ?? [];
+        const activeInvs = invList.filter(
+          (i) => i.status !== 'CANCELLED' && i.status !== 'REFUNDED',
+        );
+        const mainInv =
+          activeInvs.find((i) => i.invoiceType === 'MAIN') ??
+          activeInvs[0] ??
+          invList[0];
+        const isInvRefunded = mainInv?.status === 'REFUNDED';
+        const selling = mainInv
+          ? Number(mainInv.totalAmount) || 0
+          : Number(printCase.sellingPrice || 0);
+        const confirmedPaid = mainInv
+          ? Number(mainInv.paidAmount) || 0
+          : Number(printCase.advancePayment || 0);
+        const outstandingDue = isInvRefunded
+          ? 0
+          : Math.max(0, selling - confirmedPaid);
         const custody = printCase.passportCustody?.[0];
         const verifyUrl =
           typeof window !== 'undefined'

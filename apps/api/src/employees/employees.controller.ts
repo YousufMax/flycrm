@@ -471,6 +471,8 @@ export class EmployeesController {
         paidCommission,
         pendingCommission,
         totalSalaryPaid,
+        myIncome: totalSalaryPaid + paidCommission,
+        pendingIncome: pendingCommission,
       },
       salarySchedule: {
         payDayOfMonth,

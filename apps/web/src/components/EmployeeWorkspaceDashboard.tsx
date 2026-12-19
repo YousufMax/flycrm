@@ -21,6 +21,7 @@ import {
   type CorporatePayslipData,
 } from '@/components/finance/CorporatePayslipModal';
 import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
+import { useI18n } from '@/lib/i18n';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
@@ -70,6 +71,8 @@ interface EmployeeDashboardData {
     paidCommission: number;
     pendingCommission: number;
     totalSalaryPaid: number;
+    myIncome?: number;
+    pendingIncome?: number;
   };
   salarySchedule?: {
     payDayOfMonth: number;
@@ -110,6 +113,7 @@ export function EmployeeWorkspaceDashboard({
   canAddClient: boolean;
   canViewExpenses: boolean;
 }) {
+  const { locale } = useI18n();
   const [data, setData] = useState<EmployeeDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [checkingIn, setCheckingIn] = useState(false);
@@ -450,14 +454,23 @@ export function EmployeeWorkspaceDashboard({
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
-            <span>Monthly Salary</span>
+            <span>{locale === 'bn' ? 'আমার ইনকাম' : 'My Income'}</span>
             <Wallet className="h-4 w-4 text-[#2563eb]" />
           </div>
           <div className="mt-2 text-2xl font-extrabold tabular-nums text-slate-900">
-            {loading ? '...' : `${(data?.earnings.monthlySalary ?? 0).toLocaleString()}`}
+            {loading
+              ? '...'
+              : `${(
+                  data?.earnings.myIncome ??
+                  (data?.earnings.totalSalaryPaid ?? 0) +
+                    (data?.earnings.paidCommission ?? 0)
+                ).toLocaleString()}`}
           </div>
           <div className="mt-1 text-[11px] font-semibold text-slate-500">
-            Total Paid Out: {(data?.earnings.totalSalaryPaid ?? 0).toLocaleString()}
+            {locale === 'bn' ? 'মাসিক বেতন' : 'Monthly Salary'}:{' '}
+            {(data?.earnings.monthlySalary ?? 0).toLocaleString()} •{' '}
+            {locale === 'bn' ? 'কমিশন' : 'Commission'}:{' '}
+            {(data?.earnings.paidCommission ?? 0).toLocaleString()}
           </div>
         </div>
 
@@ -551,7 +564,7 @@ export function EmployeeWorkspaceDashboard({
                 className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:border-[#E2136E]/40 hover:text-[#E2136E]"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-600" />
-                Income &amp; Expenses
+                {locale === 'bn' ? 'ক্যাশ ফ্লো' : 'Cash Flow'}
               </Link>
             )}
             <Link

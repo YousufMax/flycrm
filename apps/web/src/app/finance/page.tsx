@@ -559,11 +559,11 @@ export default function FinancePage() {
           {invoices.length > 0 && (
             <>
               <ContourLineChart
-                title="Latest 12 Invoices vs Collected Payments"
-                subtitle="Billed vs. collected for the last 12 invoices"
-                topLabel="Billed Amount"
-                baseLabel="Collected Paid"
-                spreadLabel="Outstanding Due"
+                title="Recent Invoices (Billed vs Paid)"
+                subtitle="Billed vs. paid for the last 12 invoices"
+                topLabel="Billed"
+                baseLabel="Paid"
+                spreadLabel="Due"
                 data={invoices.slice(0, 12).map((inv) => ({
                   id: inv.id,
                   label: inv.invoiceNumber.replace('FF-INV-', 'INV-'),
@@ -574,20 +574,20 @@ export default function FinancePage() {
               />
               <div className="grid gap-4 lg:grid-cols-3">
               <InteractiveDonutCard
-                title="Billing & Collection Breakdown"
-                totalLabel="Total Invoiced"
+                title="Payment Summary"
+                totalLabel="Total Billed"
                 size={180}
                 strokeWidth={22}
                 data={[
                   {
-                    label: 'Collected (Paid)',
+                    label: 'Paid',
                     value: invoices
                       .filter((i) => i.status !== 'REFUNDED')
                       .reduce((s, i) => s + Number(i.paidAmount || 0), 0),
                     color: '#10b981',
                   },
                   {
-                    label: 'Outstanding Due',
+                    label: 'Due',
                     value: invoices
                       .filter((i) => i.status !== 'REFUNDED')
                       .reduce(
@@ -598,7 +598,7 @@ export default function FinancePage() {
                     color: '#E2136E',
                   },
                   {
-                    label: 'Discount Given',
+                    label: 'Discount',
                     value: invoices
                       .filter((i) => i.status !== 'REFUNDED')
                       .reduce((s, i) => s + Number(i.discount || 0), 0),
@@ -1382,7 +1382,7 @@ export default function FinancePage() {
           >
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-extrabold text-slate-900">
-                Refund / Credit Note — {refundInv.invoiceNumber}
+                Refund / Adjustment — {refundInv.invoiceNumber}
               </h3>
               <button type="button" aria-label="Close" onClick={() => setRefundInv(null)}>
                 <X className="h-4 w-4 text-slate-500" />
@@ -1393,8 +1393,8 @@ export default function FinancePage() {
               onChange={(e) => setRefundKind(e.target.value as 'REFUND' | 'CREDIT_NOTE')}
               className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 py-0 font-semibold"
             >
-              <option value="REFUND">Refund Confirmed Payment</option>
-              <option value="CREDIT_NOTE">Credit Note / Charge Adjustment</option>
+              <option value="REFUND">Refund Paid Amount</option>
+              <option value="CREDIT_NOTE">Charge Adjustment</option>
             </select>
             <select
               value={refundMethod}

@@ -196,7 +196,7 @@ export function PricingAndCommissionSection({
         </div>
         <div>
           <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-            Supplier Cost
+            Cost
           </label>
           <input
             type="number"

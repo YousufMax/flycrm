@@ -6,9 +6,15 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Coins,
+  Download,
+  Eye,
   FileSpreadsheet,
+  FileText,
   Lock,
+  Paperclip,
   Plus,
   Printer,
   RotateCcw,
@@ -55,6 +61,14 @@ interface JournalLineItem {
   account?: { code: string; name: string; type: string };
 }
 
+interface JournalReceiptMeta {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  url: string;
+}
+
 interface JournalRow {
   id: string;
   entryNumber: string;
@@ -62,6 +76,13 @@ interface JournalRow {
   description: string;
   status: string;
   lines: JournalLineItem[];
+  receipt?: JournalReceiptMeta | null;
+}
+
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
 export function DoubleEntryGlPanel({
@@ -107,6 +128,18 @@ export function DoubleEntryGlPanel({
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date()),
   );
   const [description, setDescription] = useState('');
+  const [receiptDataUrl, setReceiptDataUrl] = useState('');
+  const [receiptFileName, setReceiptFileName] = useState('');
+  const [receiptMimeType, setReceiptMimeType] = useState('');
+  const [receiptSize, setReceiptSize] = useState(0);
+  const [viewingReceipt, setViewingReceipt] = useState<{
+    entryNumber: string;
+    description: string;
+    entryDate: string;
+    receipt: JournalReceiptMeta;
+  } | null>(null);
+  const [receiptBlobUrl, setReceiptBlobUrl] = useState<string | null>(null);
+  const [receiptLoading, setReceiptLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
   // Category Manager & Filters
@@ -246,6 +279,8 @@ export function DoubleEntryGlPanel({
           description,
           branchId: selectedBranchId || undefined,
           saveCustomCategory: category === 'CUSTOM' && saveCustomCat,
+          receiptDataUrl: receiptDataUrl || undefined,
+          receiptFileName: receiptFileName || undefined,
         }),
       });
       if (res.ok) {
@@ -254,6 +289,10 @@ export function DoubleEntryGlPanel({
         );
         setAmount('');
         setDescription('');
+        setReceiptDataUrl('');
+        setReceiptFileName('');
+        setReceiptMimeType('');
+        setReceiptSize(0);
         if (category === 'CUSTOM' && saveCustomCat) {
           setCategory(resolvedCat);
         }
@@ -266,6 +305,78 @@ export function DoubleEntryGlPanel({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleReceiptSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const allowed = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'application/pdf'];
+    if (!allowed.includes(file.type.toLowerCase())) {
+      onError('Please upload a JPG, PNG, WEBP image or PDF bill/receipt.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      onError('Receipt file must be 10 MB or smaller.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setReceiptDataUrl(reader.result);
+        setReceiptFileName(file.name);
+        setReceiptMimeType(file.type);
+        setReceiptSize(file.size);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const clearReceipt = () => {
+    setReceiptDataUrl('');
+    setReceiptFileName('');
+    setReceiptMimeType('');
+    setReceiptSize(0);
+  };
+
+  const openReceiptPreview = async (j: JournalRow) => {
+    if (!j.receipt) return;
+    setViewingReceipt({
+      entryNumber: j.entryNumber,
+      description: cleanLedgerDescription(j.description),
+      entryDate: j.entryDate,
+      receipt: j.receipt,
+    });
+    setReceiptLoading(true);
+    setReceiptBlobUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    try {
+      const res = await fetch(`${API_BASE}/finance/journals/${j.id}/receipt`, {
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        onError('Could not load receipt file.');
+        setViewingReceipt(null);
+        return;
+      }
+      const blob = await res.blob();
+      setReceiptBlobUrl(URL.createObjectURL(blob));
+    } catch {
+      onError('Failed to open receipt file.');
+      setViewingReceipt(null);
+    } finally {
+      setReceiptLoading(false);
+    }
+  };
+
+  const closeReceiptPreview = () => {
+    setReceiptBlobUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setViewingReceipt(null);
   };
 
   const {
@@ -481,7 +592,7 @@ export function DoubleEntryGlPanel({
                       : 'text-slate-600'
                   }`}
                 >
-                  {k === 'EXPENSE' ? 'Expense (ব্যয়)' : 'Income (আয়)'}
+                  {k === 'EXPENSE' ? 'Expense' : 'Income'}
                 </button>
               ))}
             </div>
@@ -637,21 +748,68 @@ export function DoubleEntryGlPanel({
           </div>
         )}
 
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-          <input
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="Where / Purpose Note (কোথায় ও কী কাজে টাকা খরচ হলো, ভাউচার/রিসিপ্ট নং)..."
-            className="h-10 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3"
-          />
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] px-5 font-bold text-white shadow-sm hover:bg-[#c8105f] disabled:opacity-50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {saving ? 'Posting...' : `Post ${kind === 'EXPENSE' ? 'Expense' : 'Income'} Entry`}
-          </button>
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+            <input
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Purpose / Note (where spent, voucher or receipt no.)..."
+              className="h-10 flex-1 rounded-xl border border-slate-200 bg-slate-50 px-3"
+            />
+            <label className="inline-flex h-10 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-dashed border-slate-300 bg-slate-50 px-3.5 text-xs font-semibold text-slate-700 transition hover:border-[#E2136E] hover:bg-pink-50/40 hover:text-[#E2136E]">
+              <Paperclip className="h-3.5 w-3.5" />
+              <span>{receiptFileName ? 'Change Bill' : 'Attach Bill'}</span>
+              <input
+                type="file"
+                accept="image/jpeg,image/png,image/webp,application/pdf"
+                onChange={handleReceiptSelect}
+                className="sr-only"
+              />
+            </label>
+            <button
+              type="submit"
+              disabled={saving}
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] px-5 font-bold text-white shadow-sm hover:bg-[#c8105f] disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {saving ? 'Posting...' : `Post ${kind === 'EXPENSE' ? 'Expense' : 'Income'} Entry`}
+            </button>
+          </div>
+
+          {receiptDataUrl && (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2">
+              <div className="flex min-w-0 items-center gap-2.5">
+                {receiptMimeType.startsWith('image/') ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={receiptDataUrl}
+                    alt="Receipt preview"
+                    className="h-10 w-10 shrink-0 rounded-lg border border-emerald-200 object-cover"
+                  />
+                ) : (
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-white text-rose-600 shadow-sm">
+                    <FileText className="h-5 w-5" />
+                  </div>
+                )}
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-bold text-slate-900">
+                    {receiptFileName}
+                  </div>
+                  <div className="text-[11px] text-emerald-700">
+                    {formatFileSize(receiptSize)} • Ready to attach
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={clearReceipt}
+                title="Remove receipt"
+                className="rounded-lg p-1.5 text-slate-500 transition hover:bg-white hover:text-rose-600"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
         </div>
       </form>
       )}
@@ -731,17 +889,28 @@ export function DoubleEntryGlPanel({
               <div className="font-semibold text-slate-900">
                 {cleanLedgerDescription(j.description)}
               </div>
-              <div className="text-[11px] text-slate-500">
-                {new Date(j.entryDate).toLocaleDateString()}
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                <span>{new Date(j.entryDate).toLocaleDateString()}</span>
+                {j.receipt && (
+                  <button
+                    type="button"
+                    onClick={() => void openReceiptPreview(j)}
+                    className="inline-flex items-center gap-1 rounded-full border border-pink-200 bg-pink-50 px-2.5 py-0.5 text-[11px] font-bold text-[#E2136E] hover:bg-pink-100"
+                  >
+                    <Eye className="h-3 w-3" />
+                    View Bill
+                  </button>
+                )}
               </div>
               <div className="space-y-1 border-t border-slate-100 pt-2 text-[11px] text-slate-600">
                 {(j.lines ?? []).map((l) => (
                   <div key={l.id} className="flex justify-between tabular-nums">
                     <span>{l.account?.name ?? 'Account'}</span>
                     <span className="font-semibold">
-                      {Number(l.debit) > 0
-                        ? `Debit ${Number(l.debit).toLocaleString()}`
-                        : `Credit ${Number(l.credit).toLocaleString()}`}
+                      {(Number(l.debit) > 0
+                        ? Number(l.debit)
+                        : Number(l.credit)
+                      ).toLocaleString()}
                     </span>
                   </div>
                 ))}
@@ -759,13 +928,14 @@ export function DoubleEntryGlPanel({
               <th className="px-4 py-3 font-semibold">Date</th>
               <th className="px-4 py-3 font-semibold">Description</th>
               <th className="px-4 py-3 font-semibold">Accounts &amp; Amounts</th>
+              <th className="px-4 py-3 font-semibold">Bill / Receipt</th>
               <th className="px-4 py-3 font-semibold">Status</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {filteredJournals.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
                   No matching ledger entries found.
                 </td>
               </tr>
@@ -785,11 +955,26 @@ export function DoubleEntryGlPanel({
                     {(j.lines ?? []).map((l) => (
                       <div key={l.id} className="tabular-nums">
                         {l.account?.name ?? 'Account'}:{' '}
-                        {Number(l.debit) > 0
-                          ? `Debit ${Number(l.debit).toLocaleString()}`
-                          : `Credit ${Number(l.credit).toLocaleString()}`}
+                        {(Number(l.debit) > 0
+                          ? Number(l.debit)
+                          : Number(l.credit)
+                        ).toLocaleString()}
                       </div>
                     ))}
+                  </td>
+                  <td className="px-4 py-3">
+                    {j.receipt ? (
+                      <button
+                        type="button"
+                        onClick={() => void openReceiptPreview(j)}
+                        className="inline-flex items-center gap-1 rounded-full border border-pink-200 bg-pink-50 px-2.5 py-1 text-[11px] font-bold text-[#E2136E] transition hover:bg-pink-100"
+                      >
+                        <Eye className="h-3 w-3" />
+                        View Bill
+                      </button>
+                    ) : (
+                      <span className="text-[11px] text-slate-300">—</span>
+                    )}
                   </td>
                   <td className="px-4 py-3">
                     <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
@@ -802,6 +987,79 @@ export function DoubleEntryGlPanel({
           </tbody>
         </table>
       </div>
+
+      {/* Receipt / Bill Preview Modal */}
+      {viewingReceipt && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm"
+          onClick={closeReceiptPreview}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-slate-100 px-5 py-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-pink-50 px-2.5 py-0.5 text-[11px] font-bold text-[#E2136E]">
+                    {viewingReceipt.entryNumber}
+                  </span>
+                  <span className="text-[11px] text-slate-500">
+                    {new Date(viewingReceipt.entryDate).toLocaleDateString()}
+                  </span>
+                </div>
+                <div className="mt-1 truncate text-sm font-bold text-slate-900">
+                  {viewingReceipt.description}
+                </div>
+                <div className="truncate text-[11px] text-slate-500">
+                  {viewingReceipt.receipt.fileName} • {formatFileSize(viewingReceipt.receipt.fileSizeBytes)}
+                </div>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                {receiptBlobUrl && (
+                  <a
+                    href={receiptBlobUrl}
+                    download={viewingReceipt.receipt.fileName}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={closeReceiptPreview}
+                  className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex flex-1 items-center justify-center overflow-auto bg-slate-50 p-4">
+              {receiptLoading ? (
+                <div className="py-16 text-xs font-semibold text-slate-500">
+                  Loading receipt...
+                </div>
+              ) : receiptBlobUrl ? (
+                viewingReceipt.receipt.mimeType.startsWith('image/') ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={receiptBlobUrl}
+                    alt={viewingReceipt.receipt.fileName}
+                    className="max-h-[68vh] w-auto rounded-xl border border-slate-200 bg-white object-contain shadow-sm"
+                  />
+                ) : (
+                  <iframe
+                    src={receiptBlobUrl}
+                    title={viewingReceipt.receipt.fileName}
+                    className="h-[68vh] w-full rounded-xl border border-slate-200 bg-white"
+                  />
+                )
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -865,7 +1123,6 @@ export function PayrollGeneratorPanel({
   onError: (m: string) => void;
 }) {
   const [runs, setRuns] = useState<PayrollRunRow[]>([]);
-  const [benefits, setBenefits] = useState<BenefitClaimRow[]>([]);
   const [periodMonth, setPeriodMonth] = useState(() =>
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date()).slice(0, 7),
   );
@@ -896,8 +1153,11 @@ export function PayrollGeneratorPanel({
   const [payoutFilter, setPayoutFilter] = useState<'ALL' | 'PAID' | 'PENDING'>('ALL');
   const [branchFilter, setBranchFilter] = useState('ALL');
   const [branches, setBranches] = useState<Array<{ id: string; code: string; name: string }>>([]);
-  const [calendarYear, setCalendarYear] = useState(() => new Date().getFullYear());
-  const [selectedMonthFilter, setSelectedMonthFilter] = useState<string>('ALL');
+  const [activeMonth, setActiveMonth] = useState(() =>
+    new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date()).slice(0, 7),
+  );
+  const [activeMonthInitialized, setActiveMonthInitialized] = useState(false);
+  const [generateOpen, setGenerateOpen] = useState(false);
   const [scheduleCfg, setScheduleCfg] = useState<PayrollScheduleConfig>({
     payDayOfMonth: 5,
     payTiming: 'NEXT_MONTH',
@@ -908,6 +1168,18 @@ export function PayrollGeneratorPanel({
   });
   const [scheduleOpen, setScheduleOpen] = useState(false);
   const [savingSchedule, setSavingSchedule] = useState(false);
+
+  const shiftMonth = (ym: string, delta: number) => {
+    const [y, m] = ym.split('-').map(Number);
+    const d = new Date(y, (m || 1) - 1 + delta, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  };
+
+  const formatMonthLabel = (ym: string) => {
+    const [y, m] = ym.split('-').map(Number);
+    if (!y || !m) return ym;
+    return new Date(y, m - 1, 1).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+  };
 
   const toCorporateSlip = (entry: {
     periodMonth: string;
@@ -988,14 +1260,20 @@ export function PayrollGeneratorPanel({
   };
 
   const loadRuns = useCallback(async () => {
-    const [runsRes, benRes, schRes, brRes] = await Promise.all([
+    const [runsRes, schRes, brRes] = await Promise.all([
       fetch(`${API_BASE}/finance/payroll`, { credentials: 'include' }),
-      fetch(`${API_BASE}/finance/benefits`, { credentials: 'include' }),
       fetch(`${API_BASE}/finance/payroll/schedule`, { credentials: 'include' }),
       fetch(`${API_BASE}/organization/branches`, { credentials: 'include' }),
     ]);
-    if (runsRes.ok) setRuns(await runsRes.json());
-    if (benRes.ok) setBenefits(await benRes.json());
+    if (runsRes.ok) {
+      const data: PayrollRunRow[] = await runsRes.json();
+      setRuns(data);
+      if (!activeMonthInitialized && data.length > 0) {
+        const sorted = [...data].sort((a, b) => b.periodMonth.localeCompare(a.periodMonth));
+        setActiveMonth((cur) => (data.some((r) => r.periodMonth === cur) ? cur : sorted[0].periodMonth));
+        setActiveMonthInitialized(true);
+      }
+    }
     if (schRes.ok) setScheduleCfg(await schRes.json());
     if (brRes.ok) {
       const list = await brRes.json();
@@ -1031,22 +1309,6 @@ export function PayrollGeneratorPanel({
     }
   };
 
-  const updateBenefitStatus = async (claimId: string, status: 'APPROVED' | 'PAID' | 'REJECTED') => {
-    const res = await fetch(`${API_BASE}/finance/benefits/${claimId}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ status }),
-    });
-    if (res.ok) {
-      onNotice(`15-Day benefit claim marked as ${humanizeStatusLabel(status)}.`);
-      await loadRuns();
-    } else {
-      const err = await res.json().catch(() => null);
-      onError(err?.message ?? 'Could not update benefit claim status.');
-    }
-  };
-
   useEffect(() => {
     loadRuns();
   }, [loadRuns]);
@@ -1070,6 +1332,8 @@ export function PayrollGeneratorPanel({
       });
       if (res.ok) {
         onNotice(`Generated payroll sheet for ${periodMonth}.`);
+        setActiveMonth(periodMonth);
+        setGenerateOpen(false);
         await loadRuns();
       } else {
         const d = await res.json().catch(() => null);
@@ -1094,13 +1358,18 @@ export function PayrollGeneratorPanel({
     }
   };
 
+  const activeRun = useMemo(
+    () => runs.find((r) => r.periodMonth === activeMonth) ?? null,
+    [runs, activeMonth],
+  );
+
   const payrollStats = useMemo(() => {
     let totalNet = 0;
     let totalPaidAmt = 0;
     let paidCount = 0;
     let totalItems = 0;
-    for (const r of runs) {
-      for (const it of r.items) {
+    if (activeRun) {
+      for (const it of activeRun.items) {
         totalItems += 1;
         const net = Number(it.netPayable ?? 0);
         totalNet += net;
@@ -1111,46 +1380,135 @@ export function PayrollGeneratorPanel({
         }
       }
     }
-    const pendingClaims = benefits.filter((b) => b.status === 'PENDING' || b.status === 'APPROVED').length;
     return {
       totalNet,
       totalPaidAmt,
       pendingAmt: Math.max(0, totalNet - totalPaidAmt),
       paidCount,
       totalItems,
-      pendingClaims,
     };
-  }, [runs, benefits]);
+  }, [activeRun]);
 
   return (
-    <div className="space-y-5">
-      {/* Payroll & Benefits KPI Summary Strip */}
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+    <div className="space-y-4">
+      {/* Apple-Model Top Control Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 p-0.5">
+            <button
+              type="button"
+              aria-label="Previous month"
+              onClick={() => setActiveMonth((m) => shiftMonth(m, -1))}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 transition hover:bg-white hover:text-slate-900"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+            <input
+              type="month"
+              aria-label="Select Payroll Month"
+              value={activeMonth}
+              onChange={(e) => {
+                if (e.target.value) setActiveMonth(e.target.value);
+              }}
+              className="h-8 bg-transparent px-2 text-xs font-extrabold text-slate-900 outline-none"
+            />
+            <button
+              type="button"
+              aria-label="Next month"
+              onClick={() => setActiveMonth((m) => shiftMonth(m, 1))}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 transition hover:bg-white hover:text-slate-900"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+          {activeRun?.scheduledPayDate ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600">
+              <Calendar className="h-3 w-3 text-[#E2136E]" />
+              Pay Date:{' '}
+              {new Date(activeRun.scheduledPayDate).toLocaleDateString('en-GB', {
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+              })}
+            </span>
+          ) : scheduleCfg.nextScheduledPayDate ? (
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-[11px] font-semibold text-slate-600">
+              <Calendar className="h-3 w-3 text-[#E2136E]" />
+              Pay Day: {scheduleCfg.payDayOfMonth} ({scheduleCfg.payTiming === 'NEXT_MONTH' ? 'Next Month' : 'Same Month'})
+            </span>
+          ) : null}
+          {runs.length > 0 && (
+            <div className="hidden items-center gap-1 sm:flex">
+              {[...runs]
+                .sort((a, b) => b.periodMonth.localeCompare(a.periodMonth))
+                .slice(0, 3)
+                .map((r) => (
+                  <button
+                    key={r.id}
+                    type="button"
+                    onClick={() => setActiveMonth(r.periodMonth)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
+                      activeMonth === r.periodMonth
+                        ? 'bg-pink-50 text-[#E2136E] ring-1 ring-pink-200'
+                        : 'text-slate-500 hover:bg-slate-100'
+                    }`}
+                  >
+                    {formatMonthLabel(r.periodMonth)}
+                  </button>
+                ))}
+            </div>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setScheduleOpen(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 transition hover:border-[#E2136E] hover:text-[#E2136E]"
+          >
+            <Settings2 className="h-3.5 w-3.5" />
+            Pay Day
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setPeriodMonth(activeMonth);
+              setGenerateOpen(true);
+            }}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-bold text-white shadow-sm transition hover:bg-[#c8105f]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Generate Sheet
+          </button>
+        </div>
+      </div>
+
+      {/* Selected Month KPI Strip (Accurate — never sums duplicate months) */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Total Payroll Net
+            Total Salary
           </div>
           <div className="mt-1 text-xl font-extrabold tabular-nums text-slate-900">
             {payrollStats.totalNet.toLocaleString()}
           </div>
           <div className="mt-0.5 text-[11px] text-slate-500">
-            {runs.length} payroll run(s)
+            {activeRun ? `${formatMonthLabel(activeMonth)} • ${payrollStats.totalItems} staff` : 'No sheet yet'}
           </div>
         </div>
         <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-sm">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-700">
-            Salaries Paid
+            Paid
           </div>
           <div className="mt-1 text-xl font-extrabold tabular-nums text-emerald-700">
             {payrollStats.totalPaidAmt.toLocaleString()}
           </div>
           <div className="mt-0.5 text-[11px] text-emerald-700/80">
-            {payrollStats.paidCount} of {payrollStats.totalItems} staff paid
+            {payrollStats.paidCount} / {payrollStats.totalItems} staff paid
           </div>
         </div>
         <div className="rounded-2xl border border-rose-200 bg-rose-50/40 p-4 shadow-sm">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-rose-700">
-            Pending Salary Balance
+            Unpaid
           </div>
           <div className="mt-1 text-xl font-extrabold tabular-nums text-[#E2136E]">
             {payrollStats.pendingAmt.toLocaleString()}
@@ -1159,114 +1517,75 @@ export function PayrollGeneratorPanel({
             {Math.max(0, payrollStats.totalItems - payrollStats.paidCount)} staff unpaid
           </div>
         </div>
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            15-Day Benefit Claims
-          </div>
-          <div className="mt-1 text-xl font-extrabold tabular-nums text-slate-900">
-            {benefits.length}
-          </div>
-          <div className="mt-0.5 text-[11px] text-amber-700 font-semibold">
-            {payrollStats.pendingClaims} awaiting settlement
-          </div>
-        </div>
       </div>
-      {/* Salary Pay Day Schedule & 12-Month Tracker Matrix */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <Calendar className="h-4 w-4 text-[#E2136E]" />
-              Salary Schedule &amp; 12-Month Payout Tracker ({calendarYear})
-            </div>
-            <p className="mt-0.5 text-[11px] text-slate-500">
-              Pay Day: <strong>Day {scheduleCfg.payDayOfMonth}</strong> of{' '}
-              <strong>{scheduleCfg.payTiming === 'NEXT_MONTH' ? 'Next Month' : 'Same Month'}</strong>
-              {scheduleCfg.nextScheduledPayDate ? (
-                <>
-                  {' '}• Current Month ({scheduleCfg.currentMonth}) Pay Date:{' '}
-                  <strong className="text-[#E2136E]">
-                    {new Date(scheduleCfg.nextScheduledPayDate).toLocaleDateString('en-GB', {
-                      day: '2-digit',
-                      month: 'short',
-                      year: 'numeric',
-                    })}
-                  </strong>
-                </>
-              ) : null}
-              {' '}• Partial Month Pay: <strong>{scheduleCfg.proRataEnabled ? 'ON' : 'OFF'}</strong>
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              aria-label="Select Salary Tracker Year"
-              value={calendarYear}
-              onChange={(e) => {
-                setCalendarYear(Number(e.target.value));
-                setSelectedMonthFilter('ALL');
-              }}
-              className="h-8 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-bold"
-            >
-              {[calendarYear - 1, calendarYear, calendarYear + 1].map((yr) => (
-                <option key={yr} value={yr}>
-                  {yr}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              onClick={() => setScheduleOpen((v) => !v)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-bold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
-            >
-              <Settings2 className="h-3.5 w-3.5" />
-              {scheduleOpen ? 'Close Schedule Setup' : 'Configure Pay Day'}
-            </button>
-          </div>
-        </div>
 
-        {scheduleOpen && (
+      {/* Pay Day Settings Modal */}
+      {scheduleOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          onClick={() => setScheduleOpen(false)}
+        >
           <form
             onSubmit={saveScheduleConfig}
-            className="grid grid-cols-1 gap-3 rounded-xl border border-[#E2136E]/25 bg-pink-50/30 p-4 sm:grid-cols-4"
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl text-xs"
           >
-            <div>
-              <label className="mb-1 block text-[11px] font-bold text-slate-700">
-                Salary Pay Day (1–31)
-              </label>
-              <input
-                type="number"
-                min={1}
-                max={31}
-                value={scheduleCfg.payDayOfMonth}
-                onChange={(e) =>
-                  setScheduleCfg((prev) => ({
-                    ...prev,
-                    payDayOfMonth: Math.min(31, Math.max(1, Number(e.target.value || 1))),
-                  }))
-                }
-                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-bold"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] font-bold text-slate-700">
-                Pay Timing Rule
-              </label>
-              <select
-                value={scheduleCfg.payTiming}
-                onChange={(e) =>
-                  setScheduleCfg((prev) => ({
-                    ...prev,
-                    payTiming: e.target.value as 'NEXT_MONTH' | 'SAME_MONTH',
-                  }))
-                }
-                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 font-semibold"
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">Pay Day Settings</h3>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Set your monthly salary payment date rule.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setScheduleOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
               >
-                <option value="NEXT_MONTH">Next Month (e.g. Dec paid on Jan 5)</option>
-                <option value="SAME_MONTH">Same Month (e.g. Dec paid on Dec 28)</option>
-              </select>
+                <X className="h-4 w-4" />
+              </button>
             </div>
-            <div className="flex flex-col justify-center gap-1.5">
-              <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-700">
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                  Pay Day (1–31)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={31}
+                  value={scheduleCfg.payDayOfMonth}
+                  onChange={(e) =>
+                    setScheduleCfg((prev) => ({
+                      ...prev,
+                      payDayOfMonth: Math.min(31, Math.max(1, Number(e.target.value || 1))),
+                    }))
+                  }
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-bold"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                  Pay Timing
+                </label>
+                <select
+                  value={scheduleCfg.payTiming}
+                  onChange={(e) =>
+                    setScheduleCfg((prev) => ({
+                      ...prev,
+                      payTiming: e.target.value as 'NEXT_MONTH' | 'SAME_MONTH',
+                    }))
+                  }
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-semibold"
+                >
+                  <option value="NEXT_MONTH">Next Month</option>
+                  <option value="SAME_MONTH">Same Month</option>
+                </select>
+              </div>
+            </div>
+            <div className="space-y-2 rounded-xl bg-slate-50 p-3">
+              <label className="flex cursor-pointer items-center gap-2 font-semibold text-slate-700">
                 <input
                   type="checkbox"
                   checked={scheduleCfg.proRataEnabled}
@@ -1275,9 +1594,9 @@ export function PayrollGeneratorPanel({
                   }
                   className="accent-[#E2136E]"
                 />
-                Partial Month Pay (New Joiners)
+                Partial month pay for new joiners
               </label>
-              <label className="inline-flex cursor-pointer items-center gap-1.5 font-semibold text-slate-700">
+              <label className="flex cursor-pointer items-center gap-2 font-semibold text-slate-700">
                 <input
                   type="checkbox"
                   checked={scheduleCfg.autoAttendanceSummary}
@@ -1289,173 +1608,147 @@ export function PayrollGeneratorPanel({
                   }
                   className="accent-[#E2136E]"
                 />
-                Sync Attendance Summary
+                Sync attendance summary
               </label>
             </div>
-            <div className="flex items-end">
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setScheduleOpen(false)}
+                className="h-9 rounded-xl border border-slate-200 px-4 font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
               <button
                 type="submit"
                 disabled={savingSchedule}
-                className="h-9 w-full rounded-xl bg-[#E2136E] font-bold text-white hover:bg-[#c8105f] disabled:opacity-50"
+                className="h-9 rounded-xl bg-[#E2136E] px-5 font-bold text-white hover:bg-[#c8105f] disabled:opacity-50"
               >
-                {savingSchedule ? 'Saving...' : 'Save Salary Schedule'}
+                {savingSchedule ? 'Saving...' : 'Save Settings'}
               </button>
             </div>
           </form>
-        )}
-
-        <div className="grid grid-cols-3 gap-2 sm:grid-cols-6 lg:grid-cols-12">
-          {Array.from({ length: 12 }, (_, mIdx) => {
-            const ym = `${calendarYear}-${String(mIdx + 1).padStart(2, '0')}`;
-            const label = new Date(calendarYear, mIdx, 1).toLocaleDateString('en-US', {
-              month: 'short',
-            });
-            const found = runs.find((r) => r.periodMonth === ym);
-            const paidCnt = found
-              ? found.items.filter(
-                  (it) => it.policySnapshot?.payoutStatus === 'PAID',
-                ).length
-              : 0;
-            const totalCnt = found?.items.length ?? 0;
-            const allPaid = found && totalCnt > 0 && paidCnt === totalCnt;
-            const isSelected = selectedMonthFilter === ym;
-
-            return (
-              <button
-                key={ym}
-                type="button"
-                onClick={() => {
-                  setPeriodMonth(ym);
-                  if (found) {
-                    setSelectedMonthFilter((prev) => (prev === ym ? 'ALL' : ym));
-                  }
-                }}
-                className={`rounded-xl border p-2 text-center transition ${
-                  isSelected
-                    ? 'border-[#E2136E] ring-2 ring-[#E2136E]/20 bg-pink-50/40'
-                    : allPaid
-                      ? 'border-emerald-200 bg-emerald-50/70 hover:border-emerald-300'
-                      : found?.status === 'APPROVED'
-                        ? 'border-sky-200 bg-sky-50/70 hover:border-sky-300'
-                        : found
-                          ? 'border-amber-200 bg-amber-50/70 hover:border-amber-300'
-                          : 'border-slate-200 bg-slate-50/60 hover:border-slate-300'
-                }`}
-              >
-                <div className="text-[11px] font-extrabold text-slate-900">{label}</div>
-                <div
-                  className={`mt-0.5 text-[9.5px] font-bold ${
-                    allPaid
-                      ? 'text-emerald-700'
-                      : found?.status === 'APPROVED'
-                        ? 'text-sky-700'
-                        : found
-                          ? 'text-amber-700'
-                          : 'text-slate-400'
-                  }`}
-                >
-                  {allPaid
-                    ? 'All Paid'
-                    : found
-                      ? `${paidCnt}/${totalCnt} Paid`
-                      : 'No Sheet'}
-                </div>
-              </button>
-            );
-          })}
         </div>
-      </div>
+      )}
 
-      <form
-        onSubmit={handleGenerate}
-        className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs"
-      >
-        <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-          <Users className="h-4 w-4 text-[#E2136E]" />
-          Generate Monthly Payroll Sheet (with Custom Bonus / Deduction)
-        </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-              Payroll Month
-            </label>
-            <input
-              type="month"
-              value={periodMonth}
-              onChange={(e) => setPeriodMonth(e.target.value)}
-              className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-              Custom Bonus Title
-            </label>
-            <input
-              value={customBonusTitle}
-              onChange={(e) => setCustomBonusTitle(e.target.value)}
-              placeholder="e.g. Eid / KPI Bonus"
-              className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-              Bonus per Staff
-            </label>
-            <input
-              type="number"
-              min="0"
-              value={customBonus}
-              onChange={(e) => setCustomBonus(e.target.value)}
-              className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-              Custom Deduction Title
-            </label>
-            <input
-              value={customDeductionTitle}
-              onChange={(e) => setCustomDeductionTitle(e.target.value)}
-              placeholder="e.g. Late / Advance"
-              className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-              Deduction
-            </label>
-            <input
-              type="number"
-              min="0"
-              value={customDeduction}
-              onChange={(e) => setCustomDeduction(e.target.value)}
-              className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-            />
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <label className="inline-flex items-center gap-2 font-semibold text-slate-700">
-            <input
-              type="checkbox"
-              checked={autoApprove}
-              onChange={(e) => setAutoApprove(e.target.checked)}
-              className="accent-[#E2136E]"
-            />
-            Approve payroll immediately
-          </label>
-          <button
-            type="submit"
-            disabled={generating}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-5 font-semibold text-white hover:bg-[#c8105f] disabled:opacity-50"
+      {/* Generate Monthly Payroll Sheet Modal */}
+      {generateOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 backdrop-blur-xs"
+          onClick={() => setGenerateOpen(false)}
+        >
+          <form
+            onSubmit={handleGenerate}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl text-xs"
           >
-            <Wallet className="h-3.5 w-3.5" />
-            {generating ? 'Generating...' : 'Generate Payroll Sheet'}
-          </button>
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">Generate Payroll Sheet</h3>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  Create monthly salary sheet with optional bonus or deduction.
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setGenerateOpen(false)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-[11px] font-bold text-slate-700">
+                Payroll Month
+              </label>
+              <input
+                type="month"
+                required
+                value={periodMonth}
+                onChange={(e) => setPeriodMonth(e.target.value)}
+                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-semibold"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Bonus Title (Optional)
+                </label>
+                <input
+                  value={customBonusTitle}
+                  onChange={(e) => setCustomBonusTitle(e.target.value)}
+                  placeholder="e.g. Eid Bonus"
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Bonus per Staff
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={customBonus}
+                  onChange={(e) => setCustomBonus(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Deduction Title (Optional)
+                </label>
+                <input
+                  value={customDeductionTitle}
+                  onChange={(e) => setCustomDeductionTitle(e.target.value)}
+                  placeholder="e.g. Advance"
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Deduction Amount
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  value={customDeduction}
+                  onChange={(e) => setCustomDeduction(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
+                />
+              </div>
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-slate-50 p-3 font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={autoApprove}
+                onChange={(e) => setAutoApprove(e.target.checked)}
+                className="accent-[#E2136E]"
+              />
+              Approve immediately after generating
+            </label>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setGenerateOpen(false)}
+                className="h-9 rounded-xl border border-slate-200 px-4 font-semibold text-slate-600 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={generating}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-5 font-bold text-white hover:bg-[#c8105f] disabled:opacity-50"
+              >
+                <Wallet className="h-3.5 w-3.5" />
+                {generating ? 'Generating...' : 'Generate Sheet'}
+              </button>
+            </div>
+          </form>
         </div>
-      </form>
+      )}
 
-      {runs.length > 0 && (
+      {activeRun && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm text-xs">
           <div className="relative flex-1 min-w-[220px]">
             <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
@@ -1463,7 +1756,7 @@ export function PayrollGeneratorPanel({
               type="text"
               value={staffSearch}
               onChange={(e) => setStaffSearch(e.target.value)}
-              placeholder="Search employee by name or code (e.g. FF-EMP-2026)..."
+              placeholder="Search employee by name or code..."
               className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-8 pr-3 text-xs outline-none focus:border-[#E2136E]"
             />
           </div>
@@ -1482,15 +1775,6 @@ export function PayrollGeneratorPanel({
               ))}
             </select>
           )}
-          {selectedMonthFilter !== 'ALL' && (
-            <button
-              type="button"
-              onClick={() => setSelectedMonthFilter('ALL')}
-              className="h-9 rounded-xl border border-pink-200 bg-pink-50 px-3 text-xs font-bold text-[#E2136E]"
-            >
-              Month: {selectedMonthFilter} ×
-            </button>
-          )}
           <select
             aria-label="Filter Payroll Staff by Status"
             value={payoutFilter}
@@ -1504,14 +1788,33 @@ export function PayrollGeneratorPanel({
         </div>
       )}
 
-      {runs.length === 0 ? (
-        <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-xs text-slate-400">
-          No payroll runs generated yet. Select a month above and click Generate Payroll Sheet.
+      {!activeRun ? (
+        <div className="flex flex-col items-center justify-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-12 text-center">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-pink-50 text-[#E2136E]">
+            <Calendar className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="text-sm font-bold text-slate-900">
+              No payroll sheet for {formatMonthLabel(activeMonth)}
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Generate a sheet for this month to start paying salaries.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setPeriodMonth(activeMonth);
+              setGenerateOpen(true);
+            }}
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-bold text-white shadow-sm hover:bg-[#c8105f]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Generate {formatMonthLabel(activeMonth)} Sheet
+          </button>
         </div>
       ) : (
-        runs
-          .filter((r) => selectedMonthFilter === 'ALL' || r.periodMonth === selectedMonthFilter)
-          .map((run) => {
+        [activeRun].map((run) => {
           const q = staffSearch.trim().toLowerCase();
           const filteredItems = run.items.filter((it) => {
             const snap = (it.policySnapshot ?? {}) as Record<string, unknown>;
@@ -1738,107 +2041,6 @@ export function PayrollGeneratorPanel({
           );
         })
       )}
-
-      <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-5 py-3.5">
-          <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
-            <Coins className="h-4 w-4 text-[#E2136E]" />
-            15-Day Allowance Claims ({benefits.length})
-          </div>
-          <span className="text-[11px] font-medium text-slate-500">
-            Conveyance, mobile &amp; TADA claims across active staff
-          </span>
-        </div>
-        {benefits.length === 0 ? (
-          <div className="p-6 text-center text-xs text-slate-400">
-            No 15-day benefit claims submitted yet.
-          </div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-slate-100 bg-slate-50/60 text-slate-500">
-                <tr>
-                  <th className="px-4 py-2.5 font-semibold">Employee</th>
-                  <th className="px-4 py-2.5 font-semibold">Cycle Period</th>
-                  <th className="px-4 py-2.5 text-right font-semibold">Claimed</th>
-                  <th className="px-4 py-2.5 font-semibold">Status</th>
-                  <th className="px-4 py-2.5 text-right font-semibold">Settlement</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {benefits.map((b) => (
-                  <tr key={b.id} className="hover:bg-slate-50/60">
-                    <td className="px-4 py-2.5 font-semibold text-slate-900">
-                      {b.employee?.fullName ?? 'Employee'}{' '}
-                      <span className="text-[10.5px] text-slate-400">
-                        ({b.employee?.employeeCode ?? 'EMP'})
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5 tabular-nums text-slate-600">
-                      {new Date(b.periodStart).toLocaleDateString('en-GB')} –{' '}
-                      {new Date(b.periodEnd).toLocaleDateString('en-GB')}
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-bold tabular-nums text-slate-900">
-                      {Number(b.claimedAmount).toLocaleString()}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
-                          b.status === 'PAID'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : b.status === 'APPROVED'
-                              ? 'bg-sky-100 text-sky-800'
-                              : b.status === 'REJECTED'
-                                ? 'bg-rose-100 text-rose-700'
-                                : 'bg-amber-100 text-amber-800'
-                        }`}
-                      >
-                        {humanizeStatusLabel(b.status)}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        {b.status === 'PENDING' && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => updateBenefitStatus(b.id, 'APPROVED')}
-                              className="rounded-lg bg-sky-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-sky-700"
-                            >
-                              Approve
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => updateBenefitStatus(b.id, 'REJECTED')}
-                              className="rounded-lg border border-rose-200 px-2.5 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
-                            >
-                              Reject
-                            </button>
-                          </>
-                        )}
-                        {(b.status === 'PENDING' || b.status === 'APPROVED') && (
-                          <button
-                            type="button"
-                            onClick={() => updateBenefitStatus(b.id, 'PAID')}
-                            className="rounded-lg bg-[#E2136E] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#c8105f]"
-                          >
-                            Mark Paid
-                          </button>
-                        )}
-                        {b.status === 'PAID' && (
-                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Settled
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </div>
 
       {payoutTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4 backdrop-blur-xs">
@@ -2402,7 +2604,7 @@ export function FinancialStatementsPanel() {
         <div className="grid gap-4 lg:grid-cols-2">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-2">
             <h3 className="text-sm font-extrabold text-slate-900 mb-3">
-              Income Statement (Profit &amp; Loss)
+              Profit &amp; Loss Summary
             </h3>
             <div className="flex justify-between">
               <span className="text-slate-600">Service Sales Revenue</span>
@@ -2413,7 +2615,7 @@ export function FinancialStatementsPanel() {
               <strong className="tabular-nums text-emerald-700">+{pl.glOtherIncome.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-600">Supplier Costs</span>
+              <span className="text-slate-600">Cost</span>
               <strong className="tabular-nums text-rose-600">-{pl.totalSupplierCost.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between border-t border-slate-100 pt-2">
@@ -2435,7 +2637,7 @@ export function FinancialStatementsPanel() {
               <strong className="tabular-nums text-rose-600">-{pl.totalCommissions.toLocaleString()}</strong>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-600">Refunds &amp; Credit Notes Issued</span>
+              <span className="text-slate-600">Refunds Issued</span>
               <strong className="tabular-nums text-amber-700">
                 {pl.totalRefunds > 0 ? `-${pl.totalRefunds.toLocaleString()}` : '0'}
               </strong>
@@ -2448,7 +2650,7 @@ export function FinancialStatementsPanel() {
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-2">
             <h3 className="text-sm font-extrabold text-slate-900 mb-3">
-              Daily Cash Summary &amp; Channel Balances
+              Daily Cash &amp; Payment Channels
             </h3>
             <div className="flex justify-between rounded-xl bg-emerald-50/70 px-3 py-2">
               <span className="font-bold text-emerald-800">Today Confirmed Collections</span>
@@ -2526,17 +2728,17 @@ export function FinancialStatementsPanel() {
         </table>
       </div>
 
-      {/* Credit Notes & Refunds */}
+      {/* Refunds History */}
       <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-3.5 text-sm font-bold text-slate-900">
           <RotateCcw className="h-4 w-4 text-[#E2136E]" />
-          Refunds &amp; Credit Notes Register ({creditNotes.length})
+          Refunds History ({creditNotes.length})
         </div>
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>
-              <th className="px-4 py-2.5 font-semibold">Credit Note #</th>
-              <th className="px-4 py-2.5 font-semibold">Kind / Method</th>
+              <th className="px-4 py-2.5 font-semibold">Refund #</th>
+              <th className="px-4 py-2.5 font-semibold">Type / Method</th>
               <th className="px-4 py-2.5 font-semibold">Reason</th>
               <th className="px-4 py-2.5 text-right font-semibold">Amount</th>
             </tr>
@@ -2545,7 +2747,7 @@ export function FinancialStatementsPanel() {
             {creditNotes.map((cn) => (
               <tr key={cn.id}>
                 <td className="px-4 py-2.5 font-mono font-bold text-[#E2136E]">{cn.creditNoteNumber}</td>
-                <td className="px-4 py-2.5">{cn.kind} • {cn.method}</td>
+                <td className="px-4 py-2.5">{cn.kind === 'CREDIT_NOTE' ? 'Adjustment' : 'Refund'} • {cn.method}</td>
                 <td className="px-4 py-2.5 text-slate-600">{cn.reason}</td>
                 <td className="px-4 py-2.5 text-right font-bold text-rose-600 tabular-nums">
                   {Number(cn.amount).toLocaleString()}
@@ -2555,7 +2757,7 @@ export function FinancialStatementsPanel() {
             {creditNotes.length === 0 && (
               <tr>
                 <td colSpan={4} className="px-4 py-6 text-center text-slate-400">
-                  No refunds or credit notes issued yet.
+                  No refunds issued yet.
                 </td>
               </tr>
             )}

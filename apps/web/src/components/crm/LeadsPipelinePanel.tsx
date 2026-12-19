@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { SlaTimerBadge } from './SlaTimerBadge';
+import { buildWhatsAppUrl } from '@/lib/whatsapp';
 import {
   ArrowRight,
   CalendarClock,
@@ -634,10 +635,7 @@ export function LeadsPipelinePanel({
               </tr>
             ) : (
               filteredLeads.map((lead) => {
-                const digits = lead.phone.replace(/\D/g, '');
-                const waUrl = digits
-                  ? `https://wa.me/${digits.startsWith('880') ? digits : `880${digits.replace(/^0/, '')}`}`
-                  : '#';
+                const waUrl = buildWhatsAppUrl(lead.phone);
                 return (
                   <tr key={lead.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3">
@@ -722,7 +720,7 @@ export function LeadsPipelinePanel({
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
-                        {digits && (
+                        {waUrl !== '#' && (
                           <a
                             href={waUrl}
                             target="_blank"

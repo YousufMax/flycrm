@@ -618,6 +618,14 @@ export class OperationsController {
         branchName: br?.name ?? null,
         branchCode: br?.code ?? null,
         branchAddress: br?.address ?? null,
+        passportCustody: (sc.passportCustody ?? []).map((pc) => ({
+          ...pc,
+          receivedPhotoUrl: this.opsService.findReceivedPhotoUrl(
+            req.user.tenantId,
+            sc.id,
+            pc.barcodeCode,
+          ),
+        })),
       };
     });
   }
@@ -724,6 +732,7 @@ export class OperationsController {
       deliveryRequired: boolean;
       deliveryMethod?: string;
       deliveryAddress?: string;
+      receivedPhotoDataUrl?: string;
       deliveryPhotoDataUrl?: string;
       receiverName?: string;
       receiverPhone?: string;

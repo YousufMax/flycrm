@@ -10,7 +10,6 @@ import {
   CustomerRegistrationModal,
   type RelationshipOptionItem,
 } from '@/components/crm/CustomerRegistrationModal';
-import { LeadsPipelinePanel } from '@/components/crm/LeadsPipelinePanel';
 import { SlaTimerBadge } from '@/components/crm/SlaTimerBadge';
 import {
   CustodyStatusBadge,
@@ -113,7 +112,6 @@ export default function CrmPage() {
     Boolean(ctx) &&
     (ctx!.isOwnership || canAny(['reports'], PermissionAction.VIEW));
 
-  const [crmView, setCrmView] = useState<'customers' | 'leads'>('customers');
   const [items, setItems] = useState<DashboardCustomer[]>([]);
   const [stats, setStats] = useState<DashboardStats | null>(null);
   const [total, setTotal] = useState(0);
@@ -150,6 +148,7 @@ export default function CrmPage() {
 
   const [barcodeInput, setBarcodeInput] = useState('');
   const [barcodeError, setBarcodeError] = useState<string | null>(null);
+  const [showCharts, setShowCharts] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const [regOpen, setRegOpen] = useState(false);
@@ -416,13 +415,13 @@ export default function CrmPage() {
   };
 
   return (
-    <AppShell title="Customer & Applicant Management">
+    <AppShell title="Clients">
       {/* Header */}
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
             <Briefcase className="h-6 w-6 text-[#E2136E]" />
-            Clients &amp; Leads
+            Clients
           </h1>
         </div>
 
@@ -457,17 +456,17 @@ export default function CrmPage() {
             <>
               <Link
                 href="/crm/new?mode=EXISTING"
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#E2136E]/30 bg-white px-3.5 text-xs font-semibold text-[#E2136E] hover:bg-[#E2136E]/5"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 transition hover:border-[#E2136E]/40 hover:text-[#E2136E]"
               >
                 <UserCheck className="h-3.5 w-3.5" />
-                Existing Customer
+                Existing
               </Link>
               <Link
                 href="/crm/new"
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f]"
               >
                 <UserPlus className="h-3.5 w-3.5" />
-                Add New Customer
+                Add Client
               </Link>
             </>
           )}
@@ -483,154 +482,26 @@ export default function CrmPage() {
         </div>
       )}
 
-      {/* CRM Mode Switcher: Registered Customers vs Leads & Inquiries Pipeline */}
-      <div className="mb-5 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setCrmView('customers')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-all ${
-            crmView === 'customers'
-              ? 'bg-[#E2136E] text-white shadow-sm'
-              : 'border border-slate-200 bg-white text-slate-700 hover:border-[#E2136E]/40'
-          }`}
-        >
-          <Users className="h-3.5 w-3.5" />
-          Registered Customers ({total})
-        </button>
-        <button
-          type="button"
-          onClick={() => setCrmView('leads')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition-all ${
-            crmView === 'leads'
-              ? 'bg-[#E2136E] text-white shadow-sm'
-              : 'border border-slate-200 bg-white text-slate-700 hover:border-[#E2136E]/40'
-          }`}
-        >
-          <Briefcase className="h-3.5 w-3.5" />
-          Leads &amp; Inquiries
-        </button>
-      </div>
-
-      {crmView === 'leads' ? (
-        <LeadsPipelinePanel
-          canCreate={canCreate}
-          canEdit={canEdit}
-          canDelete={canDelete}
-          onNotice={setNotice}
-        />
-      ) : (
-        <>
-
-      {/* KPI Cards */}
-      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      {/* Clean 4-Card KPI Strip */}
+      <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
-          { label: 'Total Customers', value: stats?.totalCustomers ?? 0 },
-          { label: 'Existing Customers', value: stats?.existingCustomers ?? 0 },
-          { label: 'New Customers', value: stats?.newCustomers ?? 0 },
-          { label: 'Total Applicants', value: stats?.totalApplicants ?? 0 },
-          { label: 'Single Applications', value: stats?.singleApplications ?? 0 },
-          { label: 'Multiple Applications', value: stats?.multipleApplications ?? 0 },
+          { label: 'Total Clients', value: stats?.totalCustomers ?? 0 },
+          { label: 'New', value: stats?.newCustomers ?? 0 },
+          { label: 'Repeat', value: stats?.existingCustomers ?? 0 },
+          { label: 'Applicants', value: stats?.totalApplicants ?? 0 },
         ].map((k) => (
           <div
             key={k.label}
             className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
           >
-            <div className="text-[11px] font-semibold text-slate-500">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
               {k.label}
             </div>
-            <div className="mt-1 text-2xl font-extrabold text-slate-900">
+            <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
               {k.value}
             </div>
           </div>
         ))}
-      </div>
-
-      {/* CRM & Lead Analytics Donut Charts */}
-      <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <InteractiveDonutCard
-          title="Customer Breakdown (New vs Existing)"
-          totalLabel="Total Customers"
-          valuePrefix=""
-          size={180}
-          strokeWidth={22}
-          data={[
-            { label: 'New Customers', value: stats?.newCustomers ?? 0, color: '#E2136E' },
-            { label: 'Existing / Repeat', value: stats?.existingCustomers ?? 0, color: '#10b981' },
-          ]}
-        />
-        <InteractiveDonutCard
-          title="Single vs. Group Applications"
-          totalLabel="Total Applications"
-          valuePrefix=""
-          size={180}
-          strokeWidth={22}
-          data={[
-            { label: 'Single Applications', value: stats?.singleApplications ?? 0, color: '#2563eb' },
-            { label: 'Multiple / Family', value: stats?.multipleApplications ?? 0, color: '#8b5cf6' },
-          ]}
-        />
-      </div>
-
-      {/* Recently Added Customers & Barcode Scanner */}
-      <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-3">
-        <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm lg:col-span-2">
-          <div className="mb-2.5 flex items-center justify-between">
-            <h2 className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-              Recently Added Customers
-            </h2>
-            <span className="text-[11px] text-slate-400">Latest 5</span>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {(stats?.recentlyAddedCustomers ?? []).map((r) => (
-              <Link
-                key={r.id}
-                href={`/crm/${r.id}`}
-                prefetch={false}
-                className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs hover:border-[#E2136E]"
-              >
-                <span className="tabular-nums text-[11px] font-bold tracking-tight text-[#E2136E]">
-                  {r.customerCode}
-                </span>
-                <span className="font-semibold text-slate-800">{r.fullName}</span>
-                <span className="text-[11px] text-slate-500">
-                  ({r._count?.applicants ?? 0} applicants)
-                </span>
-              </Link>
-            ))}
-            {(stats?.recentlyAddedCustomers ?? []).length === 0 && (
-              <span className="text-xs text-slate-400">No customers yet.</span>
-            )}
-          </div>
-        </div>
-
-        <form
-          onSubmit={handleBarcodeLookup}
-          className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
-        >
-          <h2 className="mb-2 flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-            <QrCode className="h-3.5 w-3.5 text-[#E2136E]" />
-            Barcode / Customer ID Scan
-          </h2>
-          <div className="flex gap-2">
-            <input
-              value={barcodeInput}
-              onChange={(e) => setBarcodeInput(e.target.value)}
-              placeholder="Scan FFBC-... or FF-CUS-..."
-              className="h-9 w-full rounded-xl border border-slate-200 px-3 text-xs focus:border-[#E2136E] focus:outline-none"
-            />
-            <button
-              type="submit"
-              className="h-9 shrink-0 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 shadow-2xs transition hover:border-[#E2136E] hover:text-[#E2136E]"
-            >
-              Lookup
-            </button>
-          </div>
-          {barcodeError && (
-            <p className="mt-1.5 text-[11px] font-semibold text-rose-600">
-              {barcodeError}
-            </p>
-          )}
-        </form>
       </div>
 
       {/* Filters & Search Toolbar */}
@@ -643,10 +514,21 @@ export default function CrmPage() {
               setPage(1);
               setSearch(e.target.value);
             }}
-            placeholder="Search Name, Phone, Customer ID, or Order ID..."
-            className="h-9 w-full rounded-xl border border-slate-200 pl-9 pr-3 text-xs focus:border-[#E2136E] focus:outline-none"
+            placeholder="Search name, phone or ID..."
+            className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs focus:border-[#E2136E] focus:bg-white focus:outline-none"
           />
         </div>
+        <button
+          type="button"
+          onClick={() => setShowCharts((v) => !v)}
+          className={`inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-xs font-semibold transition ${
+            showCharts
+              ? 'border-[#E2136E] bg-pink-50 text-[#E2136E]'
+              : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300 hover:text-slate-900'
+          }`}
+        >
+          {showCharts ? 'Hide Charts' : 'Charts'}
+        </button>
         <select
           value={typeFilter}
           onChange={(e) => {
@@ -758,6 +640,34 @@ export default function CrmPage() {
           )}
         </div>
       </div>
+
+      {/* Optional Donut Charts */}
+      {showCharts && (
+        <div className="mb-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
+          <InteractiveDonutCard
+            title="New vs Repeat Clients"
+            totalLabel="Total Clients"
+            valuePrefix=""
+            size={180}
+            strokeWidth={22}
+            data={[
+              { label: 'New', value: stats?.newCustomers ?? 0, color: '#E2136E' },
+              { label: 'Repeat', value: stats?.existingCustomers ?? 0, color: '#10b981' },
+            ]}
+          />
+          <InteractiveDonutCard
+            title="Single vs Group Applications"
+            totalLabel="Total"
+            valuePrefix=""
+            size={180}
+            strokeWidth={22}
+            data={[
+              { label: 'Single', value: stats?.singleApplications ?? 0, color: '#2563eb' },
+              { label: 'Group / Family', value: stats?.multipleApplications ?? 0, color: '#8b5cf6' },
+            ]}
+          />
+        </div>
+      )}
 
       {/* Bulk Assignment Action Bar */}
       {selectedIds.length > 0 && canEdit && (
@@ -1183,8 +1093,6 @@ export default function CrmPage() {
           </button>
         </div>
       </div>
-      </>
-      )}
 
       {/* Registration Modal */}
       <CustomerRegistrationModal

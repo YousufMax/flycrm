@@ -1908,6 +1908,22 @@ export class OperationsService {
     return { application: updated, historyEntry: history };
   }
 
+  findReceivedPhotoUrl(
+    tenantId: string,
+    caseId: string,
+    barcodeCode: string | null | undefined,
+  ): string | null {
+    if (!barcodeCode) return null;
+    const dir = path.join(CUSTOMER_PHOTOS_ROOT, tenantId, 'custody');
+    for (const ext of ['jpg', 'png', 'webp']) {
+      const fname = `${barcodeCode}-received.${ext}`;
+      if (fs.existsSync(path.join(dir, fname))) {
+        return `/api/v1/operations/cases/${caseId}/custody-photo/${fname}`;
+      }
+    }
+    return null;
+  }
+
   async upsertPassportCustody(
     tenantId: string,
     actorId: string,
@@ -1922,6 +1938,7 @@ export class OperationsService {
       deliveryRequired: boolean;
       deliveryMethod?: string;
       deliveryAddress?: string;
+      receivedPhotoDataUrl?: string;
       deliveryPhotoDataUrl?: string;
       receiverName?: string;
       receiverPhone?: string;
@@ -1942,6 +1959,36 @@ export class OperationsService {
     const barcodeCode =
       existing?.barcodeCode ||
       `FF-DOC-${randomBytes(4).toString('hex').toUpperCase()}`;
+
+    const dir = path.join(CUSTOMER_PHOTOS_ROOT, tenantId, 'custody');
+    let receivedPhotoUrl = this.findReceivedPhotoUrl(
+      tenantId,
+      serviceCase.id,
+      barcodeCode,
+    );
+    if (input.receivedPhotoDataUrl) {
+      const m = /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(
+        input.receivedPhotoDataUrl.trim(),
+      );
+      if (!m) {
+        throw new BadRequestException('Received passport picture must be JPEG, PNG, or WEBP.');
+      }
+      const buf = Buffer.from(m[2], 'base64');
+      if (buf.length > 5 * 1024 * 1024) {
+        throw new BadRequestException('Received passport picture must be 5 MB or smaller.');
+      }
+      fs.mkdirSync(dir, { recursive: true });
+      // Remove any prior received photo with a different extension
+      for (const oldExt of ['jpg', 'png', 'webp']) {
+        const oldPath = path.join(dir, `${barcodeCode}-received.${oldExt}`);
+        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
+      }
+      const ext = m[1].includes('png') ? 'png' : m[1].includes('webp') ? 'webp' : 'jpg';
+      const fname = `${barcodeCode}-received.${ext}`;
+      fs.writeFileSync(path.join(dir, fname), buf);
+      receivedPhotoUrl = `/api/v1/operations/cases/${serviceCase.id}/custody-photo/${fname}`;
+    }
+
     let deliveryPhotoUrl: string | undefined =
       existing?.deliveryPhotoUrl ?? undefined;
     if (input.deliveryPhotoDataUrl) {
@@ -1952,13 +1999,12 @@ export class OperationsService {
         throw new BadRequestException('Delivery picture must be JPEG, PNG, or WEBP.');
       }
       const buf = Buffer.from(m[2], 'base64');
-      if (buf.length > 2 * 1024 * 1024) {
-        throw new BadRequestException('Delivery picture must be 2 MB or smaller.');
+      if (buf.length > 5 * 1024 * 1024) {
+        throw new BadRequestException('Delivery picture must be 5 MB or smaller.');
       }
-      const dir = path.join(CUSTOMER_PHOTOS_ROOT, tenantId, 'custody');
       fs.mkdirSync(dir, { recursive: true });
       const ext = m[1].includes('png') ? 'png' : m[1].includes('webp') ? 'webp' : 'jpg';
-      const fname = `${barcodeCode}.${ext}`;
+      const fname = `${barcodeCode}-delivered.${ext}`;
       fs.writeFileSync(path.join(dir, fname), buf);
       deliveryPhotoUrl = `/api/v1/operations/cases/${serviceCase.id}/custody-photo/${fname}`;
     }
@@ -1974,11 +2020,11 @@ export class OperationsService {
       receivedDate:
         input.passportReceived || input.docsReceivedInOffice
           ? existing?.receivedDate ?? new Date()
-          : null,
+          : existing?.receivedDate ?? null,
       receivedById:
         input.passportReceived || input.docsReceivedInOffice
           ? existing?.receivedById ?? actorId
-          : null,
+          : existing?.receivedById ?? null,
       deliveredDate: input.markDelivered
         ? existing?.deliveredDate ?? new Date()
         : null,
@@ -2013,10 +2059,14 @@ export class OperationsService {
       action: 'PASSPORT_CUSTODY_RECORDED',
       entityType: 'PhysicalDocumentCustody',
       entityId: custody.id,
-      afterJson: { barcodeCode, passportReceived: input.passportReceived },
+      afterJson: {
+        barcodeCode,
+        passportReceived: input.passportReceived,
+        markDelivered: input.markDelivered,
+      },
     });
 
-    return custody;
+    return { ...custody, receivedPhotoUrl };
   }
 
   async getCustodyPhotoFile(tenantId: string, fileName: string) {
@@ -2079,7 +2129,7 @@ export class OperationsService {
       Math.max(1, Number(input.maxSizeMb ?? matchingTemplate?.maxSizeMb ?? 2)),
     );
     const allowedFormats =
-      matchingTemplate?.allowedFormats || 'PDF,JPG,JPEG,PNG';
+      matchingTemplate?.allowedFormats || 'PDF,JPG,JPEG,PNG,WEBP';
 
     if (buffer.length > allowedMb * 1024 * 1024) {
       throw new BadRequestException(

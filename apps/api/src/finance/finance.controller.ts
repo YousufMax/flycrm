@@ -145,13 +145,15 @@ export class FinanceController {
       orderBy: { createdAt: 'desc' },
       take: 150,
     });
-    if (canSeePayroll) return list;
-    // Protect coworker salary privacy in read-only expense transparency view
-    return list.filter(
-      (j) =>
-        !String(j.description || '').toLowerCase().includes('staff salary payout') &&
-        !(j.lines ?? []).some((l) => l.account?.code === '5000-SALARY'),
-    );
+    const visible = canSeePayroll
+      ? list
+      : // Protect coworker salary privacy in read-only expense transparency view
+        list.filter(
+          (j) =>
+            !String(j.description || '').toLowerCase().includes('staff salary payout') &&
+            !(j.lines ?? []).some((l) => l.account?.code === '5000-SALARY'),
+        );
+    return this.financeService.attachReceiptsToJournals(req.user.tenantId, visible);
   }
 
   @Post('quick-entry')
@@ -168,6 +170,8 @@ export class FinanceController {
       description?: string;
       branchId?: string;
       saveCustomCategory?: boolean;
+      receiptDataUrl?: string;
+      receiptFileName?: string;
     },
   ) {
     const amt = new Prisma.Decimal(body.amount || '0');
@@ -252,7 +256,7 @@ export class FinanceController {
 
     const branchTag = branch.code ? `[${branch.code}] ` : '';
 
-    return this.financeService.postJournalEntry(
+    const entry = await this.financeService.postJournalEntry(
       req.user.tenantId,
       req.user.userId,
       {
@@ -262,6 +266,80 @@ export class FinanceController {
         lines,
       },
     );
+
+    let receipt = null;
+    if (body.receiptDataUrl) {
+      receipt = await this.financeService.saveJournalReceipt(
+        req.user.tenantId,
+        companyId,
+        req.user.userId,
+        entry.id,
+        entry.entryNumber,
+        body.receiptDataUrl,
+        body.receiptFileName,
+      );
+    }
+
+    return { ...entry, receipt };
+  }
+
+  @Post('journals/:id/receipt')
+  @RequirePermission('accounting', PermissionAction.CREATE)
+  async uploadJournalReceipt(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { dataUrl: string; fileName?: string },
+  ) {
+    const entry = await this.prisma.journalEntry.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      select: { id: true, companyId: true, entryNumber: true },
+    });
+    if (!entry) throw new NotFoundException('Entry not found.');
+    return this.financeService.saveJournalReceipt(
+      req.user.tenantId,
+      entry.companyId,
+      req.user.userId,
+      entry.id,
+      entry.entryNumber,
+      body.dataUrl,
+      body.fileName,
+    );
+  }
+
+  @Get('journals/:id/receipt')
+  @RequirePermission('income_expenses', PermissionAction.VIEW)
+  async getJournalReceipt(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const canSeePayroll =
+      Boolean(req.user.isOwnership) ||
+      (req.user.permissions ?? []).some(
+        (p) =>
+          (p.resource === 'payroll' || p.resource === 'finance' || p.resource === '*') &&
+          p.action === PermissionAction.VIEW,
+      );
+    const entry = await this.prisma.journalEntry.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      include: { lines: { include: { account: true } } },
+    });
+    if (!entry) throw new NotFoundException('Entry not found.');
+    if (
+      !canSeePayroll &&
+      (String(entry.description || '').toLowerCase().includes('staff salary payout') ||
+        (entry.lines ?? []).some((l) => l.account?.code === '5000-SALARY'))
+    ) {
+      throw new NotFoundException('Receipt not found.');
+    }
+    const { filePath, fileName, mimeType } =
+      await this.financeService.getJournalReceiptFile(req.user.tenantId, id);
+    res.setHeader('Content-Type', mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${fileName.replace(/["\r\n]/g, '')}"`,
+    );
+    return res.sendFile(filePath);
   }
 
   @Post('journals')
@@ -971,17 +1049,21 @@ export class FinanceController {
     if (!['APPROVED', 'PAID', 'REJECTED'].includes(nextStatus)) {
       throw new BadRequestException('Invalid benefit claim status.');
     }
-    const updated = await this.prisma.benefitClaim.findFirst({
-      where: { id: claim.id, tenantId: req.user.tenantId },
-    });
+    if (claim.status === 'PAID') {
+      throw new BadRequestException('This benefit claim is already paid and cannot be modified.');
+    }
+    if (claim.status === 'REJECTED' && nextStatus !== 'APPROVED') {
+      throw new BadRequestException('Approve a rejected claim before marking it paid.');
+    }
     const transitionResult = await this.prisma.benefitClaim.updateMany({
       where: {
         id: claim.id,
         tenantId: req.user.tenantId,
-        ...(nextStatus === 'PAID' ? { status: { not: 'PAID' } } : {}),
+        status: { not: 'PAID' },
       },
       data: {
         status: nextStatus,
+        ...(nextStatus === 'PAID' ? { paidAt: new Date() } : {}),
         ...(nextStatus === 'APPROVED' || nextStatus === 'PAID'
           ? { reviewedById: claim.reviewedById ?? req.user.userId }
           : {}),
@@ -989,7 +1071,7 @@ export class FinanceController {
       },
     });
     const latestClaim =
-      (await this.prisma.benefitClaim.findUnique({ where: { id: claim.id } })) ?? updated ?? claim;
+      (await this.prisma.benefitClaim.findUnique({ where: { id: claim.id } })) ?? claim;
 
     const amt = Number(claim.amount ?? 0);
     if (nextStatus === 'PAID' && transitionResult.count === 1 && amt > 0) {
@@ -1047,8 +1129,12 @@ export class FinanceController {
     },
   ) {
     const month = (body.periodMonth || new Date().toISOString().slice(0, 7)).slice(0, 7);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw new BadRequestException('Invalid payroll month format. Use YYYY-MM.');
+    }
     const branch = await this.prisma.branch.findFirst({
-      where: { tenantId: req.user.tenantId },
+      where: { tenantId: req.user.tenantId, deletedAt: null },
+      orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
     });
     if (!branch) throw new NotFoundException('No company configured');
     const companyId = branch.companyId;
@@ -1112,6 +1198,9 @@ export class FinanceController {
     const scheduledPayDate = this.computeScheduledPayDate(month, scheduleCfg);
     const bonus = new Prisma.Decimal(body.customBonus || '0');
     const deduct = new Prisma.Decimal(body.customDeduction || '0');
+    if (bonus.lt(0) || deduct.lt(0)) {
+      throw new BadRequestException('Bonus and deduction amounts cannot be negative.');
+    }
 
     let totalNet = new Prisma.Decimal(0);
     const itemPayloads = employees.map((emp) => {
@@ -1193,6 +1282,9 @@ export class FinanceController {
       where: { id, tenantId: req.user.tenantId },
     });
     if (!run) throw new NotFoundException('Payroll run not found');
+    if (run.status === 'APPROVED' || run.status === 'LOCKED') {
+      throw new BadRequestException(`Payroll for ${run.periodMonth} is already ${run.status}.`);
+    }
     return this.prisma.payrollRun.update({
       where: { id: run.id },
       data: {
@@ -1242,6 +1334,9 @@ export class FinanceController {
       if (!freshItem) throw new NotFoundException('Payroll item not found');
       const freshSnap = (freshItem.policySnapshot ?? {}) as Record<string, unknown>;
       const firstTime = freshSnap.payoutStatus !== 'PAID';
+      if (!firstTime) {
+        return { updated: freshItem, wasFirstPayout: false, nextSnap: freshSnap };
+      }
       const nextSnap = {
         ...freshSnap,
         salaryForMonth: freshItem.payrollRun.periodMonth,
