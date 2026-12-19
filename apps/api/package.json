@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "build": "prisma generate && nest build && prisma db push --skip-generate --accept-data-loss && node dist/prisma/seed.js",
+    "build": "prisma generate && nest build && prisma db push --skip-generate && node dist/prisma/seed.js",
     "cloud:migrate": "prisma db push --accept-data-loss && ts-node prisma/seed.ts",
     "start": "node dist/main",
     "start:dev": "nest start --watch",
