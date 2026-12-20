@@ -29,6 +29,7 @@ export interface RequestMeta {
 
 @Injectable()
 export class AuthService {
+  private readonly lockoutEnabled = process.env.AUTH_LOCKOUT_ENABLED === 'true';
   private readonly maxFailedAttempts = 5;
   private readonly lockoutMinutes = 15;
 
@@ -77,24 +78,26 @@ export class AuthService {
       throw new ForbiddenException('Account is pending management approval.');
     }
 
-    if (user.lockedUntil && user.lockedUntil > new Date()) {
+    if (this.lockoutEnabled && user.lockedUntil && user.lockedUntil > new Date()) {
       await this.recordLoginAttempt(user.id, user.tenantId, dto.identifier, false, 'ACCOUNT_LOCKED', meta);
       throw new ForbiddenException('Account temporarily locked due to failed login attempts.');
     }
 
     const passwordValid = await verifySecret(user.passwordHash, dto.password);
     if (!passwordValid) {
-      const nextAttempts = user.failedLoginAttempts + 1;
-      const shouldLock = nextAttempts >= this.maxFailedAttempts;
-      await this.prisma.user.update({
-        where: { id: user.id },
-        data: {
-          failedLoginAttempts: nextAttempts,
-          lockedUntil: shouldLock
-            ? new Date(Date.now() + this.lockoutMinutes * 60 * 1000)
-            : null,
-        },
-      });
+      if (this.lockoutEnabled) {
+        const nextAttempts = user.failedLoginAttempts + 1;
+        const shouldLock = nextAttempts >= this.maxFailedAttempts;
+        await this.prisma.user.update({
+          where: { id: user.id },
+          data: {
+            failedLoginAttempts: nextAttempts,
+            lockedUntil: shouldLock
+              ? new Date(Date.now() + this.lockoutMinutes * 60 * 1000)
+              : null,
+          },
+        });
+      }
       await this.recordLoginAttempt(user.id, user.tenantId, dto.identifier, false, 'INVALID_PASSWORD', meta);
       throw new UnauthorizedException('Invalid credentials');
     }
