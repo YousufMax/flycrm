@@ -861,6 +861,18 @@ export class OperationsController {
         },
       });
 
+      // Keep linked invoices in the same branch when a ServiceCase moves branch.
+      if (body.branchId !== undefined && body.branchId !== existing.branchId) {
+        await tx.invoice.updateMany({
+          where: {
+            serviceCaseId: existing.id,
+            tenantId: req.user.tenantId,
+            isCancelled: false,
+          },
+          data: { branchId: body.branchId },
+        });
+      }
+
       // Sync linked primary/MAIN invoice(s) whenever pricing changes so Overview, Dues & Finance always match
       if (
         body.regularPrice !== undefined ||
@@ -876,12 +888,15 @@ export class OperationsController {
           orderBy: { createdAt: 'asc' },
         });
         const targetInv =
-          linkedInvoices.find((i) => i.invoiceType === 'MAIN') ??
-          (linkedInvoices.length === 1 ? linkedInvoices[0] : null);
+          linkedInvoices.find((i) => i.invoiceType === 'MAIN' && i.status !== 'REFUNDED') ??
+          (linkedInvoices.length === 1 && linkedInvoices[0].status !== 'REFUNDED'
+            ? linkedInvoices[0]
+            : null);
         if (targetInv) {
           const paid = targetInv.paidAmount;
+          const totalWithTax = selling.add(targetInv.taxAmount);
           const nextInvStatus =
-            paid.gte(selling) && selling.gt(0)
+            paid.gte(totalWithTax) && totalWithTax.gt(0)
               ? 'PAID'
               : paid.gt(0)
                 ? 'PARTIALLY_PAID'
@@ -891,7 +906,7 @@ export class OperationsController {
             data: {
               subtotal: regular,
               discount: disc,
-              totalAmount: selling,
+              totalAmount: totalWithTax,
               status: nextInvStatus,
             },
           });

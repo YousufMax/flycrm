@@ -24,8 +24,10 @@ export type LoginInput = z.infer<typeof loginSchema>;
 export const emergencyContactSchema = z.object({
   name: z.string().min(2),
   relationship: z.string().min(2),
+  phoneCountryCode: z.string().min(2).max(4).optional(),
   phone: z.string().min(6),
   whatsappSame: z.boolean().default(true),
+  whatsappCountryCode: z.string().min(2).max(4).optional(),
   whatsapp: z.string().optional(),
   address: z.string().min(4),
 });
@@ -51,19 +53,14 @@ export const onboardingSubmitSchema = z
     mobileCountryCode: z.string().min(2).max(4).default('BD'),
     mobileNumber: z.string().min(6),
     whatsappSameAsMobile: z.boolean().default(true),
+    whatsappCountryCode: z.string().min(2).max(4).optional(),
     whatsappNumber: z.string().optional(),
     presentAddress: z.string().min(4),
     permanentSameAsPresent: z.boolean().default(false),
     permanentAddress: z.string().min(4).optional(),
     nationality: z.string().min(2),
     nidOrPassport: z.string().min(5),
-    educationLevel: z.enum([
-      'SSC',
-      'HSC',
-      'Diploma',
-      "Bachelor's Degree",
-      "Master's Degree",
-    ]),
+    educationLevel: z.string().min(2).max(120),
     // Section B & C: Employment & Contract
     employeeCategory: z.nativeEnum(UserCategory),
     departmentId: z.string().uuid().optional(),
@@ -82,6 +79,7 @@ export const onboardingSubmitSchema = z
     // Reference Information
     hasReference: z.boolean().default(false),
     referenceName: z.string().optional(),
+    referenceContactCountryCode: z.string().min(2).max(4).optional(),
     referenceContact: z.string().optional(),
     referenceRelationship: z.string().optional(),
     referenceNotes: z.string().optional(),
@@ -89,6 +87,7 @@ export const onboardingSubmitSchema = z
     nomineeName: z.string().min(2),
     nomineeRelation: z.string().min(2),
     nomineeNid: z.string().min(5),
+    nomineeContactCountryCode: z.string().min(2).max(4).optional(),
     nomineeContact: z.string().min(6),
     nomineeAddress: z.string().min(4),
     nomineeWhatsappCountryCode: z.string().min(2).max(4).default('BD'),
@@ -131,7 +130,7 @@ export const onboardingSubmitSchema = z
     if (!data.whatsappSameAsMobile) {
       const waCheck = validatePhoneForCountry(
         data.whatsappNumber ?? '',
-        data.mobileCountryCode,
+        data.whatsappCountryCode ?? data.mobileCountryCode,
       );
       if (!waCheck.valid) {
         ctx.addIssue({

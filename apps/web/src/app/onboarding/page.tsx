@@ -9,6 +9,7 @@ import {
   EmploymentType,
   LocaleCode,
   UserCategory,
+  validatePhoneForCountry,
 } from '@fly-foreign/shared';
 import {
   ArrowLeft,
@@ -62,8 +63,10 @@ interface EmergencyContactState {
   name: string;
   relationship: string;
   customRelationship?: string;
+  phoneCountryCode: string;
   phone: string;
   whatsappSame: boolean;
+  whatsappCountryCode: string;
   whatsapp: string;
   address: string;
 }
@@ -99,6 +102,7 @@ export default function OnboardingPage() {
   const [gender, setGender] = useState<'MALE' | 'FEMALE' | 'OTHER'>('MALE');
   const [email, setEmail] = useState('');
   const [mobileCountryCode, setMobileCountryCode] = useState('BD');
+  const [whatsappCountryCode, setWhatsappCountryCode] = useState('BD');
   const [whatsappSameAsMobile, setWhatsappSameAsMobile] = useState(true);
   const [mobileNumber, setMobileNumber] = useState('');
   const [whatsappNumber, setWhatsappNumber] = useState('');
@@ -122,6 +126,7 @@ export default function OnboardingPage() {
   const [reportingManager, setReportingManager] = useState('');
   const [hasReference, setHasReference] = useState(false);
   const [referenceName, setReferenceName] = useState('');
+  const [referenceContactCountryCode, setReferenceContactCountryCode] = useState('BD');
   const [referenceContact, setReferenceContact] = useState('');
   const [referenceRelationship, setReferenceRelationship] = useState('');
   const [referenceNotes, setReferenceNotes] = useState('');
@@ -154,6 +159,7 @@ export default function OnboardingPage() {
   const [nomineeName, setNomineeName] = useState('');
   const [nomineeRelation, setNomineeRelation] = useState('Father');
   const [nomineeCustomRelation, setNomineeCustomRelation] = useState('');
+  const [nomineeContactCountryCode, setNomineeContactCountryCode] = useState('BD');
   const [nomineeContact, setNomineeContact] = useState('');
   const [nomineeNid, setNomineeNid] = useState('');
   const [nomineeAddress, setNomineeAddress] = useState('');
@@ -163,16 +169,20 @@ export default function OnboardingPage() {
   const [emergency1, setEmergency1] = useState<EmergencyContactState>({
     name: '',
     relationship: '',
+    phoneCountryCode: 'BD',
     phone: '',
     whatsappSame: true,
+    whatsappCountryCode: 'BD',
     whatsapp: '',
     address: '',
   });
   const [emergency2, setEmergency2] = useState<EmergencyContactState>({
     name: '',
     relationship: '',
+    phoneCountryCode: 'BD',
     phone: '',
     whatsappSame: true,
+    whatsappCountryCode: 'BD',
     whatsapp: '',
     address: '',
   });
@@ -217,27 +227,33 @@ export default function OnboardingPage() {
         if (d.gender !== undefined) setGender(d.gender);
         if (d.email !== undefined) setEmail(d.email);
         if (d.mobileCountryCode !== undefined) setMobileCountryCode(d.mobileCountryCode);
+        if (d.whatsappCountryCode !== undefined) setWhatsappCountryCode(d.whatsappCountryCode);
         if (d.whatsappSameAsMobile !== undefined) setWhatsappSameAsMobile(d.whatsappSameAsMobile);
         if (d.mobileNumber !== undefined) setMobileNumber(d.mobileNumber);
         if (d.whatsappNumber !== undefined) setWhatsappNumber(d.whatsappNumber);
         if (d.nidOrPassport !== undefined) setNidOrPassport(d.nidOrPassport);
         if (d.nationality !== undefined) setNationality(d.nationality);
         if (d.educationLevel !== undefined) setEducationLevel(d.educationLevel);
+        if (d.customEducationLevel !== undefined) setCustomEducationLevel(d.customEducationLevel);
         if (d.presentAddress !== undefined) setPresentAddress(d.presentAddress);
         if (d.permanentSameAsPresent !== undefined) setPermanentSameAsPresent(d.permanentSameAsPresent);
         if (d.permanentAddress !== undefined) setPermanentAddress(d.permanentAddress);
         if (d.selectedCategory !== undefined) setSelectedCategory(d.selectedCategory);
         if (d.departmentName !== undefined) setDepartmentName(d.departmentName);
+        if (d.customDepartmentName !== undefined) setCustomDepartmentName(d.customDepartmentName);
         if (d.jobCategory !== undefined) setJobCategory(d.jobCategory);
+        if (d.customJobCategory !== undefined) setCustomJobCategory(d.customJobCategory);
         if (d.position !== undefined) setPosition(d.position);
         if (d.reportingManager !== undefined) setReportingManager(d.reportingManager);
         if (d.hasReference !== undefined) setHasReference(d.hasReference);
         if (d.referenceName !== undefined) setReferenceName(d.referenceName);
+        if (d.referenceContactCountryCode !== undefined) setReferenceContactCountryCode(d.referenceContactCountryCode);
         if (d.referenceContact !== undefined) setReferenceContact(d.referenceContact);
         if (d.referenceRelationship !== undefined) setReferenceRelationship(d.referenceRelationship);
         if (d.referenceNotes !== undefined) setReferenceNotes(d.referenceNotes);
         if (d.agentLocation !== undefined) setAgentLocation(d.agentLocation);
         if (d.commissionCategory !== undefined) setCommissionCategory(d.commissionCategory);
+        if (d.customCommissionCat !== undefined) setCustomCommissionCat(d.customCommissionCat);
         if (d.employmentLevel !== undefined) setEmploymentLevel(d.employmentLevel);
         if (d.employmentType !== undefined) setEmploymentType(d.employmentType);
         if (d.branchId !== undefined) setBranchId(d.branchId);
@@ -248,22 +264,45 @@ export default function OnboardingPage() {
         if (d.currency !== undefined) setCurrency(d.currency);
         if (d.nomineeName !== undefined) setNomineeName(d.nomineeName);
         if (d.nomineeRelation !== undefined) setNomineeRelation(d.nomineeRelation);
+        if (d.nomineeCustomRelation !== undefined) setNomineeCustomRelation(d.nomineeCustomRelation);
+        if (d.nomineeContactCountryCode !== undefined) setNomineeContactCountryCode(d.nomineeContactCountryCode);
         if (d.nomineeContact !== undefined) setNomineeContact(d.nomineeContact);
         if (d.nomineeNid !== undefined) setNomineeNid(d.nomineeNid);
         if (d.nomineeAddress !== undefined) setNomineeAddress(d.nomineeAddress);
         if (d.nomineeWhatsappCountryCode !== undefined) setNomineeWhatsappCountryCode(d.nomineeWhatsappCountryCode);
         if (d.nomineeWhatsappNumber !== undefined) setNomineeWhatsappNumber(d.nomineeWhatsappNumber);
         if (d.nomineeOtherInfo !== undefined) setNomineeOtherInfo(d.nomineeOtherInfo);
-        if (d.emergency1 !== undefined) setEmergency1(d.emergency1);
-        if (d.emergency2 !== undefined) setEmergency2(d.emergency2);
+        if (d.emergency1 !== undefined) {
+          setEmergency1({
+            phoneCountryCode: 'BD',
+            whatsappCountryCode: 'BD',
+            ...d.emergency1,
+          });
+        }
+        if (d.emergency2 !== undefined) {
+          setEmergency2({
+            phoneCountryCode: 'BD',
+            whatsappCountryCode: 'BD',
+            ...d.emergency2,
+          });
+        }
         if (d.bankName !== undefined) setBankName(d.bankName);
         if (d.bankBranch !== undefined) setBankBranch(d.bankBranch);
         if (d.routingNumber !== undefined) setRoutingNumber(d.routingNumber);
         if (d.accountHolderName !== undefined) setAccountHolderName(d.accountHolderName);
         if (d.accountNumber !== undefined) setAccountNumber(d.accountNumber);
         if (d.accountType !== undefined) setAccountType(d.accountType);
+        if (d.customAccountType !== undefined) setCustomAccountType(d.customAccountType);
         if (d.selectedDegree !== undefined) setSelectedDegree(d.selectedDegree);
-        if (Array.isArray(d.eduFiles)) setEduFiles(d.eduFiles);
+        if (d.customDegreeName !== undefined) setCustomDegreeName(d.customDegreeName);
+        if (Array.isArray(d.eduFiles)) {
+          setEduFiles(
+            d.eduFiles.map((item: EducationUploadItem) => ({
+              ...item,
+              file: item.file instanceof File ? item.file : undefined,
+            })),
+          );
+        }
       }
     } catch {
       // Ignore corrupt draft
@@ -285,27 +324,33 @@ export default function OnboardingPage() {
           gender,
           email,
           mobileCountryCode,
+          whatsappCountryCode,
           whatsappSameAsMobile,
           mobileNumber,
           whatsappNumber,
           nidOrPassport,
           nationality,
           educationLevel,
+          customEducationLevel,
           presentAddress,
           permanentSameAsPresent,
           permanentAddress,
           selectedCategory,
           departmentName,
+          customDepartmentName,
           jobCategory,
+          customJobCategory,
           position,
           reportingManager,
           hasReference,
           referenceName,
+          referenceContactCountryCode,
           referenceContact,
           referenceRelationship,
           referenceNotes,
           agentLocation,
           commissionCategory,
+          customCommissionCat,
           employmentLevel,
           employmentType,
           branchId,
@@ -316,6 +361,8 @@ export default function OnboardingPage() {
           currency,
           nomineeName,
           nomineeRelation,
+          nomineeCustomRelation,
+          nomineeContactCountryCode,
           nomineeContact,
           nomineeNid,
           nomineeAddress,
@@ -330,8 +377,10 @@ export default function OnboardingPage() {
           accountHolderName,
           accountNumber,
           accountType,
+          customAccountType,
           selectedDegree,
-          eduFiles,
+          customDegreeName,
+          eduFiles: eduFiles.map(({ file: _file, ...meta }) => meta),
         }),
       );
     } catch {
@@ -347,27 +396,33 @@ export default function OnboardingPage() {
     gender,
     email,
     mobileCountryCode,
+    whatsappCountryCode,
     whatsappSameAsMobile,
     mobileNumber,
     whatsappNumber,
     nidOrPassport,
     nationality,
     educationLevel,
+    customEducationLevel,
     presentAddress,
     permanentSameAsPresent,
     permanentAddress,
     selectedCategory,
     departmentName,
+    customDepartmentName,
     jobCategory,
+    customJobCategory,
     position,
     reportingManager,
     hasReference,
     referenceName,
+    referenceContactCountryCode,
     referenceContact,
     referenceRelationship,
     referenceNotes,
     agentLocation,
     commissionCategory,
+    customCommissionCat,
     employmentLevel,
     employmentType,
     branchId,
@@ -378,6 +433,8 @@ export default function OnboardingPage() {
     currency,
     nomineeName,
     nomineeRelation,
+    nomineeCustomRelation,
+    nomineeContactCountryCode,
     nomineeContact,
     nomineeNid,
     nomineeAddress,
@@ -392,7 +449,9 @@ export default function OnboardingPage() {
     accountHolderName,
     accountNumber,
     accountType,
+    customAccountType,
     selectedDegree,
+    customDegreeName,
     eduFiles,
   ]);
 
@@ -404,8 +463,12 @@ export default function OnboardingPage() {
       .then((data) => {
         if (Array.isArray(data) && data.length > 0) {
           setBranches(data);
-          setBranchId(data[0].id);
-          setBranchName(`${data[0].name} (${data[0].address})`);
+          setBranchId((prev) => {
+            const exists = prev && data.some((b) => b.id === prev);
+            const target = exists ? data.find((b) => b.id === prev)! : data[0];
+            setBranchName(`${target.name} (${target.address})`);
+            return target.id;
+          });
         }
       })
       .catch(() => {});
@@ -433,6 +496,59 @@ export default function OnboardingPage() {
   const handleFinalSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+
+    if (step === 1) {
+      const mobileCheck = validatePhoneForCountry(mobileNumber, mobileCountryCode);
+      if (!mobileCheck.valid) {
+        setFormError(mobileCheck.error ?? 'Please enter a valid mobile number for the selected country.');
+        return;
+      }
+      if (!whatsappSameAsMobile) {
+        const waCheck = validatePhoneForCountry(whatsappNumber, whatsappCountryCode);
+        if (!waCheck.valid) {
+          setFormError(waCheck.error ?? 'Please enter a valid WhatsApp number for the selected country.');
+          return;
+        }
+      }
+    }
+
+    if (step === 2 && hasReference) {
+      const refCheck = validatePhoneForCountry(referenceContact, referenceContactCountryCode);
+      if (!refCheck.valid) {
+        setFormError(refCheck.error ?? 'Please enter a valid reference contact number for the selected country.');
+        return;
+      }
+    }
+
+    if (step === 3) {
+      const nomContactCheck = validatePhoneForCountry(nomineeContact, nomineeContactCountryCode);
+      if (!nomContactCheck.valid) {
+        setFormError(nomContactCheck.error ?? 'Please enter a valid nominee contact number.');
+        return;
+      }
+      const nomWaCheck = validatePhoneForCountry(nomineeWhatsappNumber, nomineeWhatsappCountryCode);
+      if (!nomWaCheck.valid) {
+        setFormError(nomWaCheck.error ?? 'Please enter a valid nominee WhatsApp number.');
+        return;
+      }
+      for (const [idx, ec] of ([
+        [1, emergency1],
+        [2, emergency2],
+      ] as const)) {
+        const ecPhoneCheck = validatePhoneForCountry(ec.phone, ec.phoneCountryCode);
+        if (!ecPhoneCheck.valid) {
+          setFormError(`Emergency Contact ${idx}: ${ecPhoneCheck.error ?? 'Invalid phone number.'}`);
+          return;
+        }
+        if (!ec.whatsappSame) {
+          const ecWaCheck = validatePhoneForCountry(ec.whatsapp, ec.whatsappCountryCode);
+          if (!ecWaCheck.valid) {
+            setFormError(`Emergency Contact ${idx} WhatsApp: ${ecWaCheck.error ?? 'Invalid WhatsApp number.'}`);
+            return;
+          }
+        }
+      }
+    }
 
     if (step < wizardSteps.length) {
       setStep((s) => s + 1);
@@ -470,6 +586,7 @@ export default function OnboardingPage() {
       mobileCountryCode,
       mobileNumber,
       whatsappSameAsMobile,
+      whatsappCountryCode: whatsappSameAsMobile ? mobileCountryCode : whatsappCountryCode,
       whatsappNumber: whatsappSameAsMobile ? mobileNumber : whatsappNumber,
       presentAddress,
       permanentSameAsPresent,
@@ -495,7 +612,10 @@ export default function OnboardingPage() {
       reportingManager: !isAgentRole && reportingManager ? reportingManager : undefined,
       hasReference,
       referenceName: hasReference ? referenceName : undefined,
-      referenceContact: hasReference ? referenceContact : undefined,
+      referenceContactCountryCode: hasReference ? referenceContactCountryCode : undefined,
+      referenceContact: hasReference
+        ? validatePhoneForCountry(referenceContact, referenceContactCountryCode).e164
+        : undefined,
       referenceRelationship: hasReference ? referenceRelationship : undefined,
       referenceNotes: hasReference ? referenceNotes : undefined,
       employmentLevel,
@@ -514,18 +634,27 @@ export default function OnboardingPage() {
           ? nomineeCustomRelation.trim() || 'Other'
           : nomineeRelation,
       nomineeNid,
-      nomineeContact,
+      nomineeContactCountryCode,
+      nomineeContact: validatePhoneForCountry(nomineeContact, nomineeContactCountryCode).e164,
       nomineeAddress,
       nomineeWhatsappCountryCode,
       nomineeWhatsappNumber,
       nomineeOtherInfo: nomineeOtherInfo || undefined,
-      emergencyContacts: [emergency1, emergency2].map((ec) => ({
-        ...ec,
-        relationship:
-          ec.relationship === 'OTHER' || ec.relationship === '__CUSTOM__'
-            ? (ec.customRelationship ?? '').trim() || 'OTHER'
-            : ec.relationship,
-      })),
+      emergencyContacts: [emergency1, emergency2].map((ec) => {
+        const phoneE164 = validatePhoneForCountry(ec.phone, ec.phoneCountryCode).e164;
+        const waE164 = ec.whatsappSame
+          ? phoneE164
+          : validatePhoneForCountry(ec.whatsapp, ec.whatsappCountryCode).e164;
+        return {
+          ...ec,
+          phone: phoneE164,
+          whatsapp: waE164,
+          relationship:
+            ec.relationship === 'OTHER' || ec.relationship === '__CUSTOM__'
+              ? (ec.customRelationship ?? '').trim() || 'OTHER'
+              : ec.relationship,
+        };
+      }),
       bankName,
       bankBranch,
       routingNumber,
@@ -593,11 +722,23 @@ export default function OnboardingPage() {
       }
 
       const errJson = await res.json().catch(() => ({}));
-      setFormError(
-        typeof errJson.message === 'string'
+      const fieldErrorList =
+        errJson && typeof errJson.fieldErrors === 'object' && errJson.fieldErrors
+          ? Object.entries(errJson.fieldErrors)
+              .flatMap(([field, msgs]) =>
+                Array.isArray(msgs) ? msgs.map((m) => `${field}: ${m}`) : [],
+              )
+          : [];
+      const formErrorList = Array.isArray(errJson?.formErrors) ? errJson.formErrors : [];
+      const readableError =
+        typeof errJson?.message === 'string'
           ? errJson.message
-          : `Registration could not be saved (HTTP ${res.status}). Your draft is preserved — please retry.`,
-      );
+          : Array.isArray(errJson?.message)
+            ? errJson.message.join(', ')
+            : [...formErrorList, ...fieldErrorList].length > 0
+              ? [...formErrorList, ...fieldErrorList].slice(0, 3).join(' • ')
+              : `Registration could not be saved (HTTP ${res.status}). Your draft is preserved — please retry.`;
+      setFormError(readableError);
       return;
     } catch {
       setFormError(
@@ -669,13 +810,14 @@ export default function OnboardingPage() {
           )}
         </div>
         <div className="space-y-1.5">
-          <Label className="text-slate-700">{t.phoneNumber}</Label>
-          <Input
+          <Label htmlFor={`emergency-${index}-phone`} className="text-slate-700">{t.phoneNumber}</Label>
+          <CountryPhoneInput
+            id={`emergency-${index}-phone`}
             required
-            placeholder="+8801XXXXXXXXX"
+            countryCode={state.phoneCountryCode}
+            onCountryChange={(c) => setState({ ...state, phoneCountryCode: c.code })}
             value={state.phone}
-            onChange={(e) => setState({ ...state, phone: e.target.value })}
-            className={inputCls}
+            onChange={(val) => setState({ ...state, phone: val })}
           />
         </div>
         <div className="flex flex-col justify-center rounded-xl border border-slate-200 bg-white px-3.5 py-2">
@@ -686,6 +828,7 @@ export default function OnboardingPage() {
             <label className="inline-flex cursor-pointer items-center gap-1.5">
               <input
                 type="radio"
+                name={`emergency-${index}-wa-same`}
                 className="accent-[#E2136E]"
                 checked={state.whatsappSame}
                 onChange={() => setState({ ...state, whatsappSame: true })}
@@ -695,6 +838,7 @@ export default function OnboardingPage() {
             <label className="inline-flex cursor-pointer items-center gap-1.5">
               <input
                 type="radio"
+                name={`emergency-${index}-wa-same`}
                 className="accent-[#E2136E]"
                 checked={!state.whatsappSame}
                 onChange={() => setState({ ...state, whatsappSame: false })}
@@ -705,13 +849,14 @@ export default function OnboardingPage() {
         </div>
         {!state.whatsappSame && (
           <div className="space-y-1.5 sm:col-span-2">
-            <Label className="text-slate-700">{t.whatsappNumber}</Label>
-            <Input
+            <Label htmlFor={`emergency-${index}-whatsapp`} className="text-slate-700">{t.whatsappNumber}</Label>
+            <CountryPhoneInput
+              id={`emergency-${index}-whatsapp`}
               required
-              placeholder="+8801XXXXXXXXX"
+              countryCode={state.whatsappCountryCode}
+              onCountryChange={(c) => setState({ ...state, whatsappCountryCode: c.code })}
               value={state.whatsapp}
-              onChange={(e) => setState({ ...state, whatsapp: e.target.value })}
-              className={inputCls}
+              onChange={(val) => setState({ ...state, whatsapp: val })}
             />
           </div>
         )}
@@ -1039,19 +1184,19 @@ export default function OnboardingPage() {
         initial={{ opacity: 0, y: 14 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.45, ease: 'easeOut' }}
-        className="mx-auto max-w-4xl overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-2xl shadow-slate-200/70"
+        className="mx-auto max-w-4xl rounded-3xl border border-slate-200/90 bg-white shadow-2xl shadow-slate-200/70"
       >
         {/* Minimal Premium Top Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-white px-4 py-4 sm:px-10 sm:py-5">
-          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-t-3xl border-b border-slate-100 bg-white px-4 py-4 sm:px-8 sm:py-5 lg:flex-nowrap lg:px-10">
+          <div className="flex min-w-0 items-center gap-3 sm:gap-4">
             <img
               src="/assets/fly-foreign-logo-wide.png"
               alt="Fly Foreign Logo"
-              className="-my-2 h-14 w-auto object-contain sm:h-20"
+              className="-my-2 h-12 w-auto shrink-0 object-contain sm:h-16"
             />
-            <div className="border-slate-200 sm:border-l sm:pl-4">
+            <div className="min-w-0 border-slate-200 sm:border-l sm:pl-4">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-base font-extrabold tracking-tight text-slate-900 sm:text-lg">
+                <h1 className="truncate text-base font-extrabold tracking-tight text-slate-900 sm:text-lg">
                   {t.registrationTitle}
                 </h1>
                 <span className="whitespace-nowrap rounded-full bg-[#E2136E]/10 px-2.5 py-0.5 text-[11px] font-semibold text-[#E2136E]">
@@ -1061,7 +1206,7 @@ export default function OnboardingPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             <div className="inline-flex items-center rounded-lg border border-slate-300 bg-slate-100 p-0.5 shadow-sm">
               <button
                 type="button"
@@ -1207,14 +1352,13 @@ export default function OnboardingPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.mobileNumber}</Label>
+                    <Label htmlFor="mobileNumber" className="text-slate-700">{t.mobileNumber}</Label>
                     <CountryPhoneInput
                       id="mobileNumber"
                       required
                       countryCode={mobileCountryCode}
                       onCountryChange={(country) => {
                         setMobileCountryCode(country.code);
-                        setNationality(country.nationality);
                       }}
                       value={mobileNumber}
                       onChange={setMobileNumber}
@@ -1228,6 +1372,7 @@ export default function OnboardingPage() {
                       <label className="inline-flex cursor-pointer items-center gap-1.5">
                         <input
                           type="radio"
+                          name="whatsappSameAsMobile"
                           className="accent-[#E2136E]"
                           checked={whatsappSameAsMobile}
                           onChange={() => setWhatsappSameAsMobile(true)}
@@ -1237,6 +1382,7 @@ export default function OnboardingPage() {
                       <label className="inline-flex cursor-pointer items-center gap-1.5">
                         <input
                           type="radio"
+                          name="whatsappSameAsMobile"
                           className="accent-[#E2136E]"
                           checked={!whatsappSameAsMobile}
                           onChange={() => setWhatsappSameAsMobile(false)}
@@ -1247,19 +1393,23 @@ export default function OnboardingPage() {
                   </div>
                   {!whatsappSameAsMobile && (
                     <div className="space-y-1.5">
-                      <Label className="text-slate-700">{t.whatsappNumber}</Label>
-                      <Input
+                      <Label htmlFor="whatsappNumber" className="text-slate-700">{t.whatsappNumber}</Label>
+                      <CountryPhoneInput
+                        id="whatsappNumber"
                         required
-                        placeholder="+8801XXXXXXXXX"
+                        countryCode={whatsappCountryCode}
+                        onCountryChange={(country) => {
+                          setWhatsappCountryCode(country.code);
+                        }}
                         value={whatsappNumber}
-                        onChange={(e) => setWhatsappNumber(e.target.value)}
-                        className={inputCls}
+                        onChange={setWhatsappNumber}
                       />
                     </div>
                   )}
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.nidPassport}</Label>
+                    <Label htmlFor="nidOrPassport" className="text-slate-700">{t.nidPassport}</Label>
                     <Input
+                      id="nidOrPassport"
                       required
                       placeholder="NID / Passport"
                       value={nidOrPassport}
@@ -1268,14 +1418,14 @@ export default function OnboardingPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label className="text-slate-700">{t.nationality}</Label>
+                    <Label htmlFor="nationality" className="text-slate-700">{t.nationality}</Label>
                     <SearchableNationalitySelect
                       id="nationality"
                       value={nationality}
                       onChange={(nat) => setNationality(nat)}
                     />
                   </div>
-                  <div className="space-y-1.5">
+                  <div className={`space-y-1.5 ${whatsappSameAsMobile ? 'sm:col-span-2 lg:col-span-1' : ''}`}>
                     <Label htmlFor="educationLevel" className="text-slate-700">{t.educationLevelLabel}</Label>
                     <select
                       id="educationLevel"
@@ -1305,9 +1455,10 @@ export default function OnboardingPage() {
                       />
                     )}
                   </div>
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <Label className="text-slate-700">{t.presentAddress}</Label>
+                  <div className="space-y-1.5 sm:col-span-2 lg:col-span-3">
+                    <Label htmlFor="presentAddress" className="text-slate-700">{t.presentAddress}</Label>
                     <Input
+                      id="presentAddress"
                       required
                       placeholder="House, Road, Area, City, Postal Code"
                       value={presentAddress}
@@ -1321,7 +1472,7 @@ export default function OnboardingPage() {
                       className={inputCls}
                     />
                   </div>
-                  <div className="sm:col-span-2">
+                  <div className="sm:col-span-2 lg:col-span-3">
                     <label className="inline-flex cursor-pointer items-center gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-800">
                       <input
                         type="checkbox"
@@ -1339,9 +1490,10 @@ export default function OnboardingPage() {
                     </label>
                   </div>
                   {!permanentSameAsPresent && (
-                    <div className="space-y-1.5 sm:col-span-2">
-                      <Label className="text-slate-700">{t.permanentAddress}</Label>
+                    <div className="space-y-1.5 sm:col-span-2 lg:col-span-3">
+                      <Label htmlFor="permanentAddress" className="text-slate-700">{t.permanentAddress}</Label>
                       <Input
+                        id="permanentAddress"
                         required
                         placeholder="Permanent House / Village, Post Office, Upazila, District"
                         value={permanentAddress}
@@ -1542,6 +1694,7 @@ export default function OnboardingPage() {
                         <label className="inline-flex cursor-pointer items-center gap-1.5">
                           <input
                             type="radio"
+                            name="hasReference"
                             className="accent-[#E2136E]"
                             checked={hasReference}
                             onChange={() => setHasReference(true)}
@@ -1551,6 +1704,7 @@ export default function OnboardingPage() {
                         <label className="inline-flex cursor-pointer items-center gap-1.5">
                           <input
                             type="radio"
+                            name="hasReference"
                             className="accent-[#E2136E]"
                             checked={!hasReference}
                             onChange={() => setHasReference(false)}
@@ -1572,13 +1726,14 @@ export default function OnboardingPage() {
                           />
                         </div>
                         <div className="space-y-1">
-                          <Label className="text-slate-700">{t.referenceContact}</Label>
-                          <Input
+                          <Label htmlFor="referenceContact" className="text-slate-700">{t.referenceContact}</Label>
+                          <CountryPhoneInput
+                            id="referenceContact"
                             required
-                            placeholder="+8801XXXXXXXXX"
+                            countryCode={referenceContactCountryCode}
+                            onCountryChange={(c) => setReferenceContactCountryCode(c.code)}
                             value={referenceContact}
-                            onChange={(e) => setReferenceContact(e.target.value)}
-                            className={inputCls}
+                            onChange={setReferenceContact}
                           />
                         </div>
                         <div className="space-y-1">
@@ -1838,12 +1993,13 @@ export default function OnboardingPage() {
                     </span>
                   </div>
 
-                  <div className="grid items-start gap-4 lg:grid-cols-12">
-                    <div className="space-y-4 lg:col-span-7">
-                      <div className="grid gap-4 sm:grid-cols-2">
+                  <div className="space-y-4">
+                    <div className="grid items-start gap-4 lg:grid-cols-12">
+                      <div className="grid gap-4 sm:grid-cols-2 lg:col-span-8">
                         <div className="space-y-1.5">
-                          <Label className="text-slate-700">{t.nomineeName}</Label>
+                          <Label htmlFor="nomineeName" className="text-slate-700">{t.nomineeName}</Label>
                           <Input
+                            id="nomineeName"
                             required
                             placeholder={t.nomineeName}
                             value={nomineeName}
@@ -1852,8 +2008,9 @@ export default function OnboardingPage() {
                           />
                         </div>
                         <div className="space-y-1.5">
-                          <Label className="text-slate-700">{t.relationship}</Label>
+                          <Label htmlFor="nomineeRelation" className="text-slate-700">{t.relationship}</Label>
                           <select
+                            id="nomineeRelation"
                             aria-label={`Nominee ${t.relationship}`}
                             value={nomineeRelation}
                             onChange={(e) => setNomineeRelation(e.target.value)}
@@ -1883,34 +2040,10 @@ export default function OnboardingPage() {
                             />
                           )}
                         </div>
-                      </div>
-                      <div className="grid gap-4 sm:grid-cols-2">
                         <div className="space-y-1.5">
-                          <Label className="text-slate-700">{t.nomineeContact}</Label>
+                          <Label htmlFor="nomineeNid" className="text-slate-700">{t.nomineeNid}</Label>
                           <Input
-                            required
-                            placeholder="+8801XXXXXXXXX"
-                            value={nomineeContact}
-                            onChange={(e) => setNomineeContact(e.target.value)}
-                            className={inputCls}
-                          />
-                        </div>
-                        <div className="space-y-1.5">
-                          <Label className="text-slate-700">{t.nomineeWhatsapp}</Label>
-                          <CountryPhoneInput
-                            id="nomineeWhatsapp"
-                            required
-                            countryCode={nomineeWhatsappCountryCode}
-                            onCountryChange={(c) => setNomineeWhatsappCountryCode(c.code)}
-                            value={nomineeWhatsappNumber}
-                            onChange={setNomineeWhatsappNumber}
-                          />
-                        </div>
-                      </div>
-                      <div className="grid gap-4 sm:grid-cols-2">
-                        <div className="space-y-1.5">
-                          <Label className="text-slate-700">{t.nomineeNid}</Label>
-                          <Input
+                            id="nomineeNid"
                             required
                             placeholder="10 or 17 digit NID"
                             value={nomineeNid}
@@ -1919,8 +2052,9 @@ export default function OnboardingPage() {
                           />
                         </div>
                         <div className="space-y-1.5">
-                          <Label className="text-slate-700">{t.nomineeOtherInfo}</Label>
+                          <Label htmlFor="nomineeOtherInfo" className="text-slate-700">{t.nomineeOtherInfo}</Label>
                           <Input
+                            id="nomineeOtherInfo"
                             placeholder="Occupation / Alternate contact"
                             value={nomineeOtherInfo}
                             onChange={(e) => setNomineeOtherInfo(e.target.value)}
@@ -1928,28 +2062,54 @@ export default function OnboardingPage() {
                           />
                         </div>
                       </div>
-                      <div className="space-y-1.5">
-                        <Label className="text-slate-700">{t.nomineeAddress}</Label>
-                        <Input
-                          required
-                          placeholder="Full residential address of nominee"
-                          value={nomineeAddress}
-                          onChange={(e) => setNomineeAddress(e.target.value)}
-                          className={inputCls}
+                      <div className="lg:col-span-4">
+                        <SmartMediaUpload
+                          label="Nominee Photograph"
+                          specText="JPG / PNG • Max 2 MB • Upload or Camera"
+                          captureMode="user"
+                          compact
+                          value={mediaFiles.nomineePhoto}
+                          onFileChange={(val) =>
+                            setMediaFiles((prev) => ({ ...prev, nomineePhoto: val }))
+                          }
                         />
                       </div>
                     </div>
 
-                    <div className="lg:col-span-5">
-                      <SmartMediaUpload
-                        label="Nominee Photograph"
-                        specText="JPG / PNG • Max 2 MB • Upload or Camera"
-                        captureMode="user"
-                        compact
-                        value={mediaFiles.nomineePhoto}
-                        onFileChange={(val) =>
-                          setMediaFiles((prev) => ({ ...prev, nomineePhoto: val }))
-                        }
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="nomineeContact" className="text-slate-700">{t.nomineeContact}</Label>
+                        <CountryPhoneInput
+                          id="nomineeContact"
+                          required
+                          countryCode={nomineeContactCountryCode}
+                          onCountryChange={(c) => setNomineeContactCountryCode(c.code)}
+                          value={nomineeContact}
+                          onChange={setNomineeContact}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label htmlFor="nomineeWhatsapp" className="text-slate-700">{t.nomineeWhatsapp}</Label>
+                        <CountryPhoneInput
+                          id="nomineeWhatsapp"
+                          required
+                          countryCode={nomineeWhatsappCountryCode}
+                          onCountryChange={(c) => setNomineeWhatsappCountryCode(c.code)}
+                          value={nomineeWhatsappNumber}
+                          onChange={setNomineeWhatsappNumber}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label htmlFor="nomineeAddress" className="text-slate-700">{t.nomineeAddress}</Label>
+                      <Input
+                        id="nomineeAddress"
+                        required
+                        placeholder="Full residential address of nominee"
+                        value={nomineeAddress}
+                        onChange={(e) => setNomineeAddress(e.target.value)}
+                        className={inputCls}
                       />
                     </div>
                   </div>
@@ -1997,7 +2157,7 @@ export default function OnboardingPage() {
                   <h3 className="mb-4 text-sm font-bold text-slate-900">
                     {t.bankInfoTitle}
                   </h3>
-                  <div className="grid gap-4 sm:grid-cols-3">
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     <div className="space-y-1.5">
                       <Label className="text-slate-700">{t.bankName}</Label>
                       <Input
@@ -2146,7 +2306,7 @@ export default function OnboardingPage() {
                         placeholder="Certificate title (e.g. IELTS, Diploma in IT)..."
                         value={customDegreeName}
                         onChange={(e) => setCustomDegreeName(e.target.value)}
-                        className="h-10 w-56 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                        className="h-10 w-full border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E] sm:w-56"
                       />
                     )}
 

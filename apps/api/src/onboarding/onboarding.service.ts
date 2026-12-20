@@ -93,7 +93,7 @@ export class OnboardingService {
       ? normalizedMobile
       : validatePhoneForCountry(
           input.whatsappNumber ?? '',
-          input.mobileCountryCode ?? 'BD',
+          input.whatsappCountryCode ?? input.mobileCountryCode ?? 'BD',
         ).e164;
 
     const permanentAddress = input.permanentSameAsPresent

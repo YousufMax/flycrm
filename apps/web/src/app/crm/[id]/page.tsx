@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useSearchParams } from 'next/navigation';
 import { PermissionAction } from '@fly-foreign/shared';
@@ -21,6 +21,7 @@ import { usePermissions } from '@/lib/permissions';
 import {
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -68,22 +69,35 @@ const DOC_STATUSES = [
 ];
 
 const WORKSPACE_TABS = [
-  { id: 'overview', label: '1. Overview' },
-  { id: 'personal', label: '2. Personal Info' },
-  { id: 'applicants', label: '3. Family / Applicants' },
-  { id: 'applications', label: '4. Applications' },
-  { id: 'documents', label: '5. Documents' },
-  { id: 'invoices', label: '6. Invoices' },
-  { id: 'payments', label: '7. Payments' },
-  { id: 'dues', label: '8. Outstanding Dues' },
-  { id: 'assignment', label: '9. Staff & Merge' },
-  { id: 'comms', label: '10. Communications' },
-  { id: 'notes', label: '11. Notes' },
-  { id: 'timeline', label: '12. Activity Timeline' },
-  { id: 'print', label: '13. Print & Downloads' },
+  { id: 'overview', label: 'Summary' },
+  { id: 'personal', label: 'Personal Info' },
+  { id: 'applicants', label: 'Family / Applicants' },
+  { id: 'applications', label: 'Applications' },
+  { id: 'documents', label: 'Documents' },
+  { id: 'invoices', label: 'Invoices' },
+  { id: 'payments', label: 'Payments' },
+  { id: 'dues', label: 'Outstanding Dues' },
+  { id: 'assignment', label: 'Staff & Merge' },
+  { id: 'comms', label: 'Communications' },
+  { id: 'notes', label: 'Notes' },
+  { id: 'timeline', label: 'Timeline' },
+  { id: 'print', label: 'Print & Downloads' },
 ] as const;
 
 type WorkspaceTabId = (typeof WORKSPACE_TABS)[number]['id'];
+
+const TAB_GROUPS: Array<{
+  id: string;
+  label: string;
+  tabs: ReadonlyArray<WorkspaceTabId>;
+}> = [
+  { id: 'overview', label: 'Overview', tabs: ['overview', 'personal'] },
+  { id: 'applications', label: 'Applications', tabs: ['applications', 'applicants'] },
+  { id: 'documents', label: 'Documents', tabs: ['documents'] },
+  { id: 'billing', label: 'Billing', tabs: ['invoices', 'payments', 'dues'] },
+  { id: 'activity', label: 'Activity', tabs: ['timeline', 'notes', 'comms'] },
+  { id: 'settings', label: 'Settings', tabs: ['assignment', 'print'] },
+];
 
 interface WorkspaceApplicant {
   id: string;
@@ -476,6 +490,31 @@ export default function CustomerProfilePage() {
     searchParams?.get('print') === 'photo',
   );
   const [twoCopyPrintOpen, setTwoCopyPrintOpen] = useState(false);
+  const [printMenuOpen, setPrintMenuOpen] = useState(false);
+  const printMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!printMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (printMenuRef.current && !printMenuRef.current.contains(e.target as Node)) {
+        setPrintMenuOpen(false);
+      }
+    };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPrintMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [printMenuOpen]);
+
+  const activeGroup = useMemo(
+    () => TAB_GROUPS.find((g) => g.tabs.includes(activeTab)) ?? TAB_GROUPS[0],
+    [activeTab],
+  );
 
   const loadProfile = useCallback(async () => {
     if (!customerId) return;
@@ -911,8 +950,8 @@ export default function CustomerProfilePage() {
   };
 
   return (
-    <AppShell title={`Customer • ${profile.customerCode}`}>
-      {/* Header */}
+    <AppShell title="Customer">
+      {/* Clean Header */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="flex items-center gap-3">
           <Link
@@ -927,19 +966,28 @@ export default function CustomerProfilePage() {
                 {profile.title ? `${profile.title} ` : ''}
                 {profile.fullName}
               </h1>
-              {(profile.branchName || profile.branchCode) && (
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-[#E2136E]/25 bg-pink-50 px-2.5 py-0.5 text-[11px] font-bold text-[#E2136E]">
-                  <span>Branch: {profile.branchName ?? 'Head Office'}</span>
-                  {profile.branchCode && (
-                    <span className="rounded bg-[#E2136E] px-1.5 py-0.2 font-mono text-[10px] text-white">
-                      {profile.branchCode}
-                    </span>
-                  )}
+              {profile.branchCode && (
+                <span
+                  title={profile.branchName ?? profile.branchCode}
+                  className="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-700"
+                >
+                  {profile.branchCode}
                 </span>
               )}
+              <span
+                className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  profile.status === 'ACTIVE'
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                    : profile.status === 'ARCHIVED'
+                      ? 'bg-slate-100 text-slate-600 ring-1 ring-slate-200'
+                      : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
+                }`}
+              >
+                {humanizeWsEnum(profile.status)}
+              </span>
             </div>
             <p className="mt-0.5 font-mono text-xs font-semibold text-[#E2136E]">
-              {profile.customerCode} • {profile.customerType} • {profile.status}
+              {profile.customerCode}
             </p>
           </div>
         </div>
@@ -952,22 +1000,61 @@ export default function CustomerProfilePage() {
             <Plus className="h-3.5 w-3.5" /> New Order
           </Link>
           {canPrint && (
-            <button
-              type="button"
-              onClick={() => setTwoCopyPrintOpen(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              <Printer className="h-3.5 w-3.5" /> 2-Copy Print
-            </button>
-          )}
-          {canPrint && (
-            <button
-              type="button"
-              onClick={() => setPhotoPrintOpen(true)}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[#E2136E]/35 bg-pink-50/70 px-3.5 text-xs font-semibold text-[#E2136E] transition hover:bg-pink-100"
-            >
-              <Printer className="h-3.5 w-3.5" /> Photo Print
-            </button>
+            <div ref={printMenuRef} className="relative">
+              <button
+                type="button"
+                aria-expanded={printMenuOpen}
+                aria-haspopup="menu"
+                onClick={() => setPrintMenuOpen((v) => !v)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                <Printer className="h-3.5 w-3.5" /> Print
+                <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition-transform ${printMenuOpen ? 'rotate-180' : ''}`} />
+              </button>
+              {printMenuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 top-11 z-40 w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPrintMenuOpen(false);
+                      setTwoCopyPrintOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    <Printer className="h-3.5 w-3.5 text-slate-500" />
+                    2-Copy Print
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPrintMenuOpen(false);
+                      setPhotoPrintOpen(true);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#E2136E] hover:bg-pink-50"
+                  >
+                    <Printer className="h-3.5 w-3.5" />
+                    Photo Print
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPrintMenuOpen(false);
+                      setActiveTab('print');
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    <Download className="h-3.5 w-3.5 text-slate-500" />
+                    All Downloads
+                  </button>
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -989,43 +1076,52 @@ export default function CustomerProfilePage() {
         </div>
       )}
 
-      {/* 13 Workspace Tabs Strip with Scroll Arrows */}
-      <div className="mb-5 flex items-center gap-1.5 print:hidden">
-        <button
-          type="button"
-          aria-label="Scroll tabs left"
-          onClick={() => tabRailRef.current?.scrollBy({ left: -240, behavior: 'smooth' })}
-          className="hidden h-9 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-xs hover:border-[#E2136E] hover:text-[#E2136E] sm:inline-flex"
-        >
-          <ChevronLeft className="h-4 w-4" />
-        </button>
+      {/* 6 Clean Workspace Tabs + Contextual Sub-pills */}
+      <div className="mb-5 space-y-2.5 print:hidden">
         <div
           ref={tabRailRef}
-          className="sidebar-scroll flex flex-1 gap-1.5 overflow-x-auto rounded-2xl border border-slate-200/90 bg-white/90 p-1.5 shadow-sm"
+          className="sidebar-scroll flex gap-1.5 overflow-x-auto rounded-2xl border border-slate-200/90 bg-white/90 p-1.5 shadow-sm"
         >
-          {WORKSPACE_TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setActiveTab(t.id)}
-              className={`shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
-                activeTab === t.id
-                  ? 'bg-[#E2136E] text-white shadow-xs'
-                  : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
+          {TAB_GROUPS.map((group) => {
+            const isActive = activeGroup.id === group.id;
+            return (
+              <button
+                key={group.id}
+                type="button"
+                onClick={() => setActiveTab(group.tabs[0])}
+                className={`shrink-0 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-semibold transition ${
+                  isActive
+                    ? 'bg-[#E2136E] text-white shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-100/80 hover:text-slate-900'
+                }`}
+              >
+                {group.label}
+              </button>
+            );
+          })}
         </div>
-        <button
-          type="button"
-          aria-label="Scroll tabs right"
-          onClick={() => tabRailRef.current?.scrollBy({ left: 240, behavior: 'smooth' })}
-          className="hidden h-9 w-8 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 shadow-xs hover:border-[#E2136E] hover:text-[#E2136E] sm:inline-flex"
-        >
-          <ChevronRight className="h-4 w-4" />
-        </button>
+
+        {activeGroup.tabs.length > 1 && (
+          <div className="flex flex-wrap gap-1.5 px-1">
+            {activeGroup.tabs.map((tabId) => {
+              const meta = WORKSPACE_TABS.find((t) => t.id === tabId)!;
+              return (
+                <button
+                  key={tabId}
+                  type="button"
+                  onClick={() => setActiveTab(tabId)}
+                  className={`rounded-lg px-3 py-1 text-[11px] font-semibold transition ${
+                    activeTab === tabId
+                      ? 'bg-[#E2136E]/10 text-[#E2136E] ring-1 ring-[#E2136E]/25'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70 hover:text-slate-900'
+                  }`}
+                >
+                  {meta.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* TAB 1: OVERVIEW */}
@@ -1034,7 +1130,7 @@ export default function CustomerProfilePage() {
           <div className="space-y-4">
             <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
               <h2 className="mb-3 text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                Client Photo (Staff Only)
+                Client Photo
               </h2>
               {isStaff ? (
                 <CustomerPhotoCapture
@@ -1050,12 +1146,6 @@ export default function CustomerProfilePage() {
               )}
               <div className="mt-4 space-y-1.5 border-t border-slate-100 pt-3 text-xs">
                 <div>
-                  <span className="text-slate-500">Client ID:</span>{' '}
-                  <span className="font-mono font-bold text-[#E2136E]">
-                    {profile.customerCode}
-                  </span>
-                </div>
-                <div>
                   <span className="text-slate-500">Branch:</span>{' '}
                   <strong>{profile.branchName ?? 'Head Office'}</strong>
                 </div>
@@ -1066,14 +1156,11 @@ export default function CustomerProfilePage() {
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 text-center shadow-sm">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 text-center shadow-sm">
               <BarcodeSvg
                 value={profile.barcodeCode ?? profile.customerCode}
-                height={52}
+                height={44}
               />
-              <p className="mt-2 text-[11px] text-slate-400">
-                Scannable ID ({profile.barcodeCode ?? profile.customerCode})
-              </p>
             </div>
           </div>
 

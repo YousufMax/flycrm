@@ -128,7 +128,7 @@ export function StepperTrigger({
   return (
     <button
       className={cn(
-        'flex shrink-0 cursor-pointer gap-2.5 rounded-lg text-start outline-none focus-visible:ring-2 focus-visible:ring-[#E2136E] disabled:cursor-default disabled:opacity-60',
+        'flex max-w-[140px] shrink-0 cursor-pointer gap-2 rounded-lg text-start outline-none focus-visible:ring-2 focus-visible:ring-[#E2136E] disabled:cursor-default disabled:opacity-60 lg:max-w-[165px]',
         orientation === 'horizontal'
           ? 'flex-col items-center text-center'
           : 'items-start',
@@ -196,7 +196,7 @@ export function StepperDescription({
 }: React.ComponentProps<'span'>): React.ReactElement {
   return (
     <span
-      className={cn('block text-[11px] text-slate-400', className)}
+      className={cn('hidden text-[11px] leading-tight text-slate-400 lg:block', className)}
       data-slot="stepper-description"
       {...props}
     />

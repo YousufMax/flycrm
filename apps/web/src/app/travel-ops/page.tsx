@@ -1769,10 +1769,26 @@ function TravelOpsInner() {
           </div>
         ) : (
           visibleCases.map((c) => {
-            const selling = Number(c.sellingPrice) || 0;
-            const adv = Number(c.advancePayment) || 0;
-            const due = Math.max(0, selling - adv);
-            const margin = selling - Number(c.supplierCost);
+            const invList = (c as unknown as {
+              invoices?: Array<{
+                id: string;
+                invoiceType: string;
+                totalAmount: string;
+                paidAmount: string;
+                status?: string;
+              }>;
+            }).invoices ?? [];
+            const mainInv =
+              invList.find((i) => i.invoiceType === 'MAIN') ?? invList[0];
+            const isInvRefunded = mainInv?.status === 'REFUNDED';
+            const selling = mainInv
+              ? Number(mainInv.totalAmount) || 0
+              : Number(c.sellingPrice) || 0;
+            const adv = mainInv
+              ? Number(mainInv.paidAmount) || 0
+              : Number(c.advancePayment) || 0;
+            const due = isInvRefunded ? 0 : Math.max(0, selling - adv);
+            const margin = isInvRefunded ? 0 : selling - Number(c.supplierCost);
             return (
               <div
                 key={`mob-${c.id}`}

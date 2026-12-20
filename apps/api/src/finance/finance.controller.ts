@@ -553,6 +553,12 @@ export class FinanceController {
           },
         });
       }
+      if (invoiceType === 'MAIN') {
+        await tx.serviceCase.update({
+          where: { id: body.serviceCaseId },
+          data: { advancePayment: paid },
+        });
+      }
       return created;
     });
   }
@@ -807,8 +813,14 @@ export class FinanceController {
         },
       });
 
-      const delta = nextAmt.sub(existing.amount);
-      const rawPaid = existing.invoice.paidAmount.add(delta);
+      const allPayments = await tx.payment.findMany({
+        where: { invoiceId: existing.invoiceId },
+        select: { amount: true },
+      });
+      const rawPaid = allPayments.reduce(
+        (sum, p) => sum.add(p.amount),
+        new Prisma.Decimal(0),
+      );
       const totalPaid = rawPaid.lt(0) ? new Prisma.Decimal(0) : rawPaid;
       const total = existing.invoice.totalAmount;
       if (totalPaid.gt(total)) {
@@ -877,7 +889,14 @@ export class FinanceController {
 
     return this.prisma.$transaction(async (tx) => {
       await tx.payment.delete({ where: { id: existing.id } });
-      const rawPaid = existing.invoice.paidAmount.sub(existing.amount);
+      const remainingPayments = await tx.payment.findMany({
+        where: { invoiceId: existing.invoiceId },
+        select: { amount: true },
+      });
+      const rawPaid = remainingPayments.reduce(
+        (sum, p) => sum.add(p.amount),
+        new Prisma.Decimal(0),
+      );
       const totalPaid = rawPaid.lt(0) ? new Prisma.Decimal(0) : rawPaid;
       const total = existing.invoice.totalAmount;
       const nextStatus = existing.invoice.isCancelled

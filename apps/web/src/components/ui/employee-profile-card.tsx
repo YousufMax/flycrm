@@ -11,7 +11,6 @@ export interface EmployeePerformanceMetrics {
   overallScore: number;
   attendanceRate: number;
   targetCompletion: number;
-  clientRating: string;
 }
 
 export interface EmployeeProfileCardProps {
@@ -188,12 +187,12 @@ export const EmployeeProfileCard = ({
                   Performance
                 </span>
                 <span className="font-bold text-[#E2136E] tabular-nums">
-                  {performance.overallScore}% • {performance.clientRating}
+                  {performance.overallScore}%
                 </span>
               </div>
               <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
                 <div
-                  style={{ width: `${performance.overallScore}%` }}
+                  style={{ width: `${Math.min(100, Math.max(0, performance.overallScore))}%` }}
                   className="h-full rounded-full bg-[#E2136E]"
                 />
               </div>

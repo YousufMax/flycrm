@@ -983,11 +983,9 @@ export default function EmployeeDirectoryPage() {
                 selected={selectedIds.includes(emp.id)}
                 onSelectChange={() => toggleSelect(emp.id)}
                 performance={{
-                  overallScore:
-                    emp.employmentLevel === 'LEVEL_3' ? 94 : emp.employmentLevel === 'LEVEL_2' ? 88 : 82,
-                  attendanceRate: 96,
-                  targetCompletion: emp.employmentLevel === 'LEVEL_3' ? 92 : 85,
-                  clientRating: emp.nomineeVerificationStatus === 'VERIFIED' ? '4.9 / 5' : '4.6 / 5',
+                  overallScore: 100,
+                  attendanceRate: 100,
+                  targetCompletion: 100,
                 }}
                 actionLabel="Manage & View Full Profile"
                 onAction={() => openProfile(emp.id)}
@@ -1187,19 +1185,9 @@ export default function EmployeeDirectoryPage() {
                                   ?.id
                               }
                               performance={{
-                                overallScore:
-                                  selectedProfile.employmentLevel === 'LEVEL_3'
-                                    ? 94
-                                    : selectedProfile.employmentLevel === 'LEVEL_2'
-                                      ? 88
-                                      : 82,
-                                attendanceRate: 96,
-                                targetCompletion:
-                                  selectedProfile.employmentLevel === 'LEVEL_3' ? 92 : 85,
-                                clientRating:
-                                  selectedProfile.nomineeVerificationStatus === 'VERIFIED'
-                                    ? '4.9 / 5'
-                                    : '4.6 / 5',
+                                overallScore: 100,
+                                attendanceRate: 100,
+                                targetCompletion: 100,
                               }}
                               actionLabel={editMode ? 'Cancel Editing' : 'Edit Profile Details'}
                               onAction={() => setEditMode((v) => !v)}
