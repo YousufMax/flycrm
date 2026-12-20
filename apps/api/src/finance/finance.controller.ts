@@ -470,27 +470,57 @@ export class FinanceController {
     const sc = await this.prisma.serviceCase.findFirst({
       where: { id: body.serviceCaseId, tenantId: req.user.tenantId },
     });
-    const companyId = body.companyId || sc?.companyId;
-    const branchId = body.branchId || sc?.branchId;
+    if (!sc) {
+      throw new NotFoundException('Service case not found');
+    }
+    const companyId = body.companyId || sc.companyId;
+    const branchId = body.branchId || sc.branchId;
     if (!companyId || !branchId) {
-      throw new Error('Company or Branch not found for ServiceCase');
+      throw new BadRequestException('Company or Branch not found for ServiceCase');
     }
 
     const sub = new Prisma.Decimal(body.subtotal);
     const disc = new Prisma.Decimal(body.discount ?? '0');
     const tax = new Prisma.Decimal(body.taxAmount ?? '0');
     const paid = new Prisma.Decimal(body.paidAmount ?? '0');
+    if (sub.lt(0) || disc.lt(0) || tax.lt(0) || paid.lt(0)) {
+      throw new BadRequestException('Invoice amounts cannot be negative.');
+    }
     const total = sub.sub(disc).add(tax);
+    if (total.lt(0)) {
+      throw new BadRequestException('Invoice total cannot be negative.');
+    }
+    if (paid.gt(total)) {
+      throw new BadRequestException('Paid amount cannot exceed invoice total.');
+    }
+    const invoiceType = body.invoiceType ?? 'MAIN';
     const invoiceNumber = `FF-INV-${new Date().getFullYear()}-${randomBytes(4).toString('hex').toUpperCase()}`;
 
     return this.prisma.$transaction(async (tx) => {
+      if (invoiceType === 'MAIN') {
+        const existingMain = await tx.invoice.findFirst({
+          where: {
+            tenantId: req.user.tenantId,
+            serviceCaseId: body.serviceCaseId,
+            invoiceType: 'MAIN',
+            isCancelled: false,
+            status: { not: 'REFUNDED' },
+          },
+          select: { invoiceNumber: true },
+        });
+        if (existingMain) {
+          throw new BadRequestException(
+            `This service case already has an active Main Invoice (${existingMain.invoiceNumber}). Edit that invoice instead, or choose another Billing Type.`,
+          );
+        }
+      }
       const created = await tx.invoice.create({
         data: {
           tenantId: req.user.tenantId,
           companyId,
           branchId,
           invoiceNumber,
-          invoiceType: body.invoiceType ?? 'MAIN',
+          invoiceType,
           serviceCaseId: body.serviceCaseId,
           applicantId: body.applicantId,
           subtotal: sub,
@@ -626,6 +656,15 @@ export class FinanceController {
       body.paidAmount !== undefined
         ? new Prisma.Decimal(body.paidAmount)
         : existing.paidAmount;
+    if (sub.lt(0) || disc.lt(0) || tax.lt(0) || paid.lt(0)) {
+      throw new BadRequestException('Invoice amounts cannot be negative.');
+    }
+    if (total.lt(0)) {
+      throw new BadRequestException('Invoice total cannot be negative.');
+    }
+    if (paid.gt(total)) {
+      throw new BadRequestException('Paid amount cannot exceed invoice total.');
+    }
     const cancelled = body.isCancelled ?? existing.isCancelled;
     const nextStatus = cancelled
       ? 'CANCELLED'
@@ -652,6 +691,26 @@ export class FinanceController {
         },
       });
 
+      // Keep the parent service case in the same branch when an invoice is moved.
+      if (
+        existing.serviceCaseId &&
+        body.branchId !== undefined &&
+        body.branchId !== existing.branchId
+      ) {
+        await tx.serviceCase.updateMany({
+          where: { id: existing.serviceCaseId, tenantId: req.user.tenantId },
+          data: { branchId: body.branchId },
+        });
+        await tx.invoice.updateMany({
+          where: {
+            serviceCaseId: existing.serviceCaseId,
+            tenantId: req.user.tenantId,
+            id: { not: existing.id },
+          },
+          data: { branchId: body.branchId },
+        });
+      }
+
       // Sync parent ServiceCase pricing & advancePayment if this is the MAIN invoice
       if (
         existing.invoiceType === 'MAIN' &&
@@ -664,14 +723,17 @@ export class FinanceController {
           where: { id: existing.serviceCaseId, tenantId: req.user.tenantId },
         });
         if (sc) {
+          // Tax is collected on behalf of the government, so it is not sales revenue/profit.
+          const preTax = sub.sub(disc);
+          const netSelling = preTax.lt(0) ? new Prisma.Decimal(0) : preTax;
           await tx.serviceCase.update({
             where: { id: sc.id },
             data: {
               regularPrice: sub,
               discount: disc,
-              sellingPrice: total,
+              sellingPrice: netSelling,
               advancePayment: paid,
-              profitAmount: total.sub(sc.supplierCost),
+              profitAmount: netSelling.sub(sc.supplierCost),
             },
           });
         }
@@ -749,6 +811,11 @@ export class FinanceController {
       const rawPaid = existing.invoice.paidAmount.add(delta);
       const totalPaid = rawPaid.lt(0) ? new Prisma.Decimal(0) : rawPaid;
       const total = existing.invoice.totalAmount;
+      if (totalPaid.gt(total)) {
+        throw new BadRequestException(
+          'Payment amount cannot make paid amount exceed invoice total.',
+        );
+      }
       const nextStatus = existing.invoice.isCancelled
         ? 'CANCELLED'
         : totalPaid.gte(total) && total.gt(0)
@@ -1689,6 +1756,21 @@ export class FinanceController {
         },
       }),
     ]);
+    // A cash refund reduces cash; a credit note/adjustment reduces the receivable instead.
+    const creditAcc =
+      kind === 'REFUND'
+        ? cashAcc
+        : await this.prisma.account.upsert({
+            where: { companyId_code: { companyId: invoice.companyId, code: '1020-AR' } },
+            update: {},
+            create: {
+              tenantId: req.user.tenantId,
+              companyId: invoice.companyId,
+              code: '1020-AR',
+              name: 'Accounts Receivable',
+              type: 'ASSET',
+            },
+          });
 
     const result = await this.prisma.$transaction(async (tx) => {
       const freshInvoice = await tx.invoice.findFirst({
@@ -1795,7 +1877,7 @@ export class FinanceController {
       description: `[${kind}] ${cnNum} on ${invoice.invoiceNumber} — ${body.reason.trim()}`,
       lines: [
         { accountId: refundAcc.id, debit: amt.toString(), credit: '0' },
-        { accountId: cashAcc.id, debit: '0', credit: amt.toString() },
+        { accountId: creditAcc.id, debit: '0', credit: amt.toString() },
       ],
     });
 
@@ -1888,20 +1970,28 @@ export class FinanceController {
         this.prisma.commissionSnapshot.findMany({
           where: {
             tenantId: req.user.tenantId,
-            status: { in: ['APPROVED', 'SETTLED'] },
-            serviceCase: {
-              status: { notIn: ['CANCELLED', 'REFUNDED'] },
-              NOT: {
-                invoices: {
-                  some: { status: 'REFUNDED' },
-                  none: { status: { not: 'REFUNDED' }, isCancelled: false },
+            ...(dateFilter ? { createdAt: dateFilter } : {}),
+            OR: [
+              {
+                status: 'SETTLED',
+                ...(scope.enforcedBranchId
+                  ? { serviceCase: { branchId: scope.enforcedBranchId } }
+                  : {}),
+              },
+              {
+                status: 'APPROVED',
+                serviceCase: {
+                  status: { notIn: ['CANCELLED', 'REFUNDED'] },
+                  NOT: {
+                    invoices: {
+                      some: { status: 'REFUNDED' },
+                      none: { status: { not: 'REFUNDED' }, isCancelled: false },
+                    },
+                  },
+                  ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
                 },
               },
-            },
-            ...(scope.enforcedBranchId
-              ? { serviceCase: { branchId: scope.enforcedBranchId } }
-              : {}),
-            ...(dateFilter ? { createdAt: dateFilter } : {}),
+            ],
           },
           include: { serviceCase: { select: { branchId: true } } },
         }),
@@ -1934,6 +2024,27 @@ export class FinanceController {
       else methodTotals.OTHER += val;
       if (new Date(p.receivedAt).toISOString().slice(0, 10) === todayStr) {
         dailyCollections += val;
+      }
+    }
+    // Cash refunds reduce the channel totals (credit notes only reduce invoice/revenue).
+    for (const cn of creditNotes) {
+      if (cn.kind !== 'REFUND') continue;
+      const val = Number(cn.amount || 0);
+      const m = (cn.method || 'CASH').toUpperCase();
+      if (m === 'CASH') methodTotals.CASH -= val;
+      else if (m === 'BANK' || m === 'BANK_TRANSFER') methodTotals.BANK -= val;
+      else if (
+        m === 'MOBILE_BANKING' ||
+        m === 'BKASH' ||
+        m === 'NAGAD' ||
+        m === 'ROCKET' ||
+        m === 'UPAY'
+      ) {
+        methodTotals.MOBILE_BANKING -= val;
+      } else if (m === 'CARD') methodTotals.CARD -= val;
+      else methodTotals.OTHER -= val;
+      if (new Date(cn.createdAt).toISOString().slice(0, 10) === todayStr) {
+        dailyCollections -= val;
       }
     }
 
@@ -1972,10 +2083,10 @@ export class FinanceController {
       (s, i) => s + Number(i.paidAmount || 0),
       0,
     );
-    const totalRefunds = creditNotes.reduce(
-      (s, cn) => s + Number(cn.amount || 0),
-      0,
-    );
+    // Credit notes/adjustments already reduce service sellingPrice; only cash refunds are deducted again.
+    const totalRefunds = creditNotes
+      .filter((cn) => cn.kind === 'REFUND')
+      .reduce((s, cn) => s + Number(cn.amount || 0), 0);
     const totalCommissions = commissions.reduce(
       (s, c) => s + Number(c.commissionAmt || 0),
       0,
@@ -2002,7 +2113,9 @@ export class FinanceController {
       const bCases = cases.filter((c) => c.branchId === b.id);
       const bInvs = invoices.filter((i) => i.branchId === b.id);
       const bComms = commissions.filter((c) => c.serviceCase?.branchId === b.id);
-      const bRefunds = creditNotes.filter((cn) => cn.branchId === b.id);
+      const bRefunds = creditNotes.filter(
+        (cn) => cn.branchId === b.id && cn.kind === 'REFUND',
+      );
 
       const rev = bCases.reduce((s, c) => s + Number(c.sellingPrice || 0), 0);
       const sup = bCases.reduce((s, c) => s + Number(c.supplierCost || 0), 0);

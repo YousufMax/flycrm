@@ -364,6 +364,14 @@ export class ConfigCenterService {
     if (!cleanCode || !cleanName) {
       throw new BadRequestException('Category Code and Display Name are required.');
     }
+    if (cleanName.length > 120) {
+      throw new BadRequestException('Category Display Name must be 120 characters or less.');
+    }
+    if (cleanCode.length > 60) {
+      throw new BadRequestException(
+        'Category Code must be 60 characters or less. Enter a shorter Code (optional).',
+      );
+    }
     const duplicate = await this.prisma.businessCategory.findFirst({
       where: { tenantId, code: cleanCode },
       select: { id: true },

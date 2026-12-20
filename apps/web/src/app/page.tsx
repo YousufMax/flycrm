@@ -8,16 +8,13 @@ import { EmployeeWorkspaceDashboard } from '@/components/EmployeeWorkspaceDashbo
 import { TeamPerformanceBoard } from '@/components/TeamPerformanceBoard';
 import { useI18n } from '@/lib/i18n';
 import { usePermissions } from '@/lib/permissions';
-import {
-  ContourLineChart,
-  type ContourDataPoint,
-} from '@/components/ui/contour-line-chart';
 import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
 import {
   ArrowUpRight,
   Briefcase,
   CheckCircle2,
   Clock,
+  Coins,
   Download,
   FileSpreadsheet,
   LayoutDashboard,
@@ -71,6 +68,19 @@ interface ReportsKpiData {
   }>;
 }
 
+interface DashboardStatements {
+  profitAndLoss: {
+    totalSalesRevenue: number;
+    glOtherIncome: number;
+    totalSupplierCost: number;
+    glOperatingExpenses?: number;
+    glSalaryExpenses?: number;
+    totalCommissions: number;
+    totalRefunds: number;
+    netProfit: number;
+  };
+}
+
 type FilterStatus = 'all' | 'paid' | 'pending';
 
 function getPaymentStatus(c: LiveCaseRow): 'paid' | 'pending' {
@@ -107,6 +117,7 @@ export default function ManagementDashboardPage() {
       : canAny(['income_expenses', 'accounting', 'finance'], PermissionAction.VIEW);
   const [cases, setCases] = useState<LiveCaseRow[]>([]);
   const [kpis, setKpis] = useState<ReportsKpiData | null>(null);
+  const [statements, setStatements] = useState<DashboardStatements | null>(null);
   const [branchOptions, setBranchOptions] = useState<
     Array<{ id: string; code: string; name: string; city: string }>
   >([]);
@@ -145,8 +156,13 @@ export default function ManagementDashboardPage() {
       fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }).then((r) =>
         r.ok ? r.json() : [],
       ),
+      canViewReports
+        ? fetch(`${API_BASE}/finance/statements${qs}`, { credentials: 'include' })
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null)
+        : Promise.resolve(null),
     ])
-      .then(([caseList, reportKpis, custList]) => {
+      .then(([caseList, reportKpis, custList, pnl]) => {
         if (cancelled) return;
         if (Array.isArray(caseList)) setCases(caseList);
         if (reportKpis) {
@@ -158,6 +174,7 @@ export default function ManagementDashboardPage() {
           }
         }
         if (Array.isArray(custList)) setCustomerCount(custList.length);
+        if (pnl && pnl.profitAndLoss) setStatements(pnl as DashboardStatements);
       })
       .catch(() => undefined)
       .finally(() => {
@@ -169,46 +186,31 @@ export default function ManagementDashboardPage() {
     };
   }, [branchId, dateFrom, dateTo, permsLoading, ctx, canViewReports]);
 
-  const revenue = kpis?.totalRevenue ?? 0;
-  const profit = kpis?.grossProfit ?? 0;
+  const pl = statements?.profitAndLoss;
+  const totalCost = pl
+    ? pl.totalSupplierCost +
+      (pl.glOperatingExpenses ?? 0) +
+      (pl.glSalaryExpenses ?? 0) +
+      pl.totalCommissions +
+      pl.totalRefunds
+    : (kpis?.totalSupplierCost ?? 0);
+  const totalIncome = pl
+    ? pl.totalSalesRevenue + pl.glOtherIncome
+    : (kpis?.totalRevenue ?? 0);
+  const profit = pl ? pl.netProfit : (kpis?.grossProfit ?? 0);
   const receivables = kpis?.outstandingReceivables ?? 0;
-  const marginPct = revenue > 0 ? ((profit / revenue) * 100).toFixed(1) : '0.0';
-
-  const contourPoints = useMemo<ContourDataPoint[]>(() => {
-    const rows = kpis?.countryServiceBase ?? [];
-    const counts = new Map<string, number>();
-    for (const r of rows) {
-      const k = r.destination || formatLabel(r.category);
-      counts.set(k, (counts.get(k) ?? 0) + 1);
-    }
-    return rows.map((r, i) => {
-      const baseDest = r.destination || formatLabel(r.category);
-      const catLabel = formatLabel(r.category);
-      const uniqueLabel =
-        (counts.get(baseDest) ?? 0) > 1
-          ? `${baseDest.slice(0, 7)}·${catLabel.split(' ')[0]}`
-          : baseDest;
-      return {
-        id: `dash-c-${i}`,
-        label: uniqueLabel,
-        subtitle: `${baseDest} • ${catLabel}`,
-        top: Math.max(0, Number(r._sum.sellingPrice ?? 0)),
-        base: Math.max(0, Number(r._sum.profitAmount ?? 0)),
-        count: r._count.id,
-      };
-    });
-  }, [kpis]);
+  const marginPct = totalIncome > 0 ? ((profit / totalIncome) * 100).toFixed(1) : '0.0';
 
   const financialDonut = useMemo(
     () => [
       { label: t.dash.netProfitLbl, value: Math.max(0, profit), color: '#10b981' },
       {
         label: t.dash.supplierCostLbl,
-        value: Math.max(0, kpis?.totalSupplierCost ?? 0),
+        value: Math.max(0, totalCost),
         color: '#2563eb',
       },
     ],
-    [kpis, profit, t],
+    [profit, totalCost, t],
   );
 
   const sectorDonut = useMemo(() => {
@@ -423,18 +425,31 @@ export default function ManagementDashboardPage() {
         )}
       </div>
 
-      {/* 4 Live Executive KPI Cards */}
-      <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      {/* 5 Live Executive KPI Cards */}
+      <div className="mb-6 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
             <span>{t.dash.totalRevenue}</span>
             <TrendingUp className="h-4 w-4 text-[#E2136E]" />
           </div>
           <div className="mt-2 text-2xl font-extrabold tracking-tight tabular-nums text-slate-900">
-            {loading ? '...' : `${revenue.toLocaleString()}`}
+            {loading ? '...' : `${totalIncome.toLocaleString()}`}
           </div>
           <div className="mt-1 text-[11px] font-semibold text-slate-500">
             {kpis?.totalCases ?? cases.length} {t.dash.totalServiceFilesSub}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-5 shadow-sm">
+          <div className="flex items-center justify-between text-xs font-semibold text-slate-500">
+            <span>{t.dash.totalCost}</span>
+            <Coins className="h-4 w-4 text-rose-500" />
+          </div>
+          <div className="mt-2 text-2xl font-extrabold tracking-tight tabular-nums text-slate-900">
+            {loading ? '...' : `${totalCost.toLocaleString()}`}
+          </div>
+          <div className="mt-1 text-[11px] font-semibold text-slate-500">
+            {t.dash.costSub}
           </div>
         </div>
 
@@ -477,20 +492,6 @@ export default function ManagementDashboardPage() {
           </div>
         </div>
       </div>
-
-      {/* Live Multi-Strata Contour Graph */}
-      {contourPoints.length > 0 && (
-        <div className="mb-6">
-          <ContourLineChart
-            title={t.dash.contourTitle}
-            subtitle={t.dash.contourSub}
-            topLabel={t.dash.sellingRevenueLbl}
-            baseLabel={t.dash.netProfitLbl}
-            spreadLabel={t.dash.supplierCostLbl}
-            data={contourPoints}
-          />
-        </div>
-      )}
 
       {/* 3 Interactive Donut Breakdown Cards */}
       <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-3">

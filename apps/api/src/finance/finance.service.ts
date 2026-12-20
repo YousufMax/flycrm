@@ -238,6 +238,15 @@ export class FinanceService {
         }
 
         const nextPaid = invoice.paidAmount.add(payAmount);
+        if (nextPaid.gt(invoice.totalAmount)) {
+          const due = Prisma.Decimal.max(
+            new Prisma.Decimal(0),
+            invoice.totalAmount.sub(invoice.paidAmount),
+          );
+          throw new BadRequestException(
+            `Payment amount (${payAmount.toFixed(2)}) exceeds remaining due (${due.toFixed(2)}).`,
+          );
+        }
         const nextStatus = nextPaid.gte(invoice.totalAmount) ? 'PAID' : 'PARTIALLY_PAID';
 
         const created = await tx.payment.create({

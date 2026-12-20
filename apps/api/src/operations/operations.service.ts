@@ -657,6 +657,12 @@ export class OperationsService {
           const disc = toDec(input.discount);
           const price = toDec(input.sellingPrice);
           const advance = toDec(input.advancePayment);
+          if (cost.lt(0) || regPrice.lt(0) || disc.lt(0) || price.lt(0) || advance.lt(0)) {
+            throw new BadRequestException('Service amounts cannot be negative.');
+          }
+          if (advance.gt(price)) {
+            throw new BadRequestException('Advance payment cannot exceed selling price.');
+          }
           const profit = price.sub(cost);
 
           const sc = await tx.serviceCase.create({
@@ -1412,6 +1418,12 @@ export class OperationsService {
     const disc = toDec(input.discount);
     const price = toDec(input.sellingPrice);
     const advance = toDec(input.advancePayment);
+    if (cost.lt(0) || regPrice.lt(0) || disc.lt(0) || price.lt(0) || advance.lt(0)) {
+      throw new BadRequestException('Service amounts cannot be negative.');
+    }
+    if (advance.gt(price)) {
+      throw new BadRequestException('Advance payment cannot exceed selling price.');
+    }
     const profit = price.sub(cost);
 
     const token = randomBytes(3).toString('hex').toUpperCase();
@@ -1775,6 +1787,12 @@ export class OperationsService {
     const disc = new Prisma.Decimal(input.discount ?? '0');
     const price = new Prisma.Decimal(input.sellingPrice ?? '0');
     const advance = new Prisma.Decimal(input.advancePayment ?? existing.advancePayment.toString());
+    if (cost.lt(0) || regPrice.lt(0) || disc.lt(0) || price.lt(0) || advance.lt(0)) {
+      throw new BadRequestException('Pricing amounts cannot be negative.');
+    }
+    if (advance.gt(price)) {
+      throw new BadRequestException('Advance payment cannot exceed selling price.');
+    }
     const profit = price.sub(cost);
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -1791,7 +1809,7 @@ export class OperationsService {
         },
       });
 
-      await this.recordCustomCommissionTx(tx, {
+      const createdCommission = await this.recordCustomCommissionTx(tx, {
         tenantId,
         companyId: existing.companyId,
         serviceCaseId: existing.id,
@@ -1801,6 +1819,18 @@ export class OperationsService {
         sellingPrice: price,
         profit,
       });
+      if (createdCommission) {
+        // Replace the previous approved (unsettled) commission instead of stacking duplicates.
+        await tx.commissionSnapshot.updateMany({
+          where: {
+            tenantId,
+            serviceCaseId: existing.id,
+            status: 'APPROVED',
+            id: { not: createdCommission.id },
+          },
+          data: { status: 'VOIDED' },
+        });
+      }
 
       const linkedInvs = await tx.invoice.findMany({
         where: { serviceCaseId: existing.id, tenantId, isCancelled: false },

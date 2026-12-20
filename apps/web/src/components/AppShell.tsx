@@ -14,6 +14,7 @@ import {
   Cpu,
   FileSpreadsheet,
   FolderLock,
+  FolderOpen,
   Globe,
   GraduationCap,
   Handshake,
@@ -214,7 +215,7 @@ function AppShellInner({
       items: [
         { href: '/', label: t.dashboard, icon: LayoutDashboard, resources: ['dashboard'] },
         { href: '/crm', label: t.crm, icon: Briefcase, resources: ['crm', 'leads', 'customers'] },
-        { href: '/travel-ops', label: t.allServiceFiles, icon: Plane, resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+        { href: '/travel-ops', label: t.allServiceFiles, icon: FolderOpen, resources: ['crm', 'sales', 'customers', 'travel_ops'] },
         { href: '/finance', label: t.accounting, icon: FileSpreadsheet, resources: ['finance', 'accounts', 'accounting', 'income_expenses', 'payroll', 'commission'] },
         { href: '/documents', label: t.documents, icon: FolderLock, resources: ['documents'] },
       ],

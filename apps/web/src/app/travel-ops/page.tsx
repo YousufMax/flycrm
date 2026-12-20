@@ -55,9 +55,9 @@ import {
   FileUp,
   ImagePlus,
   MessageCircle,
+  FolderOpen,
   MoreHorizontal,
   PackageCheck,
-  Plane,
   Plus,
   Printer,
   Search,
@@ -1159,7 +1159,7 @@ function TravelOpsInner() {
       <div className="mb-5 flex flex-wrap items-center justify-between gap-4 print:hidden">
         <div>
           <h1 className="flex items-center gap-2 text-2xl font-extrabold tracking-tight text-slate-900">
-            <Plane className="h-6 w-6 text-[#E2136E]" />
+            <FolderOpen className="h-6 w-6 text-[#E2136E]" />
             {activeCat === 'ALL'
               ? 'Service Files'
               : pageCatDef?.name ?? formatEnumLabel(activeCat)}

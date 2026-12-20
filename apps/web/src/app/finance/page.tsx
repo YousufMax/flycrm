@@ -23,6 +23,7 @@ import {
   CheckCircle2,
   CreditCard,
   Download,
+  Eye,
   FileSpreadsheet,
   Lock,
   MoreHorizontal,
@@ -38,6 +39,16 @@ import {
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+
+function resolveApiFileUrl(url?: string | null): string | null {
+  if (!url) return null;
+  if (/^https?:\/\//i.test(url)) return url;
+  const originMatch = /^(https?:\/\/[^/]+)/i.exec(API_BASE);
+  if (originMatch) {
+    return `${originMatch[1]}${url.startsWith('/') ? '' : '/'}${url}`;
+  }
+  return url;
+}
 
 function formatFinEnum(val?: string | null): string {
   return (val ?? '')
@@ -1001,8 +1012,21 @@ export default function FinancePage() {
                             >
                               <CreditCard className="h-3 w-3" /> Pay
                             </button>
+                            {inv.paymentSlipUrl && (
+                              <a
+                                href={resolveApiFileUrl(inv.paymentSlipUrl) ?? '#'}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 hover:border-emerald-400"
+                              >
+                                <Eye className="h-3 w-3" /> View Slip
+                              </a>
+                            )}
                             {uploadAllowed && (
-                              <label className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E]">
+                              <label
+                                title={inv.paymentSlipUrl ? 'Replace payment slip' : 'Upload payment slip'}
+                                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E]"
+                              >
                                 <Upload className="h-3 w-3" />
                                 {inv.paymentSlipUrl ? 'Slip OK' : 'Slip'}
                                 <input
@@ -1124,12 +1148,22 @@ export default function FinancePage() {
                 className="h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
               />
             )}
-            <input
-              value={payRef}
-              onChange={(e) => setPayRef(e.target.value)}
-              placeholder="Transaction / Receipt Ref"
-              className="h-9 w-full rounded-xl border border-slate-200 px-3"
-            />
+            <div>
+              <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
+                Transaction / Receipt Ref{' '}
+                <span className="font-normal text-slate-400">(optional)</span>
+              </label>
+              <input
+                value={payRef}
+                onChange={(e) => setPayRef(e.target.value)}
+                maxLength={100}
+                placeholder="e.g. Receipt no., bKash TrxID, cheque no."
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              />
+              <p className="mt-1 text-[10.5px] text-slate-500">
+                Your own record number for this payment. You can leave it empty.
+              </p>
+            </div>
             <button
               type="submit"
               disabled={submittingAction}

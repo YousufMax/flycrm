@@ -96,19 +96,29 @@ export class ReportsController {
         where: {
           tenantId: req.user.tenantId,
           ...(companyId ? { companyId } : {}),
-          serviceCase: {
-            status: { notIn: ['CANCELLED', 'REFUNDED'] },
-            NOT: {
-              invoices: {
-                some: { status: 'REFUNDED' },
-                none: { status: { not: 'REFUNDED' }, isCancelled: false },
+          OR: [
+            {
+              status: 'SETTLED',
+              ...(scope.enforcedBranchId
+                ? { serviceCase: { branchId: scope.enforcedBranchId } }
+                : {}),
+            },
+            {
+              status: 'APPROVED',
+              serviceCase: {
+                status: { notIn: ['CANCELLED', 'REFUNDED'] },
+                NOT: {
+                  invoices: {
+                    some: { status: 'REFUNDED' },
+                    none: { status: { not: 'REFUNDED' }, isCancelled: false },
+                  },
+                },
+                ...(scope.enforcedBranchId
+                  ? { branchId: scope.enforcedBranchId }
+                  : {}),
               },
             },
-            ...(scope.enforcedBranchId
-              ? { branchId: scope.enforcedBranchId }
-              : {}),
-          },
-          status: { in: ['APPROVED', 'SETTLED'] },
+          ],
         },
         _sum: { commissionAmt: true },
       }),

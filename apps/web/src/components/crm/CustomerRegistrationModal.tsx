@@ -250,6 +250,16 @@ export function CustomerRegistrationModal({
   );
 
   useEffect(() => {
+    if (categories.length === 0) return;
+    if (!categories.some((c) => c.code === existingCategory)) {
+      setExistingCategory(categories[0].code);
+    }
+    if (!categories.some((c) => c.code === orderCategory)) {
+      setOrderCategory(categories[0].code);
+    }
+  }, [categories, existingCategory, orderCategory]);
+
+  useEffect(() => {
     if (!open) return;
     fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' })
       .then((r) => (r.ok ? r.json() : []))
@@ -987,11 +997,21 @@ export function CustomerRegistrationModal({
                       onChange={(e) => setExistingCategory(e.target.value)}
                       className={inputCls}
                     >
-                      <option value="TOURIST_VISA">Tourist Visa</option>
-                      <option value="FAMILY_VISA">Family Visa</option>
-                      <option value="INTERNATIONAL_STUDY">International Study</option>
-                      <option value="AIR_TICKET">Air Ticket</option>
-                      <option value="FOREIGN_MEDICAL">Foreign Medical</option>
+                      {categories.length > 0 ? (
+                        categories.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.name}
+                          </option>
+                        ))
+                      ) : (
+                        <>
+                          <option value="TOURIST_VISA">Tourist Visa</option>
+                          <option value="FAMILY_VISA">Family Visa</option>
+                          <option value="INTERNATIONAL_STUDY">International Study</option>
+                          <option value="AIR_TICKET">Air Ticket</option>
+                          <option value="FOREIGN_MEDICAL">Foreign Medical</option>
+                        </>
+                      )}
                     </select>
                     <input
                       value={existingDestination}

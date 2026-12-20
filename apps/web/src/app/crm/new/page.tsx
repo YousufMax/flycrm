@@ -258,6 +258,16 @@ function NewCustomerInner() {
   const emergencyCountryCode = findCountryByCode(emergencyCountryIso)?.dialCode ?? '+880';
 
   useEffect(() => {
+    if (categories.length === 0) return;
+    if (!categories.some((c) => c.code === existingCategory)) {
+      setExistingCategory(categories[0].code);
+    }
+    if (!categories.some((c) => c.code === orderCategory)) {
+      setOrderCategory(categories[0].code);
+    }
+  }, [categories, existingCategory, orderCategory]);
+
+  useEffect(() => {
     Promise.all([
       fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' }),
       fetch(`${API_BASE}/operations/relationships`, { credentials: 'include' }),
@@ -1087,11 +1097,21 @@ function NewCustomerInner() {
                       onChange={(e) => setExistingCategory(e.target.value)}
                       className={selectCls}
                     >
-                      <option value="TOURIST_VISA">Tourist Visa</option>
-                      <option value="FAMILY_VISA">Family Visa</option>
-                      <option value="INTERNATIONAL_STUDY">International Study</option>
-                      <option value="AIR_TICKET">Air Ticket</option>
-                      <option value="FOREIGN_MEDICAL">Foreign Medical</option>
+                      {categories.length > 0 ? (
+                        categories.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.name}
+                          </option>
+                        ))
+                      ) : (
+                        <>
+                          <option value="TOURIST_VISA">Tourist Visa</option>
+                          <option value="FAMILY_VISA">Family Visa</option>
+                          <option value="INTERNATIONAL_STUDY">International Study</option>
+                          <option value="AIR_TICKET">Air Ticket</option>
+                          <option value="FOREIGN_MEDICAL">Foreign Medical</option>
+                        </>
+                      )}
                     </select>
                     <SearchableCountrySelect
                       value={existingDestination}

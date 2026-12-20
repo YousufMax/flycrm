@@ -3,24 +3,33 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BadgePercent,
+  Banknote,
   Building2,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Coins,
+  CreditCard,
   Download,
   Eye,
   FileSpreadsheet,
   FileText,
+  Landmark,
   Lock,
   Paperclip,
   Plus,
   Printer,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings2,
+  Smartphone,
   Trash2,
+  TrendingDown,
+  TrendingUp,
   Users,
   Wallet,
   X,
@@ -2497,283 +2506,4 @@ export function CommissionEnginePanel({
   );
 }
 
-interface StatementsPayload {
-  profitAndLoss: {
-    totalSalesRevenue: number;
-    glOtherIncome: number;
-    totalSupplierCost: number;
-    grossProfit: number;
-    glOperatingExpenses: number;
-    glSalaryExpenses?: number;
-    totalCommissions: number;
-    totalRefunds: number;
-    netProfit: number;
-  };
-  cashAndBank: {
-    cashCollection: number;
-    bankCollection: number;
-    mobileBankingCollection: number;
-    cardCollection: number;
-    otherCollection?: number;
-    dailyCollections: number;
-    totalInvoiced: number;
-    totalCollected: number;
-    outstandingReceivables: number;
-  };
-  branchReports: Array<{
-    branchId: string;
-    branchCode: string;
-    branchName: string;
-    city: string;
-    caseCount: number;
-    revenue: number;
-    supplierCost: number;
-    grossProfit: number;
-    collected: number;
-    outstandingDue: number;
-    commissions: number;
-    refunds: number;
-    netBranchContribution: number;
-  }>;
-}
-
-export function FinancialStatementsPanel() {
-  const [data, setData] = useState<StatementsPayload | null>(null);
-  const [creditNotes, setCreditNotes] = useState<
-    Array<{
-      id: string;
-      creditNoteNumber: string;
-      kind: string;
-      method: string;
-      amount: string;
-      reason: string;
-      createdAt: string;
-    }>
-  >([]);
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-
-  const loadStatements = useCallback(async () => {
-    const params = new URLSearchParams();
-    if (dateFrom) params.set('dateFrom', dateFrom);
-    if (dateTo) params.set('dateTo', dateTo);
-    const [stRes, cnRes] = await Promise.all([
-      fetch(`${API_BASE}/finance/statements?${params.toString()}`, {
-        credentials: 'include',
-      }),
-      fetch(`${API_BASE}/finance/credit-notes`, { credentials: 'include' }),
-    ]);
-    if (stRes.ok) setData(await stRes.json());
-    if (cnRes.ok) setCreditNotes(await cnRes.json());
-  }, [dateFrom, dateTo]);
-
-  useEffect(() => {
-    loadStatements();
-  }, [loadStatements]);
-
-  const pl = data?.profitAndLoss;
-  const cb = data?.cashAndBank;
-
-  return (
-    <div className="space-y-5 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-          <FileSpreadsheet className="h-4 w-4 text-[#E2136E]" />
-          Profit &amp; Loss &amp; Branch Reports
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <label className="flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] font-semibold text-slate-500">
-            <span>From</span>
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-              className="bg-transparent text-xs font-medium text-slate-700 outline-none"
-            />
-          </label>
-          <label className="flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] font-semibold text-slate-500">
-            <span>To</span>
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-              className="bg-transparent text-xs font-medium text-slate-700 outline-none"
-            />
-          </label>
-          <button
-            type="button"
-            onClick={() => window.print()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 font-semibold text-slate-800 shadow-2xs transition hover:border-[#E2136E] hover:text-[#E2136E]"
-          >
-            <Printer className="h-3.5 w-3.5" /> Print Report
-          </button>
-        </div>
-      </div>
-
-      {pl && cb && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-2">
-            <h3 className="text-sm font-extrabold text-slate-900 mb-3">
-              Profit &amp; Loss Summary
-            </h3>
-            <div className="flex justify-between">
-              <span className="text-slate-600">Service Sales Revenue</span>
-              <strong className="tabular-nums">{pl.totalSalesRevenue.toLocaleString()}</strong>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-600">Other Income</span>
-              <strong className="tabular-nums text-emerald-700">+{pl.glOtherIncome.toLocaleString()}</strong>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-600">Cost</span>
-              <strong className="tabular-nums text-rose-600">-{pl.totalSupplierCost.toLocaleString()}</strong>
-            </div>
-            <div className="flex justify-between border-t border-slate-100 pt-2">
-              <span className="font-bold text-slate-900">Gross Profit</span>
-              <strong className="tabular-nums">{pl.grossProfit.toLocaleString()}</strong>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-600">Office &amp; Other Expenses</span>
-              <strong className="tabular-nums text-rose-600">-{pl.glOperatingExpenses.toLocaleString()}</strong>
-            </div>
-            {(pl.glSalaryExpenses ?? 0) > 0 && (
-              <div className="flex justify-between">
-                <span className="text-slate-600">Staff Salaries Paid</span>
-                <strong className="tabular-nums text-rose-600">-{(pl.glSalaryExpenses ?? 0).toLocaleString()}</strong>
-              </div>
-            )}
-            <div className="flex justify-between">
-              <span className="text-slate-600">Employee Commissions</span>
-              <strong className="tabular-nums text-rose-600">-{pl.totalCommissions.toLocaleString()}</strong>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-600">Refunds Issued</span>
-              <strong className="tabular-nums text-amber-700">
-                {pl.totalRefunds > 0 ? `-${pl.totalRefunds.toLocaleString()}` : '0'}
-              </strong>
-            </div>
-            <div className="flex justify-between border-t border-slate-200 pt-2 text-sm">
-              <span className="font-extrabold text-slate-900">Net Profit</span>
-              <strong className="tabular-nums text-[#E2136E]">{pl.netProfit.toLocaleString()}</strong>
-            </div>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-2">
-            <h3 className="text-sm font-extrabold text-slate-900 mb-3">
-              Daily Cash &amp; Payment Channels
-            </h3>
-            <div className="flex justify-between rounded-xl bg-emerald-50/70 px-3 py-2">
-              <span className="font-bold text-emerald-800">Today Confirmed Collections</span>
-              <strong className="tabular-nums text-emerald-900">{cb.dailyCollections.toLocaleString()}</strong>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-600">Cash Account Collections</span>
-              <strong className="tabular-nums">{cb.cashCollection.toLocaleString()}</strong>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-600">Bank Transfer Collections</span>
-              <strong className="tabular-nums">{cb.bankCollection.toLocaleString()}</strong>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-600">Mobile Banking (bKash / Nagad)</span>
-              <strong className="tabular-nums">{cb.mobileBankingCollection.toLocaleString()}</strong>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-600">Card Collections</span>
-              <strong className="tabular-nums">{cb.cardCollection.toLocaleString()}</strong>
-            </div>
-            {(cb.otherCollection ?? 0) > 0 && (
-              <div className="flex justify-between">
-                <span className="text-slate-600">Advance &amp; Direct Invoice Collections</span>
-                <strong className="tabular-nums">{(cb.otherCollection ?? 0).toLocaleString()}</strong>
-              </div>
-            )}
-            <div className="flex justify-between border-t border-slate-100 pt-2">
-              <span className="font-bold text-slate-900">Total Confirmed Collected</span>
-              <strong className="tabular-nums text-emerald-700">{cb.totalCollected.toLocaleString()}</strong>
-            </div>
-            <div className="flex justify-between border-t border-slate-200 pt-2 text-sm">
-              <span className="font-extrabold text-slate-900">Total Unpaid Due</span>
-              <strong className="tabular-nums text-rose-600">{cb.outstandingReceivables.toLocaleString()}</strong>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Branch-Wise P&L Table */}
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-3.5 text-sm font-bold text-slate-900">
-          <Building2 className="h-4 w-4 text-[#E2136E]" />
-          Branch-Wise Financial Performance ({data?.branchReports.length ?? 0})
-        </div>
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-            <tr>
-              <th className="px-4 py-3 font-semibold">Branch</th>
-              <th className="px-4 py-3 text-right font-semibold">Files</th>
-              <th className="px-4 py-3 text-right font-semibold">Revenue</th>
-              <th className="px-4 py-3 text-right font-semibold">Gross Profit</th>
-              <th className="px-4 py-3 text-right font-semibold">Collected</th>
-              <th className="px-4 py-3 text-right font-semibold">Due</th>
-              <th className="px-4 py-3 text-right font-semibold">Net Profit</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {(data?.branchReports ?? []).map((b) => (
-              <tr key={b.branchId}>
-                <td className="px-4 py-3 font-bold text-slate-900">
-                  {b.branchName} <span className="text-[10.5px] font-normal text-slate-400">({b.city})</span>
-                </td>
-                <td className="px-4 py-3 text-right tabular-nums">{b.caseCount}</td>
-                <td className="px-4 py-3 text-right tabular-nums">{b.revenue.toLocaleString()}</td>
-                <td className="px-4 py-3 text-right tabular-nums text-emerald-700">{b.grossProfit.toLocaleString()}</td>
-                <td className="px-4 py-3 text-right tabular-nums">{b.collected.toLocaleString()}</td>
-                <td className="px-4 py-3 text-right tabular-nums text-rose-600">{b.outstandingDue.toLocaleString()}</td>
-                <td className="px-4 py-3 text-right font-extrabold tabular-nums text-[#E2136E]">
-                  {b.netBranchContribution.toLocaleString()}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {/* Refunds History */}
-      <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
-        <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-3.5 text-sm font-bold text-slate-900">
-          <RotateCcw className="h-4 w-4 text-[#E2136E]" />
-          Refunds History ({creditNotes.length})
-        </div>
-        <table className="w-full text-left text-xs">
-          <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
-            <tr>
-              <th className="px-4 py-2.5 font-semibold">Refund #</th>
-              <th className="px-4 py-2.5 font-semibold">Type / Method</th>
-              <th className="px-4 py-2.5 font-semibold">Reason</th>
-              <th className="px-4 py-2.5 text-right font-semibold">Amount</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {creditNotes.map((cn) => (
-              <tr key={cn.id}>
-                <td className="px-4 py-2.5 font-mono font-bold text-[#E2136E]">{cn.creditNoteNumber}</td>
-                <td className="px-4 py-2.5">{cn.kind === 'CREDIT_NOTE' ? 'Adjustment' : 'Refund'} • {cn.method}</td>
-                <td className="px-4 py-2.5 text-slate-600">{cn.reason}</td>
-                <td className="px-4 py-2.5 text-right font-bold text-rose-600 tabular-nums">
-                  {Number(cn.amount).toLocaleString()}
-                </td>
-              </tr>
-            ))}
-            {creditNotes.length === 0 && (
-              <tr>
-                <td colSpan={4} className="px-4 py-6 text-center text-slate-400">
-                  No refunds issued yet.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
+export { ProfitLossPanel as FinancialStatementsPanel } from './ProfitLossPanel';
