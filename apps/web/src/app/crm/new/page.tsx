@@ -1344,25 +1344,14 @@ function NewCustomerInner() {
                       </h3>
                       <div className="grid gap-3 sm:grid-cols-2">
                         <Input
-                          value={emergencyName}
-                          onChange={(e) => setEmergencyName(e.target.value)}
-                          placeholder="Emergency Contact Name"
+                          value={emergencyPerson || emergencyName}
+                          onChange={(e) => {
+                            setEmergencyName(e.target.value);
+                            setEmergencyPerson(e.target.value);
+                          }}
+                          placeholder="Contact Person Name"
                           className={inputCls}
                         />
-                        <Input
-                          value={emergencyPerson}
-                          onChange={(e) => setEmergencyPerson(e.target.value)}
-                          placeholder="Contact Person"
-                          className={inputCls}
-                        />
-                        <div className="sm:col-span-2">
-                          <CountryPhoneInput
-                            countryCode={emergencyCountryIso}
-                            onCountryChange={(c) => setEmergencyCountryIso(c.code)}
-                            value={emergencyPhone}
-                            onChange={setEmergencyPhone}
-                          />
-                        </div>
                         <select
                           aria-label="Emergency Contact Relationship"
                           value={emergencyRelation}
@@ -1382,16 +1371,24 @@ function NewCustomerInner() {
                             value={emergencyCustomRelation}
                             onChange={(e) => setEmergencyCustomRelation(e.target.value)}
                             placeholder="Type custom relationship (e.g. Uncle, Friend)..."
-                            className="h-10 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
+                            className="h-10 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E] sm:col-span-2"
                           />
                         )}
+                        <div className="sm:col-span-2">
+                          <CountryPhoneInput
+                            countryCode={emergencyCountryIso}
+                            onCountryChange={(c) => setEmergencyCountryIso(c.code)}
+                            value={emergencyPhone}
+                            onChange={setEmergencyPhone}
+                          />
+                        </div>
                       </div>
                     </div>
 
                     {canCapturePhoto && (
                       <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/50 p-4">
                         <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                          Client Photo (Staff Only)
+                          Client Photo
                         </h3>
                         <CustomerPhotoCapture
                           currentPhotoUrl={photoDataUrl}

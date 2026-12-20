@@ -1347,36 +1347,14 @@ export function CustomerRegistrationModal({
                       </h3>
                       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <input
-                          value={emergencyName}
-                          onChange={(e) => setEmergencyName(e.target.value)}
-                          placeholder="Emergency Contact Name"
+                          value={emergencyPerson || emergencyName}
+                          onChange={(e) => {
+                            setEmergencyName(e.target.value);
+                            setEmergencyPerson(e.target.value);
+                          }}
+                          placeholder="Contact Person Name"
                           className={inputCls}
                         />
-                        <input
-                          value={emergencyPerson}
-                          onChange={(e) => setEmergencyPerson(e.target.value)}
-                          placeholder="Contact Person"
-                          className={inputCls}
-                        />
-                        <div className="flex gap-1.5">
-                          <select
-                            value={emergencyCountryCode}
-                            onChange={(e) => setEmergencyCountryCode(e.target.value)}
-                            className="h-10 w-24 shrink-0 rounded-xl border border-slate-200 bg-white px-1.5 text-xs"
-                          >
-                            {COUNTRY_CODES.map((c) => (
-                              <option key={c.code} value={c.code}>
-                                {c.flag} {c.code}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            value={emergencyPhone}
-                            onChange={(e) => setEmergencyPhone(e.target.value)}
-                            placeholder="Emergency Phone"
-                            className={inputCls}
-                          />
-                        </div>
                         <select
                           aria-label="Emergency Contact Relationship"
                           value={emergencyRelation}
@@ -1399,6 +1377,25 @@ export function CustomerRegistrationModal({
                             className={`${inputCls} sm:col-span-2 border-[#E2136E]/60`}
                           />
                         )}
+                        <div className="flex gap-1.5 sm:col-span-2">
+                          <select
+                            value={emergencyCountryCode}
+                            onChange={(e) => setEmergencyCountryCode(e.target.value)}
+                            className="h-10 w-24 shrink-0 rounded-xl border border-slate-200 bg-white px-1.5 text-xs"
+                          >
+                            {COUNTRY_CODES.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                {c.flag} {c.code}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            value={emergencyPhone}
+                            onChange={(e) => setEmergencyPhone(e.target.value)}
+                            placeholder="Emergency Phone"
+                            className={inputCls}
+                          />
+                        </div>
                       </div>
                     </div>
 

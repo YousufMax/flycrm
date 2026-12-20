@@ -371,6 +371,7 @@ export function LeadsPipelinePanel({
 
   const removeLead = async (lead: LeadRow) => {
     if (!window.confirm(`Delete lead "${lead.fullName}"?`)) return;
+    setLeadError(null);
     const res = await fetch(`${API_BASE}/operations/leads/${lead.id}`, {
       method: 'DELETE',
       credentials: 'include',
@@ -378,6 +379,9 @@ export function LeadsPipelinePanel({
     if (res.ok) {
       onNotice(`Lead "${lead.fullName}" deleted.`);
       await loadLeads();
+    } else {
+      const body = await res.json().catch(() => null);
+      setLeadError(body?.message || 'Only Super Admin can delete leads.');
     }
   };
 

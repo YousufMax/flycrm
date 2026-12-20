@@ -2,6 +2,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   NotFoundException,
   Param,
@@ -541,8 +542,36 @@ export class OperationsController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
-    await this.prisma.lead.deleteMany({
+    const isSuperAdmin =
+      Boolean(req.user.isOwnership) ||
+      req.user.category === 'SUPER_ADMIN' ||
+      Boolean(req.user.roleCodes?.includes('SUPER_ADMIN'));
+    if (!isSuperAdmin) {
+      throw new ForbiddenException('Only Super Admin can delete leads.');
+    }
+    const existing = await this.prisma.lead.findFirst({
       where: { id, tenantId: req.user.tenantId },
+    });
+    if (!existing) {
+      return { ok: true, id };
+    }
+    await this.prisma.$transaction(async (tx) => {
+      await tx.lead.delete({ where: { id: existing.id } });
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.user.tenantId,
+          actorId: req.user.userId,
+          action: 'LEAD_DELETED',
+          entityType: 'Lead',
+          entityId: existing.id,
+          beforeJson: {
+            fullName: existing.fullName,
+            phone: existing.phone,
+            stage: existing.stage,
+            source: existing.source,
+          },
+        },
+      });
     });
     return { ok: true, id };
   }

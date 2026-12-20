@@ -77,7 +77,7 @@ const WORKSPACE_TABS = [
   { id: 'invoices', label: 'Invoices' },
   { id: 'payments', label: 'Payments' },
   { id: 'dues', label: 'Outstanding Dues' },
-  { id: 'assignment', label: 'Staff & Merge' },
+  { id: 'assignment', label: 'Branch & Staff' },
   { id: 'comms', label: 'Communications' },
   { id: 'notes', label: 'Notes' },
   { id: 'timeline', label: 'Timeline' },
@@ -95,7 +95,7 @@ const TAB_GROUPS: Array<{
   { id: 'applications', label: 'Applications', tabs: ['applications', 'applicants'] },
   { id: 'documents', label: 'Documents', tabs: ['documents'] },
   { id: 'billing', label: 'Billing', tabs: ['invoices', 'payments', 'dues'] },
-  { id: 'activity', label: 'Activity', tabs: ['timeline', 'notes', 'comms'] },
+  { id: 'activity', label: 'Communications', tabs: ['comms'] },
   { id: 'settings', label: 'Settings', tabs: ['assignment', 'print'] },
 ];
 
@@ -256,8 +256,19 @@ export default function CustomerProfilePage() {
   const [error, setError] = useState<string | null>(null);
 
   // Personal Info edit state
+  const [editTitle, setEditTitle] = useState('Mr.');
+  const [editFirstName, setEditFirstName] = useState('');
+  const [editLastName, setEditLastName] = useState('');
+  const [editGender, setEditGender] = useState('');
+  const [editDob, setEditDob] = useState('');
+  const [editNationality, setEditNationality] = useState('');
+  const [editPassport, setEditPassport] = useState('');
+  const [editCountry, setEditCountry] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editCountryCode, setEditCountryCode] = useState('+880');
+  const [editWaSame, setEditWaSame] = useState(true);
+  const [editWaCountryCode, setEditWaCountryCode] = useState('+880');
+  const [editWaNumber, setEditWaNumber] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editCity, setEditCity] = useState('');
   const [editPresentAddr, setEditPresentAddr] = useState('');
@@ -536,8 +547,19 @@ export default function CustomerProfilePage() {
       if (wsRes.ok) {
         const p: CustomerProfile = await wsRes.json();
         setProfile(p);
+        setEditTitle(p.title ?? 'Mr.');
+        setEditFirstName(p.firstName ?? '');
+        setEditLastName(p.lastName ?? '');
+        setEditGender(p.gender ?? '');
+        setEditDob(p.dateOfBirth ? p.dateOfBirth.slice(0, 10) : '');
+        setEditNationality(p.nationality ?? '');
+        setEditPassport(p.passportNumber ?? '');
+        setEditCountry(p.country ?? '');
         setEditPhone(p.phone ?? '');
         setEditCountryCode(p.countryCode ?? '+880');
+        setEditWaSame(p.whatsappSameAsMobile ?? true);
+        setEditWaCountryCode(p.whatsappCountryCode ?? p.countryCode ?? '+880');
+        setEditWaNumber(p.whatsappNumber ?? '');
         setEditEmail(p.email ?? '');
         setEditCity(p.city ?? '');
         setEditPresentAddr(p.presentAddress ?? '');
@@ -698,8 +720,20 @@ export default function CustomerProfilePage() {
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
       body: JSON.stringify({
+        title: editTitle || undefined,
+        firstName: editFirstName || undefined,
+        lastName: editLastName || undefined,
+        fullName: `${editFirstName} ${editLastName}`.trim() || undefined,
+        gender: editGender || undefined,
+        dateOfBirth: editDob || null,
+        nationality: editNationality || undefined,
+        passportNumber: editPassport || undefined,
+        country: editCountry || undefined,
         countryCode: editCountryCode || '+880',
         phone: editPhone,
+        whatsappSameAsMobile: editWaSame,
+        whatsappCountryCode: editWaSame ? editCountryCode || '+880' : editWaCountryCode || '+880',
+        whatsappNumber: editWaSame ? editPhone : editWaNumber || undefined,
         email: editEmail || undefined,
         city: editCity || undefined,
         presentAddress: editPresentAddr || undefined,
@@ -1235,139 +1269,288 @@ export default function CustomerProfilePage() {
       {activeTab === 'personal' && (
         <form
           onSubmit={saveCustomerFields}
-          className="space-y-4 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm text-xs print:hidden"
+          className="space-y-6 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm text-xs print:hidden"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
             <h2 className="text-sm font-extrabold text-slate-900">
               Personal, Contact &amp; Emergency Details
             </h2>
-            <span className="font-mono text-[11px] text-slate-400">
-              Client ID: {profile.customerCode}
+            <span className="font-mono text-[11px] font-semibold text-slate-400">
+              {profile.customerCode}
             </span>
           </div>
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            <div>
-              <label className="mb-1 block font-semibold text-slate-500">Full Name</label>
-              <input
-                disabled
-                value={`${profile.title ?? ''} ${profile.fullName}`.trim()}
-                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-bold"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold text-slate-500">Country Code &amp; Primary Phone</label>
-              <div className="flex gap-1.5">
+
+          {/* Identity */}
+          <div className="space-y-3">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Identity
+            </h3>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Title</label>
+                <select
+                  disabled={!canEdit}
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                >
+                  <option value="Mr.">Mr.</option>
+                  <option value="Ms.">Ms.</option>
+                  <option value="Mrs.">Mrs.</option>
+                  <option value="Miss.">Miss.</option>
+                  <option value="Dr.">Dr.</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">First Name</label>
                 <input
                   disabled={!canEdit}
-                  value={editCountryCode}
-                  onChange={(e) => setEditCountryCode(e.target.value)}
-                  className="h-9 w-20 rounded-xl border border-slate-200 px-2 text-center font-mono font-bold"
-                  placeholder="+880"
-                />
-                <input
-                  disabled={!canEdit}
-                  value={editPhone}
-                  onChange={(e) => setEditPhone(e.target.value)}
-                  className="h-9 flex-1 rounded-xl border border-slate-200 px-3"
+                  value={editFirstName}
+                  onChange={(e) => setEditFirstName(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  placeholder="First Name"
                 />
               </div>
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold text-slate-500">Email</label>
-              <input
-                disabled={!canEdit}
-                value={editEmail}
-                onChange={(e) => setEditEmail(e.target.value)}
-                className="h-9 w-full rounded-xl border border-slate-200 px-3"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold text-slate-500">City</label>
-              <input
-                disabled={!canEdit}
-                value={editCity}
-                onChange={(e) => setEditCity(e.target.value)}
-                className="h-9 w-full rounded-xl border border-slate-200 px-3"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold text-slate-500">Present Address</label>
-              <input
-                disabled={!canEdit}
-                value={editPresentAddr}
-                onChange={(e) => setEditPresentAddr(e.target.value)}
-                className="h-9 w-full rounded-xl border border-slate-200 px-3"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold text-slate-500">Permanent Address</label>
-              <input
-                disabled={!canEdit}
-                value={editPermAddr}
-                onChange={(e) => setEditPermAddr(e.target.value)}
-                className="h-9 w-full rounded-xl border border-slate-200 px-3"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold text-slate-500">Emergency Contact Person</label>
-              <input
-                disabled={!canEdit}
-                value={editEmergencyPerson || editEmergencyName}
-                onChange={(e) => {
-                  setEditEmergencyPerson(e.target.value);
-                  setEditEmergencyName(e.target.value);
-                }}
-                placeholder="Contact full name"
-                className="h-9 w-full rounded-xl border border-slate-200 px-3"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold text-slate-500">Emergency Phone</label>
-              <div className="flex gap-1.5">
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Last Name</label>
                 <input
                   disabled={!canEdit}
-                  value={editEmergencyCode}
-                  onChange={(e) => setEditEmergencyCode(e.target.value)}
-                  className="h-9 w-20 rounded-xl border border-slate-200 px-2 text-center font-mono"
-                  placeholder="+880"
-                />
-                <input
-                  disabled={!canEdit}
-                  value={editEmergencyPhone}
-                  onChange={(e) => setEditEmergencyPhone(e.target.value)}
-                  placeholder="01XXXXXXXXX"
-                  className="h-9 flex-1 rounded-xl border border-slate-200 px-3"
+                  value={editLastName}
+                  onChange={(e) => setEditLastName(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  placeholder="Last Name"
                 />
               </div>
-            </div>
-            <div>
-              <label className="mb-1 block font-semibold text-slate-500">Emergency Relationship</label>
-              <select
-                disabled={!canEdit}
-                value={editEmergencyRel}
-                onChange={(e) => setEditEmergencyRel(e.target.value)}
-                className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 py-0 leading-9"
-              >
-                {relOptions.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
-                <option value="__CUSTOM__">+ Custom Relationship...</option>
-              </select>
-              {(editEmergencyRel === 'Other' || editEmergencyRel === '__CUSTOM__') && (
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Full Name</label>
+                <input
+                  disabled
+                  value={`${editTitle ?? ''} ${`${editFirstName} ${editLastName}`.trim() || profile.fullName}`.trim()}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-bold text-slate-700"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Gender</label>
+                <select
+                  disabled={!canEdit}
+                  value={editGender}
+                  onChange={(e) => setEditGender(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                >
+                  <option value="">Not specified</option>
+                  <option value="MALE">Male</option>
+                  <option value="FEMALE">Female</option>
+                  <option value="OTHER">Other</option>
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Date of Birth</label>
+                <input
+                  type="date"
+                  disabled={!canEdit}
+                  value={editDob}
+                  onChange={(e) => setEditDob(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Nationality</label>
                 <input
                   disabled={!canEdit}
-                  value={editEmergencyCustomRel}
-                  onChange={(e) => setEditEmergencyCustomRel(e.target.value)}
-                  placeholder="Type custom relationship (e.g. Uncle, Friend)..."
-                  className="mt-1.5 h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
+                  value={editNationality}
+                  onChange={(e) => setEditNationality(e.target.value)}
+                  placeholder="e.g. Bangladeshi"
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
-              )}
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Passport Number</label>
+                <input
+                  disabled={!canEdit}
+                  value={editPassport}
+                  onChange={(e) => setEditPassport(e.target.value)}
+                  placeholder="Not provided"
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3 font-mono"
+                />
+              </div>
             </div>
           </div>
+
+          {/* Contact & Address */}
+          <div className="space-y-3 border-t border-slate-100 pt-4">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Contact &amp; Address
+            </h3>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Primary Phone</label>
+                <div className="flex gap-1.5">
+                  <input
+                    disabled={!canEdit}
+                    value={editCountryCode}
+                    onChange={(e) => setEditCountryCode(e.target.value)}
+                    className="h-9 w-20 rounded-xl border border-slate-200 px-2 text-center font-mono font-bold"
+                    placeholder="+880"
+                  />
+                  <input
+                    disabled={!canEdit}
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    className="h-9 flex-1 rounded-xl border border-slate-200 px-3"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 flex items-center justify-between font-semibold text-slate-500">
+                  <span>WhatsApp Number</span>
+                  {canEdit && (
+                    <label className="inline-flex cursor-pointer items-center gap-1 text-[10px] font-medium text-slate-500">
+                      <input
+                        type="checkbox"
+                        checked={editWaSame}
+                        onChange={(e) => setEditWaSame(e.target.checked)}
+                        className="accent-[#E2136E]"
+                      />
+                      Same as phone
+                    </label>
+                  )}
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    disabled={!canEdit || editWaSame}
+                    value={editWaSame ? editCountryCode : editWaCountryCode}
+                    onChange={(e) => setEditWaCountryCode(e.target.value)}
+                    className="h-9 w-20 rounded-xl border border-slate-200 px-2 text-center font-mono font-bold disabled:bg-slate-50"
+                    placeholder="+880"
+                  />
+                  <input
+                    disabled={!canEdit || editWaSame}
+                    value={editWaSame ? editPhone : editWaNumber}
+                    onChange={(e) => setEditWaNumber(e.target.value)}
+                    className="h-9 flex-1 rounded-xl border border-slate-200 px-3 disabled:bg-slate-50"
+                    placeholder="WhatsApp number"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Email</label>
+                <input
+                  disabled={!canEdit}
+                  value={editEmail}
+                  onChange={(e) => setEditEmail(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Country</label>
+                <input
+                  disabled={!canEdit}
+                  value={editCountry}
+                  onChange={(e) => setEditCountry(e.target.value)}
+                  placeholder="e.g. Bangladesh"
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">City / District</label>
+                <input
+                  disabled={!canEdit}
+                  value={editCity}
+                  onChange={(e) => setEditCity(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div className="sm:col-span-2 lg:col-span-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-500">Present Address</label>
+                  <input
+                    disabled={!canEdit}
+                    value={editPresentAddr}
+                    onChange={(e) => setEditPresentAddr(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold text-slate-500">Permanent Address</label>
+                  <input
+                    disabled={!canEdit}
+                    value={editPermAddr}
+                    onChange={(e) => setEditPermAddr(e.target.value)}
+                    className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Emergency Contact */}
+          <div className="space-y-3 border-t border-slate-100 pt-4">
+            <h3 className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              Emergency Contact
+            </h3>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Contact Person</label>
+                <input
+                  disabled={!canEdit}
+                  value={editEmergencyPerson || editEmergencyName}
+                  onChange={(e) => {
+                    setEditEmergencyPerson(e.target.value);
+                    setEditEmergencyName(e.target.value);
+                  }}
+                  placeholder="Contact full name"
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Emergency Phone</label>
+                <div className="flex gap-1.5">
+                  <input
+                    disabled={!canEdit}
+                    value={editEmergencyCode}
+                    onChange={(e) => setEditEmergencyCode(e.target.value)}
+                    className="h-9 w-20 rounded-xl border border-slate-200 px-2 text-center font-mono"
+                    placeholder="+880"
+                  />
+                  <input
+                    disabled={!canEdit}
+                    value={editEmergencyPhone}
+                    onChange={(e) => setEditEmergencyPhone(e.target.value)}
+                    placeholder="01XXXXXXXXX"
+                    className="h-9 flex-1 rounded-xl border border-slate-200 px-3"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Relationship</label>
+                <select
+                  disabled={!canEdit}
+                  value={editEmergencyRel}
+                  onChange={(e) => setEditEmergencyRel(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 py-0 leading-9"
+                >
+                  {relOptions.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                  <option value="__CUSTOM__">+ Custom Relationship...</option>
+                </select>
+                {(editEmergencyRel === 'Other' || editEmergencyRel === '__CUSTOM__') && (
+                  <input
+                    disabled={!canEdit}
+                    value={editEmergencyCustomRel}
+                    onChange={(e) => setEditEmergencyCustomRel(e.target.value)}
+                    placeholder="Type custom relationship (e.g. Uncle, Friend)..."
+                    className="mt-1.5 h-9 w-full rounded-xl border border-[#E2136E]/60 bg-white px-3"
+                  />
+                )}
+              </div>
+            </div>
+          </div>
+
           {canEdit && (
-            <div className="flex justify-end">
+            <div className="flex justify-end border-t border-slate-100 pt-4">
               <button
                 type="submit"
                 className="h-9 rounded-xl bg-[#E2136E] px-5 font-semibold text-white hover:bg-[#c8105f]"
@@ -2736,9 +2919,9 @@ export default function CustomerProfilePage() {
         </div>
       )}
 
-      {/* TAB 9: EMPLOYEE ASSIGNMENT & DUPLICATE MERGE */}
+      {/* TAB 9: BRANCH & EMPLOYEE ASSIGNMENT */}
       {activeTab === 'assignment' && (
-        <div className="grid gap-4 md:grid-cols-2 text-xs print:hidden">
+        <div className="max-w-lg text-xs print:hidden">
           <form
             onSubmit={saveCustomerFields}
             className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
@@ -2786,45 +2969,6 @@ export default function CustomerProfilePage() {
               className="h-9 rounded-xl bg-[#E2136E] px-4 font-semibold text-white"
             >
               Update Assignment
-            </button>
-          </form>
-
-          <form
-            onSubmit={submitDuplicateMerge}
-            className="space-y-3 rounded-2xl border border-amber-200 bg-amber-50/40 p-5 shadow-sm"
-          >
-            <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-              <GitMerge className="h-4 w-4 text-amber-600" />
-              Review &amp; Merge Duplicate Record
-            </h2>
-            <p className="text-[11px] text-slate-600">
-              Moves all orders and files from the duplicate profile into{' '}
-              <strong>{profile.customerCode}</strong>.
-            </p>
-            <select
-              required
-              value={mergeSourceId}
-              onChange={(e) => setMergeSourceId(e.target.value)}
-              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-            >
-              <option value="">Select Duplicate Customer to Merge...</option>
-              {otherCustomers.map((oc) => (
-                <option key={oc.id} value={oc.id}>
-                  {oc.customerCode} — {oc.fullName} ({oc.phone})
-                </option>
-              ))}
-            </select>
-            <input
-              value={mergeReason}
-              onChange={(e) => setMergeReason(e.target.value)}
-              placeholder="Reason for merge..."
-              className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-            />
-            <button
-              type="submit"
-              className="h-9 rounded-xl bg-slate-900 px-4 font-semibold text-white hover:bg-slate-800"
-            >
-              Merge into {profile.customerCode}
             </button>
           </form>
         </div>
