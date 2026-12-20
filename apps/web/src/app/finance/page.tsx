@@ -564,6 +564,8 @@ export default function FinancePage() {
                 topLabel="Billed"
                 baseLabel="Paid"
                 spreadLabel="Due"
+                metricLabel="Collection Rate"
+                countUnit="Invoices"
                 data={invoices.slice(0, 12).map((inv) => ({
                   id: inv.id,
                   label: inv.invoiceNumber.replace('FF-INV-', 'INV-'),

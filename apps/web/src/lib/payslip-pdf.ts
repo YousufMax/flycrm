@@ -153,9 +153,15 @@ export async function downloadCorporatePayslipPdf(
   const qrPayload = `FLY_FOREIGN|PAYSLIP|${slip.slipNo}|${slip.employeeCode}|${slip.netPayable}BDT|${slip.branchCode || 'HQ'}|${slip.status}`;
   const qrDataUrl = await generateBrandedQrDataUrl(qrPayload, 360);
 
-  const grossEarnings =
-    slip.basicSalary + slip.performanceAllowance + slip.customBonus;
-  const totalDeductions = slip.advanceDeduction + slip.customDeduction;
+  // performanceAllowance already includes customBonus, and advanceDeduction
+  // already includes customDeduction. Split them for display only so totals
+  // match the net payable stored on the payroll item.
+  const bonusAmt = Math.max(0, slip.customBonus || 0);
+  const baseAllowance = Math.max(0, slip.performanceAllowance - bonusAmt);
+  const customDedAmt = Math.max(0, slip.customDeduction || 0);
+  const baseDeduction = Math.max(0, slip.advanceDeduction - customDedAmt);
+  const grossEarnings = slip.basicSalary + slip.performanceAllowance;
+  const totalDeductions = slip.advanceDeduction;
   const isPaid = slip.status === 'PAID' || slip.status === 'APPROVED';
 
   [0, 1].forEach((idx) => {
@@ -291,29 +297,29 @@ export async function downloadCorporatePayslipPdf(
     {
       label: 'Performance Allowance (>=60% KPI)',
       type: 'Allowance',
-      amount: slip.performanceAllowance,
+      amount: baseAllowance,
     },
   ];
-  if (slip.customBonus > 0) {
+  if (bonusAmt > 0) {
     lineItems.push({
       label: slip.customBonusTitle || 'Special Bonus / Commission',
       type: 'Bonus',
-      amount: slip.customBonus,
+      amount: bonusAmt,
     });
   }
-  if (slip.advanceDeduction > 0) {
+  if (baseDeduction > 0) {
     lineItems.push({
       label: 'Salary Advance Deduction',
       type: 'Deduction',
-      amount: slip.advanceDeduction,
+      amount: baseDeduction,
       isDed: true,
     });
   }
-  if (slip.customDeduction > 0) {
+  if (customDedAmt > 0) {
     lineItems.push({
       label: slip.customDeductionTitle || 'Other Deduction',
       type: 'Deduction',
-      amount: slip.customDeduction,
+      amount: customDedAmt,
       isDed: true,
     });
   }

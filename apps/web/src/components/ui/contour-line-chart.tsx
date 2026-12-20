@@ -67,6 +67,10 @@ export interface ContourLineChartProps {
   baseLabel?: string;
   topLabel?: string;
   spreadLabel?: string;
+  /** Bottom-right summary pill title (e.g. Profit Margin or Collection Rate). */
+  metricLabel?: string;
+  /** What each plotted point represents (e.g. Categories or Invoices). */
+  countUnit?: string;
   data: ContourDataPoint[];
   className?: string;
 }
@@ -77,6 +81,8 @@ export function ContourLineChart({
   baseLabel = 'Net Profit',
   topLabel = 'Gross Revenue',
   spreadLabel = 'Cost & Due Band',
+  metricLabel = 'Profit Margin',
+  countUnit = 'Categories',
   data,
   className,
 }: ContourLineChartProps) {
@@ -613,11 +619,11 @@ export function ContourLineChart({
 
           <div className="rounded-xl border border-slate-200/80 bg-white px-3.5 py-2.5">
             <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
-              Profit Margin
+              {metricLabel}
             </div>
             <div className="mt-0.5 flex items-baseline justify-between gap-2">
               <span className="text-xs font-bold text-slate-700">
-                {points.length} Categories
+                {points.length} {countUnit}
               </span>
               <span className="text-sm font-extrabold tabular-nums text-[#E2136E]">
                 {totalTop > 0 ? ((totalBase / totalTop) * 100).toFixed(1) : '0.0'}%

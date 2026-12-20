@@ -1331,7 +1331,17 @@ export function PayrollGeneratorPanel({
         }),
       });
       if (res.ok) {
-        onNotice(`Generated payroll sheet for ${periodMonth}.`);
+        const data = await res.json().catch(() => null);
+        const added = typeof data?.addedCount === 'number' ? data.addedCount : 0;
+        if (data?.alreadyApproved) {
+          onNotice(
+            added > 0
+              ? `Added ${added} new employee(s) to the ${periodMonth} payroll sheet.`
+              : `No new employees to add. ${periodMonth} payroll is already ${data.status}.`,
+          );
+        } else {
+          onNotice(`Generated payroll sheet for ${periodMonth}.`);
+        }
         setActiveMonth(periodMonth);
         setGenerateOpen(false);
         await loadRuns();
@@ -1684,7 +1694,7 @@ export function PayrollGeneratorPanel({
               </div>
               <div>
                 <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  Bonus per Staff
+                  Bonus per Staff (added to every staff salary)
                 </label>
                 <input
                   type="number"

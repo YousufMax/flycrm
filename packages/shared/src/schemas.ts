@@ -54,7 +54,7 @@ export const onboardingSubmitSchema = z
     whatsappNumber: z.string().optional(),
     presentAddress: z.string().min(4),
     permanentSameAsPresent: z.boolean().default(false),
-    permanentAddress: z.string().min(4),
+    permanentAddress: z.string().min(4).optional(),
     nationality: z.string().min(2),
     nidOrPassport: z.string().min(5),
     educationLevel: z.enum([
@@ -127,6 +127,28 @@ export const onboardingSubmitSchema = z
         path: ['mobileNumber'],
         message: mobileCheck.error ?? 'Invalid mobile number for selected country.',
       });
+    }
+    if (!data.whatsappSameAsMobile) {
+      const waCheck = validatePhoneForCountry(
+        data.whatsappNumber ?? '',
+        data.mobileCountryCode,
+      );
+      if (!waCheck.valid) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['whatsappNumber'],
+          message: waCheck.error ?? 'Invalid WhatsApp number for selected country.',
+        });
+      }
+    }
+    if (!data.permanentSameAsPresent) {
+      if (!data.permanentAddress || data.permanentAddress.trim().length < 4) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['permanentAddress'],
+          message: 'Permanent address is required.',
+        });
+      }
     }
     const nomineeWaCheck = validatePhoneForCountry(
       data.nomineeWhatsappNumber,

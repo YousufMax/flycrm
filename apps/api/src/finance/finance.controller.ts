@@ -26,6 +26,10 @@ import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
 import { resolveResourceScope } from '../rbac/scope.util';
 import { FinanceService, JournalLineInput } from './finance.service';
+import {
+  buildPayrollItemPayload,
+  isEmployeeEligibleForPayrollMonth,
+} from './payroll.util';
 
 @ApiTags('Finance, Invoicing, Payroll & Commissions')
 @ApiBearerAuth()
@@ -1142,10 +1146,13 @@ export class FinanceController {
     const existing = await this.prisma.payrollRun.findUnique({
       where: { companyId_periodMonth: { companyId, periodMonth: month } },
     });
-    if (existing && (existing.status === 'APPROVED' || existing.status === 'LOCKED')) {
-      throw new BadRequestException(`Payroll for ${month} is already ${existing.status}.`);
-    }
-    if (existing) {
+    // Approved/Locked runs are kept: instead of failing, newly approved employees
+    // that are missing from the sheet are added to it (paid items stay untouched).
+    const lockedRun =
+      existing && (existing.status === 'APPROVED' || existing.status === 'LOCKED')
+        ? existing
+        : null;
+    if (existing && !lockedRun) {
       await this.prisma.payrollRun.delete({ where: { id: existing.id } });
     }
 
@@ -1153,8 +1160,9 @@ export class FinanceController {
     const yr = Number(yrStr);
     const mo = Number(moStr);
     const monthStart = new Date(Date.UTC(yr, mo - 1, 1));
-    const daysInMonth = new Date(Date.UTC(yr, mo, 0)).getUTCDate();
-    const monthEnd = new Date(Date.UTC(yr, mo - 1, daysInMonth, 23, 59, 59, 999));
+    const monthEnd = new Date(
+      Date.UTC(yr, mo, 0, 23, 59, 59, 999),
+    );
 
     const [allEmployees, scheduleCfg, attendanceRows] = await Promise.all([
       this.prisma.employeeProfile.findMany({
@@ -1170,11 +1178,9 @@ export class FinanceController {
       }),
     ]);
 
-    const employees = allEmployees.filter((emp) => {
-      if (emp.joiningDate && emp.joiningDate > monthEnd) return false;
-      if (emp.resignedAt && emp.resignedAt < monthStart) return false;
-      return true;
-    });
+    const employees = allEmployees.filter((emp) =>
+      isEmployeeEligibleForPayrollMonth(emp, month),
+    );
 
     const attMap = new Map<
       string,
@@ -1195,65 +1201,74 @@ export class FinanceController {
       attMap.set(a.employeeId, cur);
     }
 
-    const scheduledPayDate = this.computeScheduledPayDate(month, scheduleCfg);
     const bonus = new Prisma.Decimal(body.customBonus || '0');
     const deduct = new Prisma.Decimal(body.customDeduction || '0');
     if (bonus.lt(0) || deduct.lt(0)) {
       throw new BadRequestException('Bonus and deduction amounts cannot be negative.');
     }
 
-    let totalNet = new Prisma.Decimal(0);
-    const itemPayloads = employees.map((emp) => {
-      let basic = emp.basicSalary ?? new Prisma.Decimal(0);
-      let baseAllow = emp.allowancesTotal ?? new Prisma.Decimal(0);
-      let isProRata = false;
-      let workedDays = daysInMonth;
+    const buildPayload = (emp: (typeof employees)[number]) =>
+      buildPayrollItemPayload({
+        employee: emp,
+        periodMonth: month,
+        scheduleCfg,
+        attendance: attMap.get(emp.id),
+        customBonus: bonus,
+        customDeduction: deduct,
+        customBonusTitle: body.customBonusTitle || null,
+        customDeductionTitle: body.customDeductionTitle || null,
+      });
 
-      if (
-        scheduleCfg.proRataEnabled &&
-        emp.joiningDate &&
-        emp.joiningDate > monthStart &&
-        emp.joiningDate <= monthEnd
-      ) {
-        const joinDay = emp.joiningDate.getUTCDate();
-        workedDays = Math.max(1, daysInMonth - joinDay + 1);
-        const ratio = workedDays / daysInMonth;
-        basic = new Prisma.Decimal(Math.round(Number(basic) * ratio));
-        baseAllow = new Prisma.Decimal(Math.round(Number(baseAllow) * ratio));
-        isProRata = true;
+    if (lockedRun) {
+      const existingItems = await this.prisma.payrollItem.findMany({
+        where: { payrollRunId: lockedRun.id },
+        select: { employeeId: true },
+      });
+      const alreadyInSheet = new Set(existingItems.map((i) => i.employeeId));
+      const missing = employees.filter((e) => !alreadyInSheet.has(e.id));
+
+      if (missing.length === 0) {
+        const run = await this.prisma.payrollRun.findUnique({
+          where: { id: lockedRun.id },
+          include: { items: true },
+        });
+        return { ...run, alreadyApproved: true, addedCount: 0 };
       }
 
-      const allow = baseAllow.add(bonus);
-      const net = Prisma.Decimal.max(
+      const payloads = missing.map((emp) => buildPayload(emp));
+      const addedNet = payloads.reduce(
+        (sum, p) => sum.add(p.netPayable),
         new Prisma.Decimal(0),
-        basic.add(allow).sub(deduct),
       );
-      totalNet = totalNet.add(net);
-      const att = attMap.get(emp.id) ?? {
-        present: 0,
-        late: 0,
-        absent: 0,
-        leave: 0,
-      };
+
+      const updated = await this.prisma.$transaction(async (tx) => {
+        for (const payload of payloads) {
+          await tx.payrollItem.create({
+            data: { payrollRunId: lockedRun.id, ...payload },
+          });
+        }
+        await tx.payrollRun.update({
+          where: { id: lockedRun.id },
+          data: { totalNetPay: lockedRun.totalNetPay.add(addedNet) },
+        });
+        return tx.payrollRun.findUnique({
+          where: { id: lockedRun.id },
+          include: { items: true },
+        });
+      });
+
       return {
-        employeeId: emp.id,
-        basicSalary: basic,
-        performanceAllowance: allow,
-        advanceDeduction: deduct,
-        netPayable: net,
-        policySnapshot: {
-          salaryForMonth: month,
-          scheduledPayDate,
-          isProRata,
-          workedDays,
-          daysInMonth,
-          attendanceSummary: att,
-          customBonusTitle: body.customBonusTitle || null,
-          customBonus: bonus.toString(),
-          customDeductionTitle: body.customDeductionTitle || null,
-          customDeduction: deduct.toString(),
-        },
+        ...updated,
+        alreadyApproved: true,
+        addedCount: payloads.length,
       };
+    }
+
+    let totalNet = new Prisma.Decimal(0);
+    const itemPayloads = employees.map((emp) => {
+      const payload = buildPayload(emp);
+      totalNet = totalNet.add(payload.netPayable);
+      return payload;
     });
 
     return this.prisma.payrollRun.create({

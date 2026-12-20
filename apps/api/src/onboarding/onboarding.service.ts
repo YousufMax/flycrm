@@ -20,6 +20,10 @@ import { AuditService } from '../audit/audit.service';
 import { hashSecret } from '../auth/password.util';
 import { DOCUMENTS_UPLOAD_ROOT } from '../documents/documents.service';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  buildPayrollItemPayload,
+  parsePayrollSchedule,
+} from '../finance/payroll.util';
 
 @Injectable()
 export class OnboardingService {
@@ -80,18 +84,21 @@ export class OnboardingService {
       );
     }
 
-    const whatsappNumber = input.whatsappSameAsMobile
-      ? input.mobileNumber
-      : input.whatsappNumber;
-
-    const permanentAddress = input.permanentSameAsPresent
-      ? input.presentAddress
-      : input.permanentAddress;
-
     const normalizedMobile = validatePhoneForCountry(
       input.mobileNumber,
       input.mobileCountryCode ?? 'BD',
     ).e164;
+
+    const whatsappNumber = input.whatsappSameAsMobile
+      ? normalizedMobile
+      : validatePhoneForCountry(
+          input.whatsappNumber ?? '',
+          input.mobileCountryCode ?? 'BD',
+        ).e164;
+
+    const permanentAddress = input.permanentSameAsPresent
+      ? input.presentAddress
+      : input.permanentAddress ?? '';
 
     const normalizedNomineeWa = validatePhoneForCountry(
       input.nomineeWhatsappNumber,
@@ -315,6 +322,7 @@ export class OnboardingService {
         const existingProfile = await tx.employeeProfile.findUnique({
           where: { userId: existing.userId },
         });
+        let approvedProfileId: string | null = existingProfile?.id ?? null;
 
         if (!existingProfile) {
           const profile = await tx.employeeProfile.create({
@@ -365,6 +373,7 @@ export class OnboardingService {
               isActive: true,
             },
           });
+          approvedProfileId = profile.id;
 
           await tx.employeeContractHistory.create({
             data: {
@@ -444,6 +453,15 @@ export class OnboardingService {
             });
           }
         }
+
+        if (approvedProfileId) {
+          await this.syncProfileIntoPayrollRuns(
+            tx,
+            existing.tenantId,
+            existing.companyId,
+            approvedProfileId,
+          );
+        }
       }
 
       return ob;
@@ -460,6 +478,73 @@ export class OnboardingService {
     });
 
     return updated;
+  }
+
+  /**
+   * Adds a newly approved employee to every existing payroll sheet from the
+   * joining month onward, so the person is visible in Salary Payroll at once.
+   * Existing items (including already paid ones) are never touched.
+   */
+  private async syncProfileIntoPayrollRuns(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    companyId: string,
+    employeeId: string,
+  ) {
+    const profile = await tx.employeeProfile.findUnique({
+      where: { id: employeeId },
+    });
+    if (!profile || !profile.isActive || !profile.joiningDate) return;
+
+    const joinMonth = `${profile.joiningDate.getUTCFullYear()}-${String(
+      profile.joiningDate.getUTCMonth() + 1,
+    ).padStart(2, '0')}`;
+
+    const runs = await tx.payrollRun.findMany({
+      where: {
+        tenantId,
+        companyId,
+        periodMonth: { gte: joinMonth },
+        status: { not: 'REVERSED' },
+      },
+      orderBy: { periodMonth: 'asc' },
+    });
+    if (runs.length === 0) return;
+
+    const setting = await tx.systemSetting.findUnique({
+      where: {
+        tenantId_settingKey: { tenantId, settingKey: 'FINANCE_PAYROLL_SCHEDULE' },
+      },
+    });
+    const scheduleCfg = parsePayrollSchedule(setting?.valueJson);
+
+    for (const run of runs) {
+      const existingItem = await tx.payrollItem.findUnique({
+        where: {
+          payrollRunId_employeeId: {
+            payrollRunId: run.id,
+            employeeId: profile.id,
+          },
+        },
+      });
+      if (existingItem) continue;
+
+      const payload = buildPayrollItemPayload({
+        employee: profile,
+        periodMonth: run.periodMonth,
+        scheduleCfg,
+        customBonus: new Prisma.Decimal(0),
+        customDeduction: new Prisma.Decimal(0),
+      });
+
+      await tx.payrollItem.create({
+        data: { payrollRunId: run.id, ...payload },
+      });
+      await tx.payrollRun.update({
+        where: { id: run.id },
+        data: { totalNetPay: run.totalNetPay.add(payload.netPayable) },
+      });
+    }
   }
 
   async verifyNominee(
