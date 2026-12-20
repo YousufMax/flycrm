@@ -2458,7 +2458,9 @@ export default function OnboardingPage() {
                       className="mt-0.5 h-4 w-4 accent-[#E2136E]"
                     />
                     <span>
-                      I have read and accept the {company.companyName || 'Fly Foreign'} Terms &amp; Conditions ({t.legalConsent}).
+                      {locale === LocaleCode.BN
+                        ? `আমি ${company.companyName || 'Fly Foreign'}-এর সকল শর্তাবলী ও নীতিমালা (${t.legalConsent}) পড়েছি এবং মেনে নিয়েছি।`
+                        : `I have read and accept the ${company.companyName || 'Fly Foreign'} Terms & Conditions (${t.legalConsent}).`}
                     </span>
                   </label>
                 </div>

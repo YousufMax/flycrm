@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { PermissionAction } from '@fly-foreign/shared';
+import { LocaleCode, PermissionAction } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
+import { useI18n } from '@/lib/i18n';
 import { usePermissions } from '@/lib/permissions';
 import {
   CheckCircle2,
@@ -135,6 +136,8 @@ function isImageDoc(doc: { fileName: string; mimeType?: string }): boolean {
 }
 
 export default function DocumentsPage() {
+  const { locale } = useI18n();
+  const bn = locale === LocaleCode.BN;
   const { ctx, loading: permsLoading, can } = usePermissions();
   const canEditDoc =
     !permsLoading &&
@@ -399,11 +402,11 @@ export default function DocumentsPage() {
   const hasFilters = typeFilter !== 'ALL' || statusFilter !== 'ALL' || search.trim() !== '';
 
   const tabs: Array<{ key: TabKey; label: string; count: number }> = [
-    { key: 'all', label: 'All', count: counts.all },
-    { key: 'clients', label: 'Clients', count: counts.clients },
-    { key: 'staff', label: 'Staff', count: counts.staff },
-    { key: 'finance', label: 'Finance', count: counts.finance },
-    { key: 'trash', label: 'Trash', count: counts.trash },
+    { key: 'all', label: bn ? 'সকল' : 'All', count: counts.all },
+    { key: 'clients', label: bn ? 'ক্লায়েন্ট' : 'Clients', count: counts.clients },
+    { key: 'staff', label: bn ? 'কর্মী' : 'Staff', count: counts.staff },
+    { key: 'finance', label: bn ? 'অর্থ ও হিসাব' : 'Finance', count: counts.finance },
+    { key: 'trash', label: bn ? 'ট্র্যাশ' : 'Trash', count: counts.trash },
   ];
 
   return (
@@ -416,11 +419,12 @@ export default function DocumentsPage() {
           </div>
           <div>
             <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
-              Documents
+              {bn ? 'ডকুমেন্টস' : 'Documents'}
             </h1>
             <p className="text-xs text-slate-500">
-              {counts.all} active files
-              {counts.trash > 0 ? ` • ${counts.trash} in Trash` : ''}
+              {bn
+                ? `${counts.all}টি সক্রিয় ফাইল${counts.trash > 0 ? ` • ${counts.trash}টি ট্র্যাশে` : ''}`
+                : `${counts.all} active files${counts.trash > 0 ? ` • ${counts.trash} in Trash` : ''}`}
             </p>
           </div>
         </div>
@@ -503,7 +507,7 @@ export default function DocumentsPage() {
               }}
               className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-[#E2136E] focus:bg-white"
             >
-              <option value="ALL">Type: All</option>
+              <option value="ALL">{bn ? 'ধরন: সকল' : 'Type: All'}</option>
               {availableTypes.map((t) => (
                 <option key={t} value={t}>
                   {humanize(t)}
@@ -521,12 +525,12 @@ export default function DocumentsPage() {
                 }}
                 className="h-8 rounded-lg border border-slate-200 bg-slate-50 px-2.5 text-xs font-medium text-slate-700 outline-none focus:border-[#E2136E] focus:bg-white"
               >
-                <option value="ALL">Status: All</option>
-                <option value="UPLOADED">Uploaded</option>
-                <option value="UNDER_REVIEW">In Review</option>
-                <option value="VERIFIED">Verified</option>
-                <option value="REJECTED">Rejected</option>
-                <option value="REUPLOAD_REQUIRED">Reupload</option>
+                <option value="ALL">{bn ? 'স্ট্যাটাস: সকল' : 'Status: All'}</option>
+                <option value="UPLOADED">{bn ? 'আপলোডকৃত' : 'Uploaded'}</option>
+                <option value="UNDER_REVIEW">{bn ? 'যাচাই চলছে' : 'In Review'}</option>
+                <option value="VERIFIED">{bn ? 'যাচাইকৃত' : 'Verified'}</option>
+                <option value="REJECTED">{bn ? 'প্রত্যাখ্যাত' : 'Rejected'}</option>
+                <option value="REUPLOAD_REQUIRED">{bn ? 'পুনরায় আপলোড' : 'Reupload'}</option>
               </select>
             )}
 
@@ -541,7 +545,7 @@ export default function DocumentsPage() {
                 }}
                 className="h-8 rounded-lg px-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 hover:text-slate-800"
               >
-                Clear
+                {bn ? 'রিসেট' : 'Clear'}
               </button>
             )}
           </div>
@@ -570,13 +574,13 @@ export default function DocumentsPage() {
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                    <th className="px-4 py-3">File Name</th>
-                    <th className="px-3 py-3">Type</th>
-                    <th className="hidden px-3 py-3 lg:table-cell">Category</th>
-                    {tab !== 'trash' && <th className="px-3 py-3">Status</th>}
-                    <th className="hidden px-3 py-3 xl:table-cell">Size</th>
-                    <th className="px-3 py-3">Date</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3">{bn ? 'ফাইলের নাম' : 'File Name'}</th>
+                    <th className="px-3 py-3">{bn ? 'ধরন' : 'Type'}</th>
+                    <th className="hidden px-3 py-3 lg:table-cell">{bn ? 'বিভাগ' : 'Category'}</th>
+                    {tab !== 'trash' && <th className="px-3 py-3">{bn ? 'স্ট্যাটাস' : 'Status'}</th>}
+                    <th className="hidden px-3 py-3 xl:table-cell">{bn ? 'সাইজ' : 'Size'}</th>
+                    <th className="px-3 py-3">{bn ? 'তারিখ' : 'Date'}</th>
+                    <th className="px-4 py-3 text-right">{bn ? 'অ্যাকশন' : 'Actions'}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">

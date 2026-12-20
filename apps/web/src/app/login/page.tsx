@@ -6,11 +6,15 @@ import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { ImageSlider } from '@/components/ui/image-slider';
 import { useCompanySettings } from '@/lib/company-settings';
+import { useI18n } from '@/lib/i18n';
+import { LocaleCode } from '@fly-foreign/shared';
 import { ArrowRight, Eye, EyeOff, Lock, Mail } from 'lucide-react';
 
 export default function LoginPage() {
   const router = useRouter();
   const { settings: company } = useCompanySettings();
+  const { locale, toggleLocale } = useI18n();
+  const bn = locale === LocaleCode.BN;
   const [identifier, setIdentifier] = React.useState('');
   const [password, setPassword] = React.useState('');
   const [showPassword, setShowPassword] = React.useState(false);
@@ -66,7 +70,14 @@ export default function LoginPage() {
         </div>
 
         {/* Right side: Login Form (Mobile + Tablet + Desktop) */}
-        <div className="flex w-full flex-col items-center justify-center bg-white px-6 py-9 sm:px-10 sm:py-12 lg:px-12">
+        <div className="relative flex w-full flex-col items-center justify-center bg-white px-6 py-9 sm:px-10 sm:py-12 lg:px-12">
+          <button
+            type="button"
+            onClick={toggleLocale}
+            className="absolute right-5 top-5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-bold text-slate-700 transition hover:border-[#E2136E] hover:text-[#E2136E]"
+          >
+            {bn ? 'EN' : 'বাংলা'}
+          </button>
           <div className="w-full max-w-sm">
             {/* Big Smart Fly Foreign Logo (Image Only) */}
             <div className="mb-6 flex justify-center">
@@ -78,7 +89,7 @@ export default function LoginPage() {
             </div>
 
             <h1 className="mb-7 text-center text-2xl font-extrabold tracking-tight text-slate-900 sm:text-[26px]">
-              {company.companyName} Login
+              {bn ? `${company.companyName} লগইন` : `${company.companyName} Login`}
             </h1>
 
             <form onSubmit={handleSubmit} className="space-y-5">
@@ -87,7 +98,7 @@ export default function LoginPage() {
                   htmlFor="email"
                   className="block text-xs font-semibold text-slate-700"
                 >
-                  Email or Username
+                  {bn ? 'ইমেইল অথবা ইউজারনেম' : 'Email or Username'}
                 </label>
                 <div className="relative">
                   <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -110,13 +121,13 @@ export default function LoginPage() {
                     htmlFor="password"
                     className="block text-xs font-semibold text-slate-700"
                   >
-                    Password
+                    {bn ? 'পাসওয়ার্ড' : 'Password'}
                   </label>
                   <Link
                     href="/forgot-password"
                     className="text-xs font-semibold text-[#E2136E] hover:underline"
                   >
-                    Forgot Password?
+                    {bn ? 'পাসওয়ার্ড ভুলে গেছেন?' : 'Forgot Password?'}
                   </Link>
                 </div>
                 <div className="relative">
@@ -163,18 +174,26 @@ export default function LoginPage() {
                 disabled={isSubmitting}
                 className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#E2136E] px-5 text-sm font-semibold text-white shadow-md shadow-[#E2136E]/25 transition hover:bg-[#c8105f] active:scale-[0.99] disabled:opacity-60"
               >
-                <span>{isSubmitting ? 'Signing In...' : 'Log In'}</span>
+                <span>
+                  {isSubmitting
+                    ? bn
+                      ? 'লগইন হচ্ছে...'
+                      : 'Signing In...'
+                    : bn
+                      ? 'লগইন করুন'
+                      : 'Log In'}
+                </span>
                 {!isSubmitting && <ArrowRight className="h-4 w-4" />}
               </button>
             </form>
 
             <p className="mt-7 text-center text-xs text-slate-500 sm:text-sm">
-              Don&apos;t have an account?{' '}
+              {bn ? 'অ্যাকাউন্ট নেই?' : "Don't have an account?"}{' '}
               <Link
                 href="/onboarding"
                 className="font-semibold text-[#E2136E] hover:underline"
               >
-                Register New Staff
+                {bn ? 'নতুন কর্মী রেজিস্ট্রেশন' : 'Register New Staff'}
               </Link>
             </p>
           </div>

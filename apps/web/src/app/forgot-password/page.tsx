@@ -17,6 +17,8 @@ import {
 } from 'lucide-react';
 import { ImageSlider } from '@/components/ui/image-slider';
 import { useCompanySettings } from '@/lib/company-settings';
+import { useI18n } from '@/lib/i18n';
+import { LocaleCode } from '@fly-foreign/shared';
 
 type Step = 'email' | 'otp' | 'reset' | 'success';
 
@@ -35,6 +37,8 @@ function getPasswordStrength(password: string) {
 
 export default function ForgotPasswordPage() {
   const { settings: company } = useCompanySettings();
+  const { locale, toggleLocale } = useI18n();
+  const bn = locale === LocaleCode.BN;
   const apiBase =
     process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
@@ -270,7 +274,14 @@ export default function ForgotPasswordPage() {
           <ImageSlider images={images} interval={4000} />
         </div>
 
-        <div className="flex w-full flex-col items-center justify-center bg-white px-6 py-9 sm:px-10 sm:py-12 lg:px-12">
+        <div className="relative flex w-full flex-col items-center justify-center bg-white px-6 py-9 sm:px-10 sm:py-12 lg:px-12">
+          <button
+            type="button"
+            onClick={toggleLocale}
+            className="absolute right-5 top-5 rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[11px] font-bold text-slate-700 transition hover:border-[#E2136E] hover:text-[#E2136E]"
+          >
+            {bn ? 'EN' : 'বাংলা'}
+          </button>
           <div className="w-full max-w-sm">
             <div className="mb-5 flex justify-center">
               <img
@@ -304,11 +315,12 @@ export default function ForgotPasswordPage() {
                     <KeyRound className="h-5 w-5" />
                   </div>
                   <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-                    Forgot Password?
+                    {bn ? 'পাসওয়ার্ড ভুলে গেছেন?' : 'Forgot Password?'}
                   </h1>
                   <p className="mt-1.5 text-xs text-slate-500 sm:text-sm">
-                    Enter your registered email address to receive a 6-digit
-                    verification code.
+                    {bn
+                      ? '৬ সংখ্যার ভেরিফিকেশন কোড পেতে আপনার নিবন্ধিত ইমেইল লিখুন।'
+                      : 'Enter your registered email address to receive a 6-digit verification code.'}
                   </p>
                 </div>
 
@@ -318,7 +330,7 @@ export default function ForgotPasswordPage() {
                       htmlFor="reset-email"
                       className="block text-xs font-semibold text-slate-700"
                     >
-                      Registered Email Address
+                      {bn ? 'নিবন্ধিত ইমেইল ঠিকানা' : 'Registered Email Address'}
                     </label>
                     <div className="relative">
                       <Mail className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -352,7 +364,15 @@ export default function ForgotPasswordPage() {
                     disabled={isSubmitting}
                     className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#E2136E] px-5 text-sm font-semibold text-white shadow-md shadow-[#E2136E]/25 transition hover:bg-[#c8105f] disabled:opacity-60"
                   >
-                    <span>{isSubmitting ? 'Sending Code...' : 'Send Verification Code'}</span>
+                    <span>
+                      {isSubmitting
+                        ? bn
+                          ? 'কোড পাঠানো হচ্ছে...'
+                          : 'Sending Code...'
+                        : bn
+                          ? 'ভেরিফিকেশন কোড পাঠান'
+                          : 'Send Verification Code'}
+                    </span>
                     {!isSubmitting && <ArrowRight className="h-4 w-4" />}
                   </button>
                 </form>
@@ -366,12 +386,20 @@ export default function ForgotPasswordPage() {
                     <ShieldCheck className="h-5 w-5" />
                   </div>
                   <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-                    Verify OTP Code
+                    {bn ? 'ওটিপি কোড যাচাই করুন' : 'Verify OTP Code'}
                   </h1>
                   <p className="mt-1.5 text-xs text-slate-500 sm:text-sm">
-                    Enter the 6-digit code sent to{' '}
-                    <span className="font-semibold text-slate-800">{email}</span>.
-                    Code expires in 5 minutes.
+                    {bn ? (
+                      <>
+                        <span className="font-semibold text-slate-800">{email}</span>-এ পাঠানো ৬ সংখ্যার কোড লিখুন। মেয়াদ ৫ মিনিট।
+                      </>
+                    ) : (
+                      <>
+                        Enter the 6-digit code sent to{' '}
+                        <span className="font-semibold text-slate-800">{email}</span>.
+                        Code expires in 5 minutes.
+                      </>
+                    )}
                   </p>
                 </div>
 
@@ -414,7 +442,15 @@ export default function ForgotPasswordPage() {
                     disabled={isSubmitting || otpDigits.join('').length !== 6}
                     className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#E2136E] px-5 text-sm font-semibold text-white shadow-md shadow-[#E2136E]/25 transition hover:bg-[#c8105f] disabled:opacity-60"
                   >
-                    <span>{isSubmitting ? 'Verifying...' : 'Verify OTP'}</span>
+                    <span>
+                      {isSubmitting
+                        ? bn
+                          ? 'যাচাই হচ্ছে...'
+                          : 'Verifying...'
+                        : bn
+                          ? 'ওটিপি যাচাই করুন'
+                          : 'Verify OTP'}
+                    </span>
                     {!isSubmitting && <ArrowRight className="h-4 w-4" />}
                   </button>
 
@@ -427,7 +463,7 @@ export default function ForgotPasswordPage() {
                       }}
                       className="font-semibold text-slate-500 hover:text-slate-800"
                     >
-                      Change Email
+                      {bn ? 'ইমেইল পরিবর্তন' : 'Change Email'}
                     </button>
                     <button
                       type="button"
@@ -437,10 +473,16 @@ export default function ForgotPasswordPage() {
                     >
                       <RotateCcw className="h-3.5 w-3.5" />
                       {resendCooldown > 0
-                        ? `Resend in ${resendCooldown}s`
+                        ? bn
+                          ? `${resendCooldown} সে. পর পুনরায়`
+                          : `Resend in ${resendCooldown}s`
                         : isResending
-                          ? 'Sending...'
-                          : 'Resend OTP'}
+                          ? bn
+                            ? 'পাঠানো হচ্ছে...'
+                            : 'Sending...'
+                          : bn
+                            ? 'পুনরায় পাঠান'
+                            : 'Resend OTP'}
                     </button>
                   </div>
                 </form>
@@ -454,10 +496,12 @@ export default function ForgotPasswordPage() {
                     <Lock className="h-5 w-5" />
                   </div>
                   <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-                    Create New Password
+                    {bn ? 'নতুন পাসওয়ার্ড তৈরি করুন' : 'Create New Password'}
                   </h1>
                   <p className="mt-1.5 text-xs text-slate-500 sm:text-sm">
-                    Choose a strong password for your account.
+                    {bn
+                      ? 'আপনার অ্যাকাউন্টের জন্য একটি শক্তিশালী পাসওয়ার্ড দিন।'
+                      : 'Choose a strong password for your account.'}
                   </p>
                 </div>
 
@@ -582,13 +626,17 @@ export default function ForgotPasswordPage() {
                 </div>
                 <div>
                   <h1 className="text-2xl font-extrabold tracking-tight text-slate-900">
-                    Password Updated
+                    {bn ? 'পাসওয়ার্ড আপডেট হয়েছে' : 'Password Updated'}
                   </h1>
                   <p className="mt-2 text-sm text-slate-600">
-                    Your password has been reset successfully.
+                    {bn
+                      ? 'আপনার পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে।'
+                      : 'Your password has been reset successfully.'}
                   </p>
                   <p className="mt-1 text-xs text-slate-500">
-                    All previous sessions have been signed out for security.
+                    {bn
+                      ? 'নিরাপত্তার জন্য আগের সব সেশন লগ আউট করা হয়েছে।'
+                      : 'All previous sessions have been signed out for security.'}
                   </p>
                 </div>
                 <Link
@@ -596,7 +644,7 @@ export default function ForgotPasswordPage() {
                   className="flex h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#E2136E] px-5 text-sm font-semibold text-white shadow-md shadow-[#E2136E]/25 transition hover:bg-[#c8105f]"
                 >
                   <ArrowLeft className="h-4 w-4" />
-                  <span>Back to Login</span>
+                  <span>{bn ? 'লগইনে ফিরে যান' : 'Back to Login'}</span>
                 </Link>
               </div>
             )}
@@ -608,7 +656,7 @@ export default function ForgotPasswordPage() {
                   className="inline-flex items-center gap-1.5 font-semibold text-slate-600 hover:text-[#E2136E]"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" />
-                  Back to Login
+                  {bn ? 'লগইনে ফিরে যান' : 'Back to Login'}
                 </Link>
               </p>
             )}
