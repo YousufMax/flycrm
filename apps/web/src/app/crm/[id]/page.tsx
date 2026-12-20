@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/custody-badge';
 import type { RelationshipOptionItem } from '@/components/crm/CustomerRegistrationModal';
 import { usePermissions } from '@/lib/permissions';
+import { useCompanySettings } from '@/lib/company-settings';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -233,6 +234,7 @@ export default function CustomerProfilePage() {
   const searchParams = useSearchParams();
   const customerId = params?.id;
   const { ctx, loading: permsLoading, can, canAny } = usePermissions();
+  const { settings: company } = useCompanySettings();
   const isStaff = ctx?.category !== 'CUSTOMER';
   const canEdit = can('crm', PermissionAction.EDIT);
   const canDelete = can('crm', PermissionAction.DELETE);
@@ -2238,8 +2240,8 @@ export default function CustomerProfilePage() {
                           branchName: profile.branchName || 'Head Office',
                           branchCode: profile.branchCode || 'HQ',
                           branchAddress:
-                            'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
-                          branchPhone: '09696-709431',
+                            company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+                          branchPhone: company.phone || '09696-709431',
                         });
                       }}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-800 hover:border-[#E2136E] hover:text-[#E2136E]"
@@ -2288,7 +2290,7 @@ export default function CustomerProfilePage() {
                         .join(', ') || '—',
                     branchName: profile.branchName || 'Head Office',
                     branchCode: profile.branchCode || 'HQ',
-                    branchAddress: 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+                    branchAddress: company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
                     totalBilled: fin.totalInvoiced,
                     totalPaid: fin.totalPaid,
                     outstandingDue: fin.outstandingDue,
@@ -3282,7 +3284,7 @@ export default function CustomerProfilePage() {
                     customerAddress: [profile.presentAddress, profile.city, profile.country].filter(Boolean).join(', ') || '—',
                     branchName: profile.branchName || 'Head Office',
                     branchCode: profile.branchCode || 'HQ',
-                    branchAddress: 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+                    branchAddress: company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
                     assignedStaff: profile.assignedEmployeeName ?? null,
                     status: profile.status || 'ACTIVE',
                     totalBilled: fin.totalInvoiced,
@@ -3324,8 +3326,8 @@ export default function CustomerProfilePage() {
 
                   <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center">
                     <img
-                      src="/fly-foreign-logo.png"
-                      alt="Fly Foreign Watermark"
+                      src={company.logoUrl || '/fly-foreign-logo.png'}
+                      alt={`${company.companyName} Watermark`}
                       className="w-[340px] max-w-[78%] select-none opacity-[0.11] sm:w-[400px]"
                     />
                   </div>
@@ -3333,16 +3335,16 @@ export default function CustomerProfilePage() {
                   <div className="relative mb-5 flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
                     <div>
                       <img
-                        src="/fly-foreign-logo.png"
-                        alt="Fly Foreign"
+                        src={company.logoUrl || '/fly-foreign-logo.png'}
+                        alt={company.companyName}
                         className="mb-2 h-14 w-auto object-contain"
                       />
                       <div className="text-[11px] font-bold text-slate-800">
-                        {profile.branchName || 'Head Office'}
+                        {profile.branchName || company.companyName || 'Head Office'}
                         {profile.branchCode ? ` (${profile.branchCode})` : ''}
                       </div>
                       <div className="text-[10.5px] text-slate-500">
-                        Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400 • Tel: 09696-709431
+                        {company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'} • Tel: {company.phone || '09696-709431'}
                       </div>
                     </div>
                     <div className="flex flex-col items-end text-right">
@@ -3445,7 +3447,7 @@ export default function CustomerProfilePage() {
                 )}
                 <div>
                   <div className="text-[11px] font-bold uppercase tracking-wider text-[#E2136E]">
-                    Fly Foreign — Photo-Enabled Customer Identification Sheet
+                    {company.companyName} — Photo-Enabled Customer Identification Sheet
                   </div>
                   <h2 className="text-xl font-extrabold text-slate-900">
                     {profile.title} {profile.fullName}

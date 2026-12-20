@@ -1,4 +1,4 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Plus_Jakarta_Sans, Hind_Siliguri } from 'next/font/google';
 import { Providers } from '@/components/providers';
 import './globals.css';
@@ -14,6 +14,12 @@ const hindSiliguri = Hind_Siliguri({
   weight: ['400', '500', '600', '700'],
   variable: '--font-bengali',
 });
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+};
 
 export const metadata: Metadata = {
   title: 'Fly Foreign',
@@ -39,7 +45,7 @@ export default function RootLayout({
     >
       <body
         suppressHydrationWarning
-        className="min-h-screen bg-slate-50 font-sans text-slate-900 antialiased"
+        className="min-h-[100dvh] bg-slate-50 font-sans text-slate-900 antialiased"
       >
         <Providers>{children}</Providers>
       </body>

@@ -4,6 +4,7 @@ import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'reac
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import { AppShell } from '@/components/AppShell';
+import { useCompanySettings } from '@/lib/company-settings';
 import {
   CustomerRegistrationModal,
   type RelationshipOptionItem,
@@ -267,6 +268,7 @@ function formatEnumLabel(val: string): string {
 }
 
 function TravelOpsInner() {
+  const { settings: company } = useCompanySettings();
   const searchParams = useSearchParams();
   const urlCat = searchParams?.get('category') ?? '';
 
@@ -2575,7 +2577,7 @@ function TravelOpsInner() {
                   <a
                     href={buildWhatsAppUrl(
                       statusCase.customer.phone,
-                      `Hello ${statusCase.customer.fullName}, your Fly Foreign file ${statusCase.caseCode} is now at stage: ${
+                      `Hello ${statusCase.customer.fullName}, your ${company.companyName || 'Fly Foreign'} file ${statusCase.caseCode} is now at stage: ${
                         newStatus === '__CUSTOM__'
                           ? customStatus.trim() || 'In Process'
                           : formatEnumLabel(newStatus)
@@ -3004,7 +3006,7 @@ function TravelOpsInner() {
                         {copyLabel}
                       </div>
                       <h4 className="text-base font-extrabold text-slate-900">
-                        Fly Foreign — Client Application File
+                        {company.companyName || 'Fly Foreign'} — Client Application File
                       </h4>
                       <div className="text-[11px] text-slate-500">
                         {printCase.branchName || 'Dhaka Head Office'}

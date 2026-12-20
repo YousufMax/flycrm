@@ -540,6 +540,15 @@ export class OperationsService {
       ? input.countryCode ?? '+880'
       : input.whatsappCountryCode ?? '+880';
 
+    let resolvedAssignedEmployeeId = input.assignedEmployeeId;
+    if (!resolvedAssignedEmployeeId && actorId && this.prisma.employeeProfile?.findFirst) {
+      const actorProfile = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId, userId: actorId },
+        select: { id: true },
+      });
+      resolvedAssignedEmployeeId = actorProfile?.id ?? undefined;
+    }
+
     const result = await this.prisma.$transaction(async (tx) => {
       const created = await tx.customer.create({
         data: {
@@ -574,7 +583,7 @@ export class OperationsService {
           permanentAddress: input.permanentAddress,
           internalNotes: input.internalNotes,
           assignedBranchId: input.assignedBranchId,
-          assignedEmployeeId: input.assignedEmployeeId ?? actorId,
+          assignedEmployeeId: resolvedAssignedEmployeeId,
         },
       });
 

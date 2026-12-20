@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { generateBrandedQrDataUrl } from './branded-qr';
+import { getCompanySettingsSnapshot } from './company-settings';
 
 const CODE39_MAP: Record<string, string> = {
   '0': 'nnnwwnwnn',
@@ -146,7 +147,9 @@ export async function downloadPaymentLedgerPdf(input: PaymentLedgerPdfInput) {
   const margin = 15;
   const contentW = pageW - margin * 2;
 
+  const company = getCompanySettingsSnapshot();
   const logoMeta =
+    (company.logoUrl ? await loadLogoMeta(company.logoUrl) : null) ??
     (await loadLogoMeta('/fly-foreign-logo.png')) ??
     (await loadLogoMeta('/assets/logo.jpg'));
 
@@ -185,7 +188,7 @@ export async function downloadPaymentLedgerPdf(input: PaymentLedgerPdfInput) {
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.6);
     doc.setTextColor(71, 85, 105);
-    doc.text(`${input.branchAddress} • Tel: 09696-709431`, margin, 34.5);
+    doc.text(`${company.address || input.branchAddress} • Tel: ${company.phone || '09696-709431'}`, margin, 34.5);
 
     const bcW = 54;
     const bcX = pageW - margin - bcW;
@@ -414,14 +417,20 @@ export async function downloadPaymentLedgerPdf(input: PaymentLedgerPdfInput) {
     doc.setFontSize(7.5);
     doc.setTextColor(15, 23, 42);
     doc.text(
-      `FLY FOREIGN • ${input.branchName}${input.branchCode ? ` (${input.branchCode})` : ''}`,
+      `${(company.companyName || 'Fly Foreign').toUpperCase()} • ${input.branchName}${input.branchCode ? ` (${input.branchCode})` : ''}`,
       margin,
       279,
     );
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(100, 116, 139);
-    doc.text(input.branchAddress, margin, 283.5);
+    const footerLine = company.footerText
+      ? company.footerText
+      : [company.address || input.branchAddress, company.website, company.email]
+          .filter(Boolean)
+          .join(' • ');
+    const footerLines = doc.splitTextToSize(footerLine, contentW - 35);
+    doc.text(footerLines.slice(0, 2), margin, 283.5);
     doc.text(`Document ID: ${input.customerCode}`, pageW - margin, 279, {
       align: 'right',
     });

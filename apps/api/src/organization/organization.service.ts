@@ -40,7 +40,7 @@ const DEFAULT_BRANCH_CUSTOMIZATION: BranchCustomizationConfig = {
   whatsappNumber: '',
   contactEmail: '',
   customInvoicePrefix: '',
-  receiptFooterNote: 'Thank you for choosing Fly Foreign.',
+  receiptFooterNote: 'Thank you for choosing us.',
   monthlyRevenueTarget: 500000,
   officeStartTime: '10:00',
   officeEndTime: '20:00',

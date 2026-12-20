@@ -1,7 +1,15 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, RefreshCw, Trash2, Upload, User, X } from 'lucide-react';
+import {
+  attachStreamToVideo,
+  type CameraFacingMode,
+  getCameraErrorMessage,
+  openCameraStream,
+  stopMediaStream,
+  waitMs,
+} from '@/lib/camera-utils';
 
 export function CustomerPhotoCapture({
   currentPhotoUrl,
@@ -18,11 +26,16 @@ export function CustomerPhotoCapture({
     currentPhotoUrl ?? null,
   );
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [facingMode, setFacingMode] = useState<CameraFacingMode>('user');
+  const [starting, setStarting] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [imgError, setImgError] = useState(false);
+
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const reqIdRef = useRef(0);
 
   useEffect(() => {
     setImgError(false);
@@ -56,50 +69,68 @@ export function CustomerPhotoCapture({
     };
   }, [currentPhotoUrl]);
 
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
+  const stopCamera = useCallback(() => {
+    reqIdRef.current++;
+    stopMediaStream(streamRef.current, videoRef.current);
+    streamRef.current = null;
+    setVideoReady(false);
+    setStarting(false);
     setCameraOpen(false);
-  };
-
-  useEffect(() => {
-    return () => {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop());
-      }
-    };
   }, []);
 
-  const startCamera = async () => {
-    setCameraError(null);
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Camera API is not supported in this browser.');
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
-      });
-      streamRef.current = stream;
-      setCameraOpen(true);
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
+  const launchStream = useCallback(
+    async (mode: CameraFacingMode, withDelay = false) => {
+      const reqId = ++reqIdRef.current;
+      stopMediaStream(streamRef.current, videoRef.current);
+      streamRef.current = null;
+      setVideoReady(false);
+      setStarting(true);
+      setCameraError(null);
+
+      if (withDelay) {
+        await waitMs(220);
+      }
+      if (reqId !== reqIdRef.current) return;
+
+      try {
+        const stream = await openCameraStream(mode, { width: 640, height: 640 });
+        if (reqId !== reqIdRef.current) {
+          stopMediaStream(stream);
+          return;
         }
-      }, 60);
-    } catch {
-      setCameraError(
-        'Could not access camera. Please allow camera permission or upload an image file.',
-      );
-    }
-  };
+        streamRef.current = stream;
+        if (videoRef.current) {
+          await attachStreamToVideo(videoRef.current, stream);
+        }
+      } catch (err) {
+        if (reqId !== reqIdRef.current) return;
+        setCameraError(getCameraErrorMessage(err));
+        setCameraOpen(false);
+      } finally {
+        if (reqId === reqIdRef.current) {
+          setStarting(false);
+        }
+      }
+    },
+    [],
+  );
+
+  // Safely attach stream after <video> mounts on iOS Safari & Android Chrome
+  useEffect(() => {
+    if (!cameraOpen) return;
+    void launchStream(facingMode, reqIdRef.current > 0);
+    return () => {
+      reqIdRef.current++;
+      stopMediaStream(streamRef.current, videoRef.current);
+      streamRef.current = null;
+    };
+  }, [cameraOpen, facingMode, launchStream]);
 
   const cropSquareToDataUrl = (
     source: HTMLVideoElement | HTMLImageElement,
     srcW: number,
     srcH: number,
+    mirror = false,
   ) => {
     const side = Math.min(srcW, srcH);
     const sx = (srcW - side) / 2;
@@ -109,6 +140,10 @@ export function CustomerPhotoCapture({
     canvas.height = 512;
     const ctx = canvas.getContext('2d');
     if (!ctx) return null;
+    if (mirror) {
+      ctx.translate(512, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.drawImage(source, sx, sy, side, side, 0, 0, 512, 512);
     return canvas.toDataURL('image/jpeg', 0.9);
   };
@@ -120,6 +155,7 @@ export function CustomerPhotoCapture({
       video,
       video.videoWidth,
       video.videoHeight,
+      facingMode === 'user',
     );
     if (dataUrl) {
       setPreviewUrl(dataUrl);
@@ -145,7 +181,7 @@ export function CustomerPhotoCapture({
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const dataUrl = cropSquareToDataUrl(img, img.width, img.height);
+        const dataUrl = cropSquareToDataUrl(img, img.width, img.height, false);
         if (dataUrl) {
           setPreviewUrl(dataUrl);
           setImgError(false);
@@ -155,6 +191,7 @@ export function CustomerPhotoCapture({
       img.src = String(reader.result);
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
   };
 
   const dim =
@@ -185,7 +222,10 @@ export function CustomerPhotoCapture({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={startCamera}
+              onClick={() => {
+                setCameraError(null);
+                setCameraOpen(true);
+              }}
               className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-3 text-xs font-semibold text-white hover:bg-[#c8105f]"
             >
               <Camera className="h-3.5 w-3.5" />
@@ -237,29 +277,50 @@ export function CustomerPhotoCapture({
             </span>
             <button
               type="button"
+              aria-label="Close camera"
               onClick={stopCamera}
               className="rounded-lg p-1 text-slate-300 hover:bg-slate-800"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
-          <div className="relative mx-auto h-56 w-56 overflow-hidden rounded-full border-4 border-[#E2136E]">
+          <div className="relative mx-auto h-56 w-56 overflow-hidden rounded-full border-4 border-[#E2136E] bg-black">
             <video
               ref={videoRef}
               autoPlay
               playsInline
               muted
-              className="h-full w-full object-cover"
+              onLoadedMetadata={() => setVideoReady(true)}
+              className={`h-full w-full object-cover ${
+                facingMode === 'user' ? '-scale-x-100' : ''
+              }`}
             />
+            {(starting || !videoReady) && (
+              <div className="absolute inset-0 flex items-center justify-center bg-black/70 text-[11px] font-semibold text-slate-200">
+                Opening camera...
+              </div>
+            )}
           </div>
-          <div className="mt-3 flex justify-center gap-2">
+          <div className="mt-3 flex flex-wrap justify-center gap-2">
             <button
               type="button"
-              onClick={captureFromCamera}
-              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
+              disabled={starting}
+              onClick={() =>
+                setFacingMode((m) => (m === 'user' ? 'environment' : 'user'))
+              }
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-white/20 px-3.5 text-xs font-semibold text-white hover:bg-white/10 disabled:opacity-40"
             >
               <RefreshCw className="h-3.5 w-3.5" />
-              Capture Circular Photo
+              {facingMode === 'user' ? 'Back Camera' : 'Front Camera'}
+            </button>
+            <button
+              type="button"
+              disabled={starting || !videoReady}
+              onClick={captureFromCamera}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f] disabled:opacity-40"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              Capture Photo
             </button>
           </div>
         </div>

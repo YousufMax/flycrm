@@ -1,9 +1,12 @@
 import { Module } from '@nestjs/common';
-import { ConfigCenterController } from './config-center.controller';
+import {
+  ConfigCenterController,
+  PublicConfigCenterController,
+} from './config-center.controller';
 import { ConfigCenterService } from './config-center.service';
 
 @Module({
-  controllers: [ConfigCenterController],
+  controllers: [ConfigCenterController, PublicConfigCenterController],
   providers: [ConfigCenterService],
   exports: [ConfigCenterService],
 })

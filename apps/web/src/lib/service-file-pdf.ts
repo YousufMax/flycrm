@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { generateBrandedQrDataUrl } from './branded-qr';
+import { getCompanySettingsSnapshot } from './company-settings';
 import { amountToWords } from './number-to-words';
 import { renderTermsBoxDataUrl } from './pdf-terms-box';
 
@@ -161,11 +162,15 @@ export async function downloadServiceFile2CopyPdf(
   const margin = 15;
   const contentW = pageW - margin * 2;
 
+  const company = getCompanySettingsSnapshot();
   const logoMeta =
+    (company.logoUrl ? await loadLogoMeta(company.logoUrl) : null) ??
     (await loadLogoMeta('/fly-foreign-logo.png')) ??
     (await loadLogoMeta('/assets/logo.jpg'));
   const qrDataUrl = await generateBrandedQrDataUrl(input.verifyUrl, 360);
-  const termsBoxUrl = renderTermsBoxDataUrl(contentW, 16);
+  const termsBoxUrl = company.termsEnabled
+    ? renderTermsBoxDataUrl(contentW, 16, company.termsText)
+    : null;
 
   const issuedDate = new Date().toLocaleDateString('en-GB', {
     day: '2-digit',
@@ -375,7 +380,7 @@ export async function downloadServiceFile2CopyPdf(
     doc.setFontSize(7.6);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      'This document is digitally registered by Fly Foreign.',
+      `This document is digitally registered by ${company.companyName || 'Fly Foreign'}.`,
       margin,
       sumY + 10,
     );
@@ -512,7 +517,7 @@ export async function downloadServiceFile2CopyPdf(
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(7.2);
       const tcLines = doc.splitTextToSize(
-        'Any visa refusal, embassy decision, or authority processing delay depends solely on the respective Embassy/Authority; Fly Foreign is not responsible.',
+        `Any visa refusal, embassy decision, or authority processing delay depends solely on the respective Embassy/Authority; ${company.companyName || 'Fly Foreign'} is not responsible.`,
         contentW - 36,
       );
       doc.text(tcLines, margin + 32, 229);
@@ -522,8 +527,8 @@ export async function downloadServiceFile2CopyPdf(
     const sigY = 256;
     const sigW = 46;
     const sigPositions = [
-      { x: margin + 2, title: 'Fly Foreign Desk', sub: 'Consultant Signature' },
-      { x: (pageW - sigW) / 2, title: 'CEO — Fly Foreign', sub: 'CEO Signature' },
+      { x: margin + 2, title: `${company.companyName || 'Fly Foreign'} Desk`, sub: 'Consultant Signature' },
+      { x: (pageW - sigW) / 2, title: `CEO — ${company.companyName || 'Fly Foreign'}`, sub: 'CEO Signature' },
       { x: pageW - margin - sigW - 2, title: 'Office Admin / Authority', sub: 'Office Admin / Authorities' },
     ];
     sigPositions.forEach((sp) => {
@@ -571,14 +576,20 @@ export async function downloadServiceFile2CopyPdf(
     doc.setFontSize(7.5);
     doc.setTextColor(15, 23, 42);
     doc.text(
-      `FLY FOREIGN • ${branchLabel}${input.branchCode ? ` (${input.branchCode})` : ''}`,
+      `${(company.companyName || 'Fly Foreign').toUpperCase()} • ${branchLabel}${input.branchCode ? ` (${input.branchCode})` : ''}`,
       margin,
       279,
     );
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(100, 116, 139);
-    doc.text(input.branchAddress || 'Corporate Head Office', margin, 283.5);
+    const footerLine = company.footerText
+      ? company.footerText
+      : [company.address || input.branchAddress || 'Corporate Head Office', company.website, company.email]
+          .filter(Boolean)
+          .join(' • ');
+    const footerLines = doc.splitTextToSize(footerLine, contentW - 35);
+    doc.text(footerLines.slice(0, 2), margin, 283.5);
     doc.text(`Document ID: ${input.caseCode}`, pageW - margin, 279, {
       align: 'right',
     });
@@ -619,7 +630,9 @@ export async function downloadCustodyBarcodeStickerPdf(
   const margin = 8;
   const contentW = pageW - margin * 2;
 
+  const company = getCompanySettingsSnapshot();
   const logoMeta =
+    (company.logoUrl ? await loadLogoMeta(company.logoUrl) : null) ??
     (await loadLogoMeta('/fly-foreign-logo.png')) ??
     (await loadLogoMeta('/assets/logo.jpg'));
   const qrDataUrl = await generateBrandedQrDataUrl(input.verifyUrl, 240);
@@ -641,7 +654,7 @@ export async function downloadCustodyBarcodeStickerPdf(
   doc.setFontSize(6.8);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `${input.branchName || 'Fly Foreign'}${input.branchCode ? ` (${input.branchCode})` : ''}`,
+    `${input.branchName || company.companyName || 'Fly Foreign'}${input.branchCode ? ` (${input.branchCode})` : ''}`,
     pageW - margin,
     14,
     { align: 'right' },
@@ -732,7 +745,7 @@ export async function downloadCustodyBarcodeStickerPdf(
   doc.setFontSize(6.5);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `Fly Foreign • Recorded ${new Date().toLocaleDateString('en-GB')}`,
+    `${company.companyName || 'Fly Foreign'} • Recorded ${new Date().toLocaleDateString('en-GB')}`,
     pageW / 2,
     142.5,
     { align: 'center' },

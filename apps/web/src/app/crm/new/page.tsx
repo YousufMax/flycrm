@@ -80,7 +80,7 @@ const APPLICATION_COUNTRIES = [
 const inputCls =
   'border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 focus-visible:ring-[#E2136E]';
 const selectCls =
-  'h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-0 text-sm text-slate-900 focus:border-[#E2136E] focus:outline-none focus:ring-2 focus:ring-[#E2136E]/20';
+  'h-10 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm leading-5 text-slate-900 focus:border-[#E2136E] focus:outline-none focus:ring-2 focus:ring-[#E2136E]/20';
 
 interface ConfigTemplate {
   id: string;
@@ -798,28 +798,28 @@ function NewCustomerInner() {
             </h1>
           </div>
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
               onClick={() => setEntryMode('NEW')}
-              className={`inline-flex h-10 items-center gap-2 rounded-xl border px-4 text-xs font-semibold transition ${
+              className={`inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-3.5 text-xs font-semibold transition sm:px-4 ${
                 entryMode === 'NEW'
                   ? 'border-[#E2136E] bg-[#E2136E] text-white shadow-xs'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
             >
-              <UserPlus className="h-4 w-4" /> New Customer
+              <UserPlus className="h-4 w-4 shrink-0" /> New Customer
             </button>
             <button
               type="button"
               onClick={() => setEntryMode('EXISTING')}
-              className={`inline-flex h-10 items-center gap-2 rounded-xl border px-4 text-xs font-semibold transition ${
+              className={`inline-flex h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-xl border px-3.5 text-xs font-semibold transition sm:px-4 ${
                 entryMode === 'EXISTING'
                   ? 'border-[#E2136E] bg-[#E2136E] text-white shadow-xs'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
               }`}
             >
-              <UserCheck className="h-4 w-4" /> Existing Customer
+              <UserCheck className="h-4 w-4 shrink-0" /> Existing Customer
             </button>
           </div>
         </div>
@@ -883,9 +883,9 @@ function NewCustomerInner() {
                         }`}
                       >
                         <Building2 className="h-3.5 w-3.5 shrink-0" />
-                        <span className="max-w-[180px] truncate">{b.name}</span>
+                        <span className="text-left leading-snug">{b.name}</span>
                         <span
-                          className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${
+                          className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] ${
                             active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600'
                           }`}
                         >
@@ -1258,7 +1258,7 @@ function NewCustomerInner() {
                     </div>
                   </div>
 
-                  <div className="grid gap-4 sm:grid-cols-3">
+                  <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     <div className="space-y-1.5">
                       <Label className="text-slate-700">Primary Phone Number *</Label>
                       <CountryPhoneInput
@@ -1643,7 +1643,7 @@ function NewCustomerInner() {
                               </button>
                             )}
                           </div>
-                          <div className="grid gap-3 sm:grid-cols-5">
+                          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                             <select
                               value={ap.title}
                               onChange={(e) => {
@@ -1963,13 +1963,13 @@ function NewCustomerInner() {
 
           {/* Wizard Navigation Footer */}
           {entryMode === 'NEW' && (
-            <div className="mt-8 flex items-center justify-between border-t border-slate-200 pt-6">
+            <div className="mt-8 flex flex-col-reverse gap-2.5 border-t border-slate-200 pt-6 sm:flex-row sm:items-center sm:justify-between">
               <Button
                 type="button"
                 variant="outline"
                 disabled={step === 1}
                 onClick={() => setStep((s) => Math.max(1, s - 1))}
-                className="border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-40"
+                className="w-full border-slate-300 bg-white text-slate-800 hover:bg-slate-50 disabled:opacity-40 sm:w-auto"
               >
                 Previous
               </Button>
@@ -1977,7 +1977,7 @@ function NewCustomerInner() {
                 <Button
                   type="button"
                   onClick={handleNext}
-                  className="bg-[#E2136E] text-white hover:bg-[#c8105f]"
+                  className="w-full bg-[#E2136E] text-white hover:bg-[#c8105f] sm:w-auto"
                 >
                   Continue to Step {step + 1}
                 </Button>
@@ -1986,7 +1986,7 @@ function NewCustomerInner() {
                   type="button"
                   disabled={submitting}
                   onClick={() => handleFinalSubmit(false)}
-                  className="bg-[#E2136E] text-white hover:bg-[#c8105f]"
+                  className="h-auto min-h-[40px] w-full whitespace-normal bg-[#E2136E] px-4 py-2 text-center text-white hover:bg-[#c8105f] sm:w-auto"
                 >
                   {submitting
                     ? 'Saving Customer & Documents...'

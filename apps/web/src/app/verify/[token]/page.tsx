@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { CheckCircle2, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useCompanySettings } from '@/lib/company-settings';
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
@@ -27,6 +28,7 @@ interface VerifyPayload {
 }
 
 export default function PublicVerifyPage() {
+  const { settings: company } = useCompanySettings();
   const params = useParams<{ token: string }>();
   const token = params?.token ?? '';
   const [data, setData] = useState<VerifyPayload | null>(null);
@@ -60,13 +62,13 @@ export default function PublicVerifyPage() {
         <div className="mb-6 flex items-center justify-between border-b border-slate-100 pb-5">
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-[#E2136E]">
-              Fly Foreign Official Verification
+              {company.companyName} Official Verification
             </p>
             <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
               Document &amp; Invoice Authenticity
             </h1>
             <p className="mt-1 text-[11px] text-slate-500">
-              Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400 · 09696-709431
+              {company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'} · {company.phone || '09696-709431'}
             </p>
           </div>
           <ShieldCheck className="h-9 w-9 text-[#E2136E]" />
@@ -74,7 +76,7 @@ export default function PublicVerifyPage() {
 
         {loading && (
           <div className="py-12 text-center text-sm text-slate-500">
-            Verifying Fly Foreign QR record...
+            Verifying {company.companyName} QR record...
           </div>
         )}
 

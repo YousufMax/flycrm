@@ -1,5 +1,6 @@
 'use client';
 
+import { useCompanySettings } from '@/lib/company-settings';
 import {
   useCallback,
   useEffect,
@@ -436,6 +437,7 @@ export function AppDashboardShell({
   const [collapsed, setCollapsed] = useState(defaultCollapsed);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [active, setActive] = useState(defaultActive);
+  const { settings: company } = useCompanySettings();
   const [range, setRange] = useState<DashboardRange>(defaultRange);
   const [query, setQuery] = useState('');
   const searchRef = useRef<HTMLInputElement>(null);
@@ -591,7 +593,7 @@ export function AppDashboardShell({
                   {activeLabel}
                 </h1>
                 <p className="mt-2 text-[13px] text-[color:var(--bjork-text-muted)]">
-                  {rangeLong} · Jess Tower, Jessore • 10:00 AM – 8:00 PM
+                  {rangeLong} · {company.address || 'Jess Tower, Jessore'} • 10:00 AM – 8:00 PM
                 </p>
               </div>
               <RangeControl value={range} onChange={changeRange} />
@@ -879,10 +881,11 @@ function SidebarContent({
 }
 
 function WorkspaceMark() {
+  const { settings: company } = useCompanySettings();
   return (
     <img
-      src="/assets/logo.jpg"
-      alt="Fly Foreign"
+      src={company.logoUrl || '/assets/logo.jpg'}
+      alt={company.companyName}
       className="size-8 shrink-0 rounded-[9px] object-cover ring-1 ring-[#E2136E]/25"
     />
   );

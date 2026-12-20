@@ -6,6 +6,7 @@ import { amountToWords } from '@/lib/number-to-words';
 import { QrCodeImage } from '@/components/ui/QrCodeImage';
 import { BarcodeSvg } from '@/components/crm/BarcodeSvg';
 import { downloadCorporatePayslipPdf } from '@/lib/payslip-pdf';
+import { useCompanySettings } from '@/lib/company-settings';
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
@@ -42,6 +43,7 @@ export function CorporatePayslipModal({
   slip: CorporatePayslipData;
   onClose: () => void;
 }) {
+  const { settings: company } = useCompanySettings();
   const bonusAmt = Math.max(0, slip.customBonus ?? 0);
   const baseAllowance = Math.max(0, slip.performanceAllowance - bonusAmt);
   const customDedAmt = Math.max(0, slip.customDeduction ?? 0);
@@ -87,8 +89,8 @@ export function CorporatePayslipModal({
         {/* Large Corporate Image Watermark (never hidden by table fills) */}
         <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center">
           <img
-            src="/fly-foreign-logo.png"
-            alt="Fly Foreign Watermark"
+            src={company.logoUrl || '/fly-foreign-logo.png'}
+            alt={`${company.companyName} Watermark`}
             className="w-[340px] max-w-[78%] select-none opacity-[0.12] sm:w-[400px]"
           />
           <span className="mt-1 select-none text-[10px] font-extrabold tracking-[0.22em] text-[#E2136E]/[0.18]">
@@ -101,18 +103,21 @@ export function CorporatePayslipModal({
           <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-5">
             <div>
               <img
-                src="/fly-foreign-logo.png"
-                alt="Fly Foreign"
+                src={company.logoUrl || '/fly-foreign-logo.png'}
+                alt={company.companyName}
                 className="h-12 w-auto object-contain"
               />
               <div className="mt-1.5 text-[11px] font-semibold text-slate-700">
-                {slip.branchName || 'Head Office'}
+                {slip.branchName || company.companyName || 'Head Office'}
                 {slip.branchCode ? ` (${slip.branchCode})` : ''}
               </div>
               <div className="text-[10.5px] text-slate-500">
-                {slip.branchAddress ||
+                {company.address ||
+                  slip.branchAddress ||
                   'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'}
-                {slip.branchPhone ? ` • Tel: ${slip.branchPhone}` : ' • Tel: 09696-709431'}
+                {company.phone || slip.branchPhone
+                  ? ` • Tel: ${company.phone || slip.branchPhone}`
+                  : ' • Tel: 09696-709431'}
               </div>
             </div>
             <div className="flex items-start gap-3">

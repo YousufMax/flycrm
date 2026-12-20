@@ -11,6 +11,7 @@ import {
   type RelationshipOptionItem,
 } from '@/components/crm/CustomerRegistrationModal';
 import { SlaTimerBadge } from '@/components/crm/SlaTimerBadge';
+import { LeadsPipelinePanel } from '@/components/crm/LeadsPipelinePanel';
 import {
   CustodyStatusBadge,
   type PassportCustodySummary,
@@ -106,6 +107,9 @@ export default function CrmPage() {
   const canCreate = can('crm', PermissionAction.CREATE);
   const canEdit = can('crm', PermissionAction.EDIT);
   const canDelete = can('crm', PermissionAction.DELETE);
+  const canDeleteLeads =
+    canDelete && Boolean(ctx?.isOwnership || ctx?.category === 'SUPER_ADMIN');
+  const [crmView, setCrmView] = useState<'clients' | 'leads'>('clients');
   const canManageRel = can('organization', PermissionAction.MANAGE);
   const canViewReports =
     !permsLoading &&
@@ -482,6 +486,41 @@ export default function CrmPage() {
         </div>
       )}
 
+      {/* Clients / Leads Switch */}
+      <div className="mb-4 flex gap-2 print:hidden">
+        <button
+          type="button"
+          onClick={() => setCrmView('clients')}
+          className={`rounded-xl px-4 py-1.5 text-xs font-semibold transition ${
+            crmView === 'clients'
+              ? 'bg-[#E2136E] text-white shadow-sm'
+              : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
+          }`}
+        >
+          Clients
+        </button>
+        <button
+          type="button"
+          onClick={() => setCrmView('leads')}
+          className={`rounded-xl px-4 py-1.5 text-xs font-semibold transition ${
+            crmView === 'leads'
+              ? 'bg-[#E2136E] text-white shadow-sm'
+              : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
+          }`}
+        >
+          Leads
+        </button>
+      </div>
+
+      {crmView === 'leads' ? (
+        <LeadsPipelinePanel
+          canCreate={canCreate}
+          canEdit={canEdit}
+          canDelete={canDeleteLeads}
+          onNotice={setNotice}
+        />
+      ) : (
+        <>
       {/* Clean 4-Card KPI Strip */}
       <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
         {[
@@ -1248,6 +1287,8 @@ export default function CrmPage() {
             </div>
           </div>
         </div>
+      )}
+        </>
       )}
     </AppShell>
   );

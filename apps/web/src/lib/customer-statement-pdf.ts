@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { generateBrandedQrDataUrl } from './branded-qr';
+import { getCompanySettingsSnapshot } from './company-settings';
 
 const CODE39_MAP: Record<string, string> = {
   '0': 'nnnwwnwnn',
@@ -142,7 +143,9 @@ export async function downloadCustomerStatementPdf(
   const margin = 15;
   const contentW = pageW - margin * 2;
 
+  const company = getCompanySettingsSnapshot();
   const logoMeta =
+    (company.logoUrl ? await loadLogoMeta(company.logoUrl) : null) ??
     (await loadLogoMeta('/fly-foreign-logo.png')) ??
     (await loadLogoMeta('/assets/logo.jpg'));
 
@@ -175,7 +178,7 @@ export async function downloadCustomerStatementPdf(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.6);
     doc.setTextColor(71, 85, 105);
-    doc.text(`${stmt.branchAddress} • Tel: 09696-709431`, margin, 34.5);
+    doc.text(`${company.address || stmt.branchAddress} • Tel: ${company.phone || '09696-709431'}`, margin, 34.5);
 
     const bcW = 54;
     const bcX = pageW - margin - bcW;
@@ -269,7 +272,7 @@ export async function downloadCustomerStatementPdf(
     doc.text('Consultant:', rx, cardY + 29);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(15, 23, 42);
-    doc.text(stmt.assignedStaff || 'Fly Foreign Staff', rx + 28, cardY + 29);
+    doc.text(stmt.assignedStaff || `${company.companyName || 'Fly Foreign'} Staff`, rx + 28, cardY + 29);
 
     const sumY = 108;
     doc.setFont('helvetica', 'bold');
@@ -280,7 +283,7 @@ export async function downloadCustomerStatementPdf(
     doc.setFontSize(7.8);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      'This statement is digitally registered by Fly Foreign.',
+      `This statement is digitally registered by ${company.companyName || 'Fly Foreign'}.`,
       margin,
       sumY + 10.5,
     );
@@ -380,14 +383,20 @@ export async function downloadCustomerStatementPdf(
     doc.setFontSize(7.5);
     doc.setTextColor(15, 23, 42);
     doc.text(
-      `FLY FOREIGN • ${stmt.branchName}${stmt.branchCode ? ` (${stmt.branchCode})` : ''}`,
+      `${(company.companyName || 'Fly Foreign').toUpperCase()} • ${stmt.branchName}${stmt.branchCode ? ` (${stmt.branchCode})` : ''}`,
       margin,
       279,
     );
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(100, 116, 139);
-    doc.text(stmt.branchAddress, margin, 283.5);
+    const footerLine = company.footerText
+      ? company.footerText
+      : [company.address || stmt.branchAddress, company.website, company.email]
+          .filter(Boolean)
+          .join(' • ');
+    const footerLines = doc.splitTextToSize(footerLine, contentW - 35);
+    doc.text(footerLines.slice(0, 2), margin, 283.5);
     doc.text(`Document ID: ${stmt.customerCode}`, pageW - margin, 279, {
       align: 'right',
     });

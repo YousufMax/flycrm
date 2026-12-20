@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { PermissionAction } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
 import { useI18n } from '@/lib/i18n';
+import { useCompanySettings } from '@/lib/company-settings';
 import { usePermissions } from '@/lib/permissions';
 import {
   CommissionEnginePanel,
@@ -131,6 +132,7 @@ interface CategorySetting {
 
 export default function FinancePage() {
   const { t } = useI18n();
+  const { settings: company } = useCompanySettings();
   const { ctx, loading: permsLoading, canAny } = usePermissions();
   const [tab, setTab] = useState<'invoices' | 'accounting' | 'statements' | 'payroll' | 'commissions'>('invoices');
 
@@ -1607,8 +1609,8 @@ export default function FinancePage() {
                   {/* Large Corporate Image Watermark */}
                   <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center">
                     <img
-                      src="/fly-foreign-logo.png"
-                      alt="Fly Foreign Watermark"
+                      src={company.logoUrl || '/fly-foreign-logo.png'}
+                      alt={`${company.companyName} Watermark`}
                       className="w-[340px] max-w-[78%] select-none opacity-[0.11] sm:w-[400px]"
                     />
                     <span className="mt-1 select-none text-[10px] font-extrabold tracking-[0.22em] text-[#E2136E]/[0.16]">
@@ -1620,18 +1622,21 @@ export default function FinancePage() {
                   <div className="relative mb-5 flex items-start justify-between gap-4 border-b border-slate-200 pb-4">
                     <div>
                       <img
-                        src="/fly-foreign-logo.png"
-                        alt="Fly Foreign"
+                        src={company.logoUrl || '/fly-foreign-logo.png'}
+                        alt={company.companyName}
                         className="mb-2 h-14 w-auto object-contain"
                       />
                       <div className="text-[11px] font-bold text-slate-800">
-                        {invBranch?.name || 'Head Office'}
+                        {invBranch?.name || company.companyName || 'Head Office'}
                         {invBranch?.code ? ` (${invBranch.code})` : ''}
                       </div>
                       <div className="text-[10.5px] text-slate-500">
-                        {invBranch?.address ||
+                        {company.address ||
+                          invBranch?.address ||
                           'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'}
-                        {invBranch?.phone ? ` • Tel: ${invBranch.phone}` : ' • Tel: 09696-709431'}
+                        {company.phone || invBranch?.phone
+                          ? ` • Tel: ${company.phone || invBranch?.phone}`
+                          : ' • Tel: 09696-709431'}
                       </div>
                     </div>
                     <div className="flex flex-col items-end text-right">
@@ -1768,7 +1773,7 @@ export default function FinancePage() {
                           Official Corporate Document
                         </div>
                         <p className="mt-1 text-[10.5px] leading-relaxed text-slate-500">
-                          This document is digitally registered by Fly Foreign. Scan the QR code below to verify authenticity and real-time payment status.
+                          This document is digitally registered by {company.companyName || 'Fly Foreign'}. Scan the QR code below to verify authenticity and real-time payment status.
                         </p>
                       </div>
                       <Link
@@ -1861,7 +1866,7 @@ export default function FinancePage() {
                     </div>
                     <div className="border-t border-slate-400 pt-1.5">
                       <div className="font-bold text-slate-900">
-                        {printInv.ceoName ?? 'CEO — Fly Foreign'}
+                        {printInv.ceoName ?? `CEO — ${company.companyName || 'Fly Foreign'}`}
                       </div>
                       <div className="text-slate-500">CEO Signature</div>
                     </div>

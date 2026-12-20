@@ -1,7 +1,15 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { Camera, CheckCircle2, Upload, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Camera, CheckCircle2, RefreshCw, Upload, X } from 'lucide-react';
+import {
+  attachStreamToVideo,
+  type CameraFacingMode,
+  getCameraErrorMessage,
+  openCameraStream,
+  stopMediaStream,
+  waitMs,
+} from '@/lib/camera-utils';
 
 export interface SmartMediaValue {
   previewUrl: string | null;
@@ -13,7 +21,7 @@ interface SmartMediaUploadProps {
   label: string;
   specText: string;
   accept?: string;
-  captureMode?: 'user' | 'environment';
+  captureMode?: CameraFacingMode;
   compact?: boolean;
   value?: SmartMediaValue;
   onFileChange?: (next: SmartMediaValue) => void;
@@ -29,32 +37,77 @@ export function SmartMediaUpload({
   onFileChange,
 }: SmartMediaUploadProps) {
   const uploadInputRef = useRef<HTMLInputElement>(null);
-  const fallbackCameraInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const reqIdRef = useRef(0);
 
   const [internalPreviewUrl, setInternalPreviewUrl] = useState<string | null>(null);
   const [internalFileName, setInternalFileName] = useState<string | null>(null);
   const previewUrl = value !== undefined ? value.previewUrl : internalPreviewUrl;
   const fileName = value !== undefined ? value.fileName : internalFileName;
+
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [facingMode, setFacingMode] = useState<CameraFacingMode>(captureMode);
+  const [starting, setStarting] = useState(false);
+  const [videoReady, setVideoReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
 
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
+  const stopCamera = useCallback(() => {
+    reqIdRef.current++;
+    stopMediaStream(streamRef.current, videoRef.current);
+    streamRef.current = null;
+    setVideoReady(false);
+    setStarting(false);
     setCameraOpen(false);
-  };
+  }, []);
+
+  const launchStream = useCallback(
+    async (mode: CameraFacingMode, withDelay = false) => {
+      const reqId = ++reqIdRef.current;
+      stopMediaStream(streamRef.current, videoRef.current);
+      streamRef.current = null;
+      setVideoReady(false);
+      setStarting(true);
+      setCameraError(null);
+
+      if (withDelay) {
+        await waitMs(220);
+      }
+      if (reqId !== reqIdRef.current) return;
+
+      try {
+        const stream = await openCameraStream(mode, { width: 1280, height: 720 });
+        if (reqId !== reqIdRef.current) {
+          stopMediaStream(stream);
+          return;
+        }
+        streamRef.current = stream;
+        if (videoRef.current) {
+          await attachStreamToVideo(videoRef.current, stream);
+        }
+      } catch (err) {
+        if (reqId !== reqIdRef.current) return;
+        // Never call programmatic input.click() after await (blocked by iOS Safari)
+        setCameraError(getCameraErrorMessage(err));
+        setCameraOpen(false);
+      } finally {
+        if (reqId === reqIdRef.current) {
+          setStarting(false);
+        }
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
+    if (!cameraOpen) return;
+    void launchStream(facingMode, reqIdRef.current > 0);
     return () => {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-      }
+      reqIdRef.current++;
+      stopMediaStream(streamRef.current, videoRef.current);
+      streamRef.current = null;
     };
-  }, []);
+  }, [cameraOpen, facingMode, launchStream]);
 
   const handleFile = (file?: File) => {
     if (!file) return;
@@ -64,42 +117,19 @@ export function SmartMediaUpload({
     onFileChange?.({ previewUrl: nextUrl, fileName: file.name, file });
   };
 
-  const openCamera = async () => {
-    setCameraError(null);
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      fallbackCameraInputRef.current?.click();
-      return;
-    }
-
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: captureMode } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      setCameraOpen(true);
-      requestAnimationFrame(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-      });
-    } catch {
-      setCameraError(
-        'Camera permission denied or no webcam detected. Use Upload instead.',
-      );
-      fallbackCameraInputRef.current?.click();
-    }
-  };
-
   const capturePhoto = () => {
     const video = videoRef.current;
-    if (!video) return;
+    if (!video || !video.videoWidth || !video.videoHeight) return;
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 1280;
-    canvas.height = video.videoHeight || 720;
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    if (facingMode === 'user') {
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
 
     canvas.toBlob(
@@ -123,7 +153,6 @@ export function SmartMediaUpload({
     setInternalFileName(null);
     onFileChange?.({ previewUrl: null, fileName: null, file: null });
     if (uploadInputRef.current) uploadInputRef.current.value = '';
-    if (fallbackCameraInputRef.current) fallbackCameraInputRef.current.value = '';
   };
 
   return (
@@ -150,7 +179,9 @@ export function SmartMediaUpload({
       </div>
 
       {cameraError && (
-        <p className="mt-2 text-[11px] text-rose-600">{cameraError}</p>
+        <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+          {cameraError}
+        </p>
       )}
 
       {previewUrl ? (
@@ -180,7 +211,11 @@ export function SmartMediaUpload({
           </button>
           <button
             type="button"
-            onClick={openCamera}
+            onClick={() => {
+              setCameraError(null);
+              setFacingMode(captureMode);
+              setCameraOpen(true);
+            }}
             className="btn-zoom inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E]/10 px-2.5 py-2 text-[11px] font-semibold text-[#E2136E] hover:bg-[#E2136E]/20"
           >
             <Camera className="h-3.5 w-3.5" />
@@ -193,14 +228,6 @@ export function SmartMediaUpload({
         ref={uploadInputRef}
         type="file"
         accept={accept}
-        className="hidden"
-        onChange={(e) => handleFile(e.target.files?.[0])}
-      />
-      <input
-        ref={fallbackCameraInputRef}
-        type="file"
-        accept="image/*"
-        capture={captureMode}
         className="hidden"
         onChange={(e) => handleFile(e.target.files?.[0])}
       />
@@ -221,31 +248,53 @@ export function SmartMediaUpload({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="bg-black">
+            <div className="relative bg-black">
               <video
                 ref={videoRef}
                 autoPlay
                 playsInline
                 muted
-                className="h-72 w-full object-cover"
+                onLoadedMetadata={() => setVideoReady(true)}
+                className={`h-72 w-full object-cover ${
+                  facingMode === 'user' ? '-scale-x-100' : ''
+                }`}
               />
+              {(starting || !videoReady) && (
+                <div className="absolute inset-0 flex items-center justify-center bg-black/70 text-xs font-semibold text-white">
+                  Opening {facingMode === 'user' ? 'front' : 'back'} camera...
+                </div>
+              )}
             </div>
-            <div className="flex justify-end gap-2 border-t border-slate-200 px-4 py-3">
+            <div className="flex items-center justify-between gap-2 border-t border-slate-200 px-4 py-3">
               <button
                 type="button"
-                onClick={stopCamera}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                disabled={starting}
+                onClick={() =>
+                  setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
               >
-                Cancel
+                <RefreshCw className="h-3.5 w-3.5" />
+                {facingMode === 'environment' ? 'Front' : 'Back'}
               </button>
-              <button
-                type="button"
-                onClick={capturePhoto}
-                className="btn-zoom inline-flex items-center gap-1.5 rounded-lg bg-[#E2136E] px-5 py-2 text-xs font-semibold text-white hover:bg-[#c81061]"
-              >
-                <Camera className="h-3.5 w-3.5" />
-                Capture Photo
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={stopCamera}
+                  className="rounded-lg border border-slate-300 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={starting || !videoReady}
+                  onClick={capturePhoto}
+                  className="btn-zoom inline-flex items-center gap-1.5 rounded-lg bg-[#E2136E] px-4 py-2 text-xs font-semibold text-white hover:bg-[#c81061] disabled:opacity-40"
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  Capture
+                </button>
+              </div>
             </div>
           </div>
         </div>

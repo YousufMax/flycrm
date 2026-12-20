@@ -44,6 +44,7 @@ import {
 import { GlobalHeaderExtras } from '@/components/GlobalHeaderExtras';
 import { LocaleCode, PermissionAction } from '@fly-foreign/shared';
 import { useI18n } from '@/lib/i18n';
+import { useCompanySettings } from '@/lib/company-settings';
 import { clearPermissionsCache, usePermissions } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
 
@@ -58,6 +59,7 @@ function AppShellInner({
   children: React.ReactNode;
 }) {
   const { locale, t, setLocale } = useI18n();
+  const { settings: company } = useCompanySettings();
   const { ctx, loading: permsLoading, canAny } = usePermissions();
   const router = useRouter();
   const pathname = usePathname();
@@ -293,7 +295,7 @@ function AppShellInner({
       >
         <Link
           href="/"
-          aria-label="Fly Foreign Home"
+          aria-label={`${company.companyName} Home`}
           className={cn(
             'flex items-center justify-center rounded-2xl outline-none transition hover:opacity-90 focus-visible:ring-2 focus-visible:ring-[#E2136E]/25',
             !isDrawer && collapsed ? 'size-10' : 'w-full py-1',
@@ -301,14 +303,25 @@ function AppShellInner({
         >
           {!isDrawer && collapsed ? (
             <img
-              src="/assets/logo.jpg"
-              alt="Fly Foreign"
+              src={company.logoUrl || '/assets/logo.jpg'}
+              alt={company.companyName}
               className="size-9 rounded-[10px] object-cover shadow-2xs ring-1 ring-slate-200/80"
             />
+          ) : company.logoUrl ? (
+            <div className="flex w-full items-center gap-2.5 px-1">
+              <img
+                src={company.logoUrl}
+                alt={company.companyName}
+                className="h-9 w-9 shrink-0 rounded-lg object-contain ring-1 ring-slate-200/80"
+              />
+              <span className="truncate text-sm font-extrabold tracking-tight text-slate-900">
+                {company.companyName}
+              </span>
+            </div>
           ) : (
             <img
               src="/assets/fly-foreign-brand.png"
-              alt="Fly Foreign"
+              alt={company.companyName}
               className="h-auto w-[156px] max-w-full object-contain"
             />
           )}
@@ -453,7 +466,7 @@ function AppShellInner({
                   {ctx?.username || ctx?.email?.split('@')[0] || 'Staff Member'}
                 </div>
                 <div className="truncate text-[11px] text-slate-500">
-                  {ctx?.email || 'Fly Foreign'}
+                  {ctx?.email || company.companyName}
                 </div>
               </div>
               <div className="mt-1 space-y-0.5 text-xs">
@@ -565,7 +578,7 @@ function AppShellInner({
   );
 
   return (
-    <div className="flex h-screen w-full overflow-hidden bg-[#f8fafc] text-slate-900">
+    <div className="flex h-[100dvh] w-full overflow-hidden bg-[#f8fafc] text-slate-900">
       <aside
         className={cn(
           'hidden h-full shrink-0 flex-col border-r border-slate-200/80 bg-[#FBFBFD]/95 backdrop-blur-xl transition-[width] duration-200 lg:flex',
@@ -586,7 +599,7 @@ function AppShellInner({
               <Menu />
             </IconButton>
             <ol className="flex min-w-0 items-center gap-1.5 text-[13px]">
-              <li className="hidden shrink-0 text-slate-400 sm:block">Fly Foreign</li>
+              <li className="hidden shrink-0 text-slate-400 sm:block">{company.companyName}</li>
               <li className="hidden shrink-0 text-slate-300 sm:block">/</li>
               <li className="truncate font-semibold tracking-tight text-slate-900">
                 {pageTitle}
@@ -680,7 +693,7 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   return (
-    <Suspense fallback={<div className="min-h-screen bg-[#fafafa]">{children}</div>}>
+    <Suspense fallback={<div className="min-h-[100dvh] bg-[#fafafa]">{children}</div>}>
       <AppShellInner title={title}>{children}</AppShellInner>
     </Suspense>
   );

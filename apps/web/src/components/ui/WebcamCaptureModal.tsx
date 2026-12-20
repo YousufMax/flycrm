@@ -2,78 +2,75 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, Check, RefreshCw, RotateCcw, X } from 'lucide-react';
+import {
+  attachStreamToVideo,
+  type CameraFacingMode,
+  getCameraErrorMessage,
+  openCameraStream,
+  stopMediaStream,
+  waitMs,
+} from '@/lib/camera-utils';
 
 interface WebcamCaptureModalProps {
   title: string;
+  initialFacingMode?: CameraFacingMode;
   onCapture: (dataUrl: string) => void;
   onClose: () => void;
 }
 
 export function WebcamCaptureModal({
   title,
+  initialFacingMode = 'environment',
   onCapture,
   onClose,
 }: WebcamCaptureModalProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const activeRequestRef = useRef(0);
 
-  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [facingMode, setFacingMode] = useState<CameraFacingMode>(initialFacingMode);
   const [snapshot, setSnapshot] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(true);
+  const [videoReady, setVideoReady] = useState(false);
 
   const stopStream = useCallback(() => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => t.stop());
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
-      videoRef.current.srcObject = null;
-    }
+    stopMediaStream(streamRef.current, videoRef.current);
+    streamRef.current = null;
+    setVideoReady(false);
   }, []);
 
   const startCamera = useCallback(
-    async (mode: 'environment' | 'user') => {
+    async (mode: CameraFacingMode, needsReleaseDelay = false) => {
+      const reqId = ++activeRequestRef.current;
       stopStream();
       setStarting(true);
       setError(null);
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        setError('Camera is not supported in this browser. Please use Upload File.');
-        setStarting(false);
-        return;
+      setVideoReady(false);
+
+      if (needsReleaseDelay) {
+        await waitMs(220);
       }
+      if (reqId !== activeRequestRef.current) return;
+
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: mode }, width: { ideal: 1280 }, height: { ideal: 720 } },
-          audio: false,
-        });
+        const stream = await openCameraStream(mode, { width: 1280, height: 720 });
+        if (reqId !== activeRequestRef.current) {
+          stopMediaStream(stream);
+          return;
+        }
         streamRef.current = stream;
         if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-          await videoRef.current.play().catch(() => {});
+          await attachStreamToVideo(videoRef.current, stream);
         }
-      } catch {
-        // Fallback: try any available camera without facingMode constraint
-        try {
-          const fallbackStream = await navigator.mediaDevices.getUserMedia({
-            video: true,
-            audio: false,
-          });
-          streamRef.current = fallbackStream;
-          if (videoRef.current) {
-            videoRef.current.srcObject = fallbackStream;
-            await videoRef.current.play().catch(() => {});
-          }
-        } catch (err) {
-          const msg =
-            err instanceof Error && err.name === 'NotAllowedError'
-              ? 'Camera permission denied. Allow camera access in your browser address bar, then try again.'
-              : 'No camera found or camera is in use by another app. You can use Upload File instead.';
-          setError(msg);
-        }
+      } catch (err) {
+        if (reqId !== activeRequestRef.current) return;
+        setError(getCameraErrorMessage(err));
       } finally {
-        setStarting(false);
+        if (reqId === activeRequestRef.current) {
+          setStarting(false);
+        }
       }
     },
     [stopStream],
@@ -81,9 +78,10 @@ export function WebcamCaptureModal({
 
   useEffect(() => {
     if (!snapshot) {
-      void startCamera(facingMode);
+      void startCamera(facingMode, activeRequestRef.current > 0);
     }
     return () => {
+      activeRequestRef.current++;
       stopStream();
     };
   }, [facingMode, snapshot, startCamera, stopStream]);
@@ -96,7 +94,14 @@ export function WebcamCaptureModal({
     canvas.height = video.videoHeight;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
+
+    // Mirror captured image to match selfie preview when using front camera
+    if (facingMode === 'user') {
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+    }
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
     const dataUrl = canvas.toDataURL('image/jpeg', 0.88);
     stopStream();
     setSnapshot(dataUrl);
@@ -110,6 +115,7 @@ export function WebcamCaptureModal({
   };
 
   const handleClose = () => {
+    activeRequestRef.current++;
     stopStream();
     onClose();
   };
@@ -138,7 +144,7 @@ export function WebcamCaptureModal({
           </button>
         </div>
 
-        <div className="relative flex aspect-video items-center justify-center bg-black">
+        <div className="relative flex aspect-[4/3] sm:aspect-video max-h-[65vh] items-center justify-center bg-black">
           {error ? (
             <div className="max-w-sm px-6 text-center text-xs leading-relaxed text-rose-200">
               {error}
@@ -157,11 +163,14 @@ export function WebcamCaptureModal({
                 playsInline
                 muted
                 autoPlay
-                className="h-full w-full object-cover"
+                onLoadedMetadata={() => setVideoReady(true)}
+                className={`h-full w-full object-cover ${
+                  facingMode === 'user' ? '-scale-x-100' : ''
+                }`}
               />
-              {starting && (
+              {(starting || !videoReady) && (
                 <div className="absolute inset-0 flex items-center justify-center bg-black/60 text-xs font-semibold text-slate-200">
-                  Opening camera...
+                  Opening {facingMode === 'user' ? 'front' : 'back'} camera...
                 </div>
               )}
             </>
@@ -200,12 +209,12 @@ export function WebcamCaptureModal({
                 className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-white/20 px-3.5 text-xs font-semibold text-white transition hover:bg-white/10 disabled:opacity-40"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
-                Switch
+                {facingMode === 'environment' ? 'Front Camera' : 'Back Camera'}
               </button>
               <button
                 type="button"
                 onClick={handleCapture}
-                disabled={Boolean(error) || starting}
+                disabled={Boolean(error) || starting || !videoReady}
                 className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#E2136E] px-6 text-xs font-bold text-white shadow-sm transition hover:bg-[#c8105f] disabled:opacity-40"
               >
                 <Camera className="h-4 w-4" />

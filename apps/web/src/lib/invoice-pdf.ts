@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { generateBrandedQrDataUrl } from './branded-qr';
+import { getCompanySettingsSnapshot } from './company-settings';
 import { amountToWords } from './number-to-words';
 import { renderTermsBoxDataUrl } from './pdf-terms-box';
 
@@ -149,12 +150,16 @@ export async function downloadCorporateInvoicePdf(
   const margin = 15;
   const contentW = pageW - margin * 2;
 
+  const company = getCompanySettingsSnapshot();
   const logoMeta =
+    (company.logoUrl ? await loadLogoMeta(company.logoUrl) : null) ??
     (await loadLogoMeta('/fly-foreign-logo.png')) ??
     (await loadLogoMeta('/assets/logo.jpg'));
 
   const qrDataUrl = await generateBrandedQrDataUrl(inv.verifyUrl, 360);
-  const termsBoxUrl = renderTermsBoxDataUrl(contentW, 16);
+  const termsBoxUrl = company.termsEnabled
+    ? renderTermsBoxDataUrl(contentW, 16, company.termsText)
+    : null;
 
   const statusLabel =
     inv.dueAmount <= 0 ? 'PAID' : inv.paidAmount > 0 ? 'PARTIAL' : 'UNPAID';
@@ -186,7 +191,7 @@ export async function downloadCorporateInvoicePdf(
     doc.setFontSize(7.6);
     doc.setTextColor(71, 85, 105);
     doc.text(
-      `${inv.branchAddress} • Tel: ${inv.branchPhone}`,
+      `${company.address || inv.branchAddress} • Tel: ${company.phone || inv.branchPhone}`,
       margin,
       34.5,
     );
@@ -345,7 +350,7 @@ export async function downloadCorporateInvoicePdf(
     doc.setFontSize(7.8);
     doc.setTextColor(100, 116, 139);
     doc.text(
-      'This document is digitally registered by Fly Foreign.',
+      `This document is digitally registered by ${company.companyName || 'Fly Foreign'}.`,
       margin,
       sumY + 10.5,
     );
@@ -481,14 +486,20 @@ export async function downloadCorporateInvoicePdf(
     doc.setFontSize(7.5);
     doc.setTextColor(15, 23, 42);
     doc.text(
-      `FLY FOREIGN • ${inv.branchName}${inv.branchCode ? ` (${inv.branchCode})` : ''}`,
+      `${(company.companyName || 'Fly Foreign').toUpperCase()} • ${inv.branchName}${inv.branchCode ? ` (${inv.branchCode})` : ''}`,
       margin,
       279,
     );
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7);
     doc.setTextColor(100, 116, 139);
-    doc.text(inv.branchAddress, margin, 283.5);
+    const footerLine = company.footerText
+      ? company.footerText
+      : [company.address || inv.branchAddress, company.website, company.email]
+          .filter(Boolean)
+          .join(' • ');
+    const footerLines = doc.splitTextToSize(footerLine, contentW - 35);
+    doc.text(footerLines.slice(0, 2), margin, 283.5);
     doc.text(`Document ID: ${inv.invoiceNumber}`, pageW - margin, 279, {
       align: 'right',
     });

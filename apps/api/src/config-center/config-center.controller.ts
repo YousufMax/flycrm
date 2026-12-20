@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -8,8 +9,11 @@ import {
   Post,
   Put,
   Req,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionAction } from '@fly-foreign/shared';
 import { Request } from 'express';
@@ -298,6 +302,66 @@ export class ConfigCenterController {
     return this.configService.deletePartner(req.user.tenantId, req.user.userId, id);
   }
 
+  @Get('company-settings')
+  getCompanySettings(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.configService.getCompanySettings(req.user.tenantId);
+  }
+
+  @Put('company-settings')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  updateCompanySettings(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body()
+    body: {
+      companyName?: string;
+      email?: string;
+      phone?: string;
+      website?: string;
+      address?: string;
+      footerText?: string;
+      termsEnabled?: boolean;
+      termsText?: string;
+      logoUrl?: string | null;
+    },
+  ) {
+    return this.configService.updateCompanySettings(
+      req.user.tenantId,
+      req.user.userId,
+      body,
+    );
+  }
+
+  @Post('company-settings/logo')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  @UseInterceptors(
+    FileInterceptor('file', {
+      limits: { fileSize: 500 * 1024 },
+    }),
+  )
+  uploadCompanyLogo(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @UploadedFile()
+    file?: { originalname: string; mimetype: string; size: number; buffer: Buffer },
+  ) {
+    if (!file) {
+      throw new BadRequestException('Logo file is required.');
+    }
+    return this.configService.uploadCompanyLogo(
+      req.user.tenantId,
+      req.user.userId,
+      file,
+    );
+  }
+
+  @Delete('company-settings/logo')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  removeCompanyLogo(@Req() req: Request & { user: AuthenticatedUser }) {
+    return this.configService.removeCompanyLogo(
+      req.user.tenantId,
+      req.user.userId,
+    );
+  }
+
   @Get('settings')
   @RequirePermission('organization', PermissionAction.VIEW)
   listSystemSettings(@Req() req: Request & { user: AuthenticatedUser }) {
@@ -345,5 +409,16 @@ export class ConfigCenterController {
       req.user.userId,
       body,
     );
+  }
+}
+
+@ApiTags('Admin Configuration Center')
+@Controller('config-center')
+export class PublicConfigCenterController {
+  constructor(private readonly configService: ConfigCenterService) {}
+
+  @Get('company-settings/public')
+  getPublicCompanySettings() {
+    return this.configService.getPublicCompanySettings();
   }
 }

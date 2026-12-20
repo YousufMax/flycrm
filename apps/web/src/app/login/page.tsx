@@ -5,10 +5,12 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { ImageSlider } from '@/components/ui/image-slider';
+import { useCompanySettings } from '@/lib/company-settings';
 import { ArrowRight, Eye, EyeOff, Lock, Mail } from 'lucide-react';
 
 export default function LoginPage() {
   const router = useRouter();
+  const { settings: company } = useCompanySettings();
   const [identifier, setIdentifier] = React.useState('');
   const [password, setPassword] = React.useState('');
   const [showPassword, setShowPassword] = React.useState(false);
@@ -69,14 +71,14 @@ export default function LoginPage() {
             {/* Big Smart Fly Foreign Logo (Image Only) */}
             <div className="mb-6 flex justify-center">
               <img
-                src="/assets/fly-foreign-logo.png"
-                alt="Fly Foreign"
+                src={company.logoUrl || '/assets/fly-foreign-logo.png'}
+                alt={company.companyName}
                 className="h-16 w-auto max-w-[260px] object-contain sm:h-20"
               />
             </div>
 
             <h1 className="mb-7 text-center text-2xl font-extrabold tracking-tight text-slate-900 sm:text-[26px]">
-              Fly Foreign Login
+              {company.companyName} Login
             </h1>
 
             <form onSubmit={handleSubmit} className="space-y-5">
@@ -103,12 +105,20 @@ export default function LoginPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label
-                  htmlFor="password"
-                  className="block text-xs font-semibold text-slate-700"
-                >
-                  Password
-                </label>
+                <div className="flex items-center justify-between">
+                  <label
+                    htmlFor="password"
+                    className="block text-xs font-semibold text-slate-700"
+                  >
+                    Password
+                  </label>
+                  <Link
+                    href="/forgot-password"
+                    className="text-xs font-semibold text-[#E2136E] hover:underline"
+                  >
+                    Forgot Password?
+                  </Link>
+                </div>
                 <div className="relative">
                   <Lock className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
                   <input

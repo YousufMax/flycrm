@@ -8,9 +8,13 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { DataScope, PermissionAction, UserCategory } from '@fly-foreign/shared';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomInt, randomUUID } from 'crypto';
 import { authenticator } from 'otplib';
 import { hashSecret, verifySecret } from './password.util';
+import {
+  isPasswordResetEmailConfigured,
+  sendPasswordResetOtpEmail,
+} from './password-reset-mailer';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthenticatedUser, EffectivePermission } from './auth.types';
@@ -32,6 +36,10 @@ export class AuthService {
   private readonly lockoutEnabled = process.env.AUTH_LOCKOUT_ENABLED === 'true';
   private readonly maxFailedAttempts = 5;
   private readonly lockoutMinutes = 15;
+  private readonly otpTtlMinutes = 5;
+  private readonly otpResendCooldownSeconds = 60;
+  private readonly otpMaxAttempts = 5;
+  private readonly resetTokenTtlMinutes = 10;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -263,6 +271,387 @@ export class AuthService {
       entityId: sessionId,
     });
     return { revoked: true };
+  }
+
+  async requestPasswordResetOtp(emailRaw: string, meta: RequestMeta) {
+    if (process.env.SKIP_DB_CONNECT === 'true') {
+      throw new ServiceUnavailableException(
+        'Database is not connected yet. Please try again later.',
+      );
+    }
+
+    if (!isPasswordResetEmailConfigured()) {
+      throw new ServiceUnavailableException(
+        'Email delivery is currently unavailable. Please configure email service or contact administrator.',
+      );
+    }
+
+    const email = emailRaw.trim().toLowerCase();
+    const genericMessage =
+      'If an account with this email exists, a 6-digit verification code has been sent.';
+    const genericResponse = {
+      ok: true,
+      message: genericMessage,
+      resendAfterSeconds: this.otpResendCooldownSeconds,
+      expiresInSeconds: this.otpTtlMinutes * 60,
+    };
+
+    const user = await this.prisma.user.findFirst({
+      where: {
+        email: { equals: email, mode: 'insensitive' },
+        deletedAt: null,
+      },
+      select: {
+        id: true,
+        tenantId: true,
+        email: true,
+        isActive: true,
+        isSuspended: true,
+      },
+    });
+
+    // Generic response prevents account enumeration
+    if (!user || !user.isActive || user.isSuspended) {
+      return genericResponse;
+    }
+
+    const now = new Date();
+    const recentCooldown = await this.prisma.passwordResetOtp.findFirst({
+      where: {
+        userId: user.id,
+        invalidatedAt: null,
+        consumedAt: null,
+        resendAvailableAt: { gt: now },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { resendAvailableAt: true },
+    });
+
+    if (recentCooldown) {
+      const remaining = Math.max(
+        1,
+        Math.ceil((recentCooldown.resendAvailableAt.getTime() - now.getTime()) / 1000),
+      );
+      return {
+        ...genericResponse,
+        resendAfterSeconds: remaining,
+      };
+    }
+
+    const otp = String(randomInt(100000, 1000000));
+    const otpHash = await hashSecret(otp);
+    const expiresAt = new Date(now.getTime() + this.otpTtlMinutes * 60 * 1000);
+    const resendAvailableAt = new Date(
+      now.getTime() + this.otpResendCooldownSeconds * 1000,
+    );
+
+    const companySetting = await this.prisma.systemSetting.findFirst({
+      where: {
+        tenantId: user.tenantId,
+        settingKey: 'COMPANY_SETTINGS',
+      },
+      select: { valueJson: true },
+    });
+    const companyJson =
+      companySetting?.valueJson && typeof companySetting.valueJson === 'object'
+        ? (companySetting.valueJson as Record<string, unknown>)
+        : null;
+    const companyName =
+      typeof companyJson?.companyName === 'string' && companyJson.companyName.trim()
+        ? companyJson.companyName.trim()
+        : 'Fly Foreign';
+    const logoUrl =
+      typeof companyJson?.logoUrl === 'string' && companyJson.logoUrl.trim()
+        ? companyJson.logoUrl.trim()
+        : null;
+
+    const createdRecord = await this.prisma.$transaction(async (tx) => {
+      await tx.passwordResetOtp.updateMany({
+        where: {
+          userId: user.id,
+          invalidatedAt: null,
+          consumedAt: null,
+        },
+        data: { invalidatedAt: now },
+      });
+
+      return tx.passwordResetOtp.create({
+        data: {
+          tenantId: user.tenantId,
+          userId: user.id,
+          email: user.email.toLowerCase(),
+          otpHash,
+          attempts: 0,
+          maxAttempts: this.otpMaxAttempts,
+          resendAvailableAt,
+          expiresAt,
+          requestIp: meta.ipAddress?.slice(0, 64) ?? null,
+        },
+        select: { id: true },
+      });
+    });
+
+    const emailResult = await sendPasswordResetOtpEmail({
+      to: user.email,
+      otp,
+      companyName,
+      logoUrl,
+      expiresMinutes: this.otpTtlMinutes,
+    });
+
+    if (!emailResult.sent) {
+      await this.prisma.passwordResetOtp.update({
+        where: { id: createdRecord.id },
+        data: { invalidatedAt: new Date() },
+      });
+      await this.auditService.log({
+        tenantId: user.tenantId,
+        actorId: user.id,
+        action: 'PASSWORD_RESET_OTP_DELIVERY_FAILED',
+        entityType: 'PasswordResetOtp',
+        entityId: createdRecord.id,
+        ipAddress: meta.ipAddress,
+        afterJson: { provider: emailResult.provider },
+      });
+      throw new ServiceUnavailableException(
+        'Email delivery is currently unavailable. Please configure email service or contact administrator.',
+      );
+    }
+
+    await this.auditService.log({
+      tenantId: user.tenantId,
+      actorId: user.id,
+      action: 'PASSWORD_RESET_OTP_REQUESTED',
+      entityType: 'PasswordResetOtp',
+      entityId: createdRecord.id,
+      ipAddress: meta.ipAddress,
+      afterJson: { provider: emailResult.provider },
+    });
+
+    return genericResponse;
+  }
+
+  async verifyPasswordResetOtp(
+    emailRaw: string,
+    otpRaw: string,
+    meta: RequestMeta,
+  ) {
+    const email = emailRaw.trim().toLowerCase();
+    const otp = otpRaw.trim();
+    const now = new Date();
+
+    const record = await this.prisma.passwordResetOtp.findFirst({
+      where: {
+        email: { equals: email, mode: 'insensitive' },
+        invalidatedAt: null,
+        consumedAt: null,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!record || record.verifiedAt) {
+      throw new BadRequestException('Invalid or expired verification code.');
+    }
+
+    if (record.expiresAt <= now) {
+      await this.prisma.passwordResetOtp.update({
+        where: { id: record.id },
+        data: { invalidatedAt: now },
+      });
+      throw new BadRequestException(
+        'Verification code has expired. Please request a new code.',
+      );
+    }
+
+    if (record.attempts >= record.maxAttempts) {
+      await this.prisma.passwordResetOtp.update({
+        where: { id: record.id },
+        data: { invalidatedAt: now },
+      });
+      throw new BadRequestException(
+        'Maximum verification attempts reached. Please request a new code.',
+      );
+    }
+
+    const isValid = await verifySecret(record.otpHash, otp);
+    if (!isValid) {
+      const nextAttempts = record.attempts + 1;
+      const exhausted = nextAttempts >= record.maxAttempts;
+      await this.prisma.passwordResetOtp.update({
+        where: { id: record.id },
+        data: {
+          attempts: nextAttempts,
+          invalidatedAt: exhausted ? now : null,
+        },
+      });
+      await this.auditService.log({
+        tenantId: record.tenantId,
+        actorId: record.userId,
+        action: 'PASSWORD_RESET_OTP_FAILED',
+        entityType: 'PasswordResetOtp',
+        entityId: record.id,
+        ipAddress: meta.ipAddress,
+        afterJson: { attempts: nextAttempts, exhausted },
+      });
+      if (exhausted) {
+        throw new BadRequestException(
+          'Maximum verification attempts reached. Please request a new code.',
+        );
+      }
+      const remaining = record.maxAttempts - nextAttempts;
+      throw new BadRequestException(
+        `Invalid verification code. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining.`,
+      );
+    }
+
+    const resetToken = `${record.id}.${randomBytes(32).toString('hex')}`;
+    const resetTokenHash = await hashSecret(resetToken);
+    const resetTokenExpiresAt = new Date(
+      now.getTime() + this.resetTokenTtlMinutes * 60 * 1000,
+    );
+
+    const updated = await this.prisma.passwordResetOtp.updateMany({
+      where: {
+        id: record.id,
+        verifiedAt: null,
+        invalidatedAt: null,
+        consumedAt: null,
+      },
+      data: {
+        verifiedAt: now,
+        resetTokenHash,
+        resetTokenExpiresAt,
+      },
+    });
+
+    if (updated.count !== 1) {
+      throw new BadRequestException('Verification code has already been used.');
+    }
+
+    await this.auditService.log({
+      tenantId: record.tenantId,
+      actorId: record.userId,
+      action: 'PASSWORD_RESET_OTP_VERIFIED',
+      entityType: 'PasswordResetOtp',
+      entityId: record.id,
+      ipAddress: meta.ipAddress,
+    });
+
+    return {
+      ok: true,
+      resetToken,
+      expiresInSeconds: this.resetTokenTtlMinutes * 60,
+    };
+  }
+
+  async resetPasswordWithToken(
+    resetTokenRaw: string,
+    newPassword: string,
+    meta: RequestMeta,
+  ) {
+    const token = resetTokenRaw.trim();
+    const parts = token.split('.');
+    const recordId = parts[0];
+    if (
+      parts.length !== 2 ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        recordId,
+      )
+    ) {
+      throw new BadRequestException('Invalid or expired password reset session.');
+    }
+
+    if (
+      newPassword.length < 8 ||
+      !/[A-Z]/.test(newPassword) ||
+      !/[a-z]/.test(newPassword) ||
+      !/\d/.test(newPassword)
+    ) {
+      throw new BadRequestException(
+        'Password must be at least 8 characters and include uppercase, lowercase, and a number.',
+      );
+    }
+
+    const now = new Date();
+    const record = await this.prisma.passwordResetOtp.findFirst({
+      where: {
+        id: recordId,
+        verifiedAt: { not: null },
+        consumedAt: null,
+        invalidatedAt: null,
+      },
+    });
+
+    if (
+      !record ||
+      !record.resetTokenHash ||
+      !record.resetTokenExpiresAt ||
+      record.resetTokenExpiresAt <= now
+    ) {
+      throw new BadRequestException(
+        'Password reset session has expired. Please start over.',
+      );
+    }
+
+    const tokenValid = await verifySecret(record.resetTokenHash, token);
+    if (!tokenValid) {
+      throw new BadRequestException('Invalid or expired password reset session.');
+    }
+
+    const newPasswordHash = await hashSecret(newPassword);
+
+    await this.prisma.$transaction(async (tx) => {
+      const consumed = await tx.passwordResetOtp.updateMany({
+        where: {
+          id: record.id,
+          consumedAt: null,
+          invalidatedAt: null,
+        },
+        data: {
+          consumedAt: now,
+          invalidatedAt: now,
+        },
+      });
+      if (consumed.count !== 1) {
+        throw new BadRequestException('Reset session has already been used.');
+      }
+
+      await tx.passwordResetOtp.updateMany({
+        where: {
+          userId: record.userId,
+          invalidatedAt: null,
+        },
+        data: { invalidatedAt: now },
+      });
+
+      await tx.user.update({
+        where: { id: record.userId },
+        data: {
+          passwordHash: newPasswordHash,
+          failedLoginAttempts: 0,
+          lockedUntil: null,
+        },
+      });
+
+      await tx.userSession.updateMany({
+        where: { userId: record.userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+    });
+
+    await this.auditService.log({
+      tenantId: record.tenantId,
+      actorId: record.userId,
+      action: 'PASSWORD_RESET_COMPLETED',
+      entityType: 'User',
+      entityId: record.userId,
+      ipAddress: meta.ipAddress,
+    });
+
+    return {
+      ok: true,
+      message: 'Your password has been reset successfully.',
+    };
   }
 
   private async recordLoginAttempt(

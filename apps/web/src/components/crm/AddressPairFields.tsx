@@ -40,7 +40,7 @@ export function AddressPairFields({
   };
 
   return (
-    <div className="space-y-4 sm:col-span-3">
+    <div className="space-y-4 sm:col-span-2 lg:col-span-3">
       <div className="space-y-1.5">
         <Label className={cn('text-slate-700', labelClassName)}>
           Present Address

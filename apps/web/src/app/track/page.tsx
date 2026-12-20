@@ -2,6 +2,7 @@
 
 import React, { Suspense, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useCompanySettings } from '@/lib/company-settings';
 import { useSearchParams } from 'next/navigation';
 import {
   ArrowLeft,
@@ -68,6 +69,7 @@ interface TrackResult {
 }
 
 function PublicTrackerInner() {
+  const { settings: company } = useCompanySettings();
   const searchParams = useSearchParams();
   const initialCode = searchParams?.get('code') ?? '';
   const [code, setCode] = useState(initialCode);
@@ -128,15 +130,15 @@ function PublicTrackerInner() {
     : 0;
 
   return (
-    <div className="min-h-screen bg-[#F5F5F7] text-slate-900">
+    <div className="min-h-[100dvh] bg-[#F5F5F7] text-slate-900">
       {/* Clean Top Bar */}
       <header className="border-b border-slate-200/80 bg-white/85 backdrop-blur-md">
         <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3.5">
           <div className="flex items-center gap-3">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img
-              src="/assets/fly-foreign-logo.png"
-              alt="Fly Foreign"
+              src={company.logoUrl || '/assets/fly-foreign-logo.png'}
+              alt={company.companyName}
               className="h-9 w-auto object-contain"
             />
             <span className="hidden rounded-full border border-[#E2136E]/20 bg-pink-50 px-2.5 py-0.5 text-[11px] font-bold text-[#E2136E] sm:inline-block">
@@ -361,7 +363,7 @@ export default function PublicTrackPage() {
   return (
     <Suspense
       fallback={
-        <div className="flex min-h-screen items-center justify-center bg-[#F5F5F7] text-xs font-semibold text-slate-500">
+        <div className="flex min-h-[100dvh] items-center justify-center bg-[#F5F5F7] text-xs font-semibold text-slate-500">
           Loading tracker...
         </div>
       }

@@ -13,7 +13,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import { IsOptional, IsString, Length, MinLength } from 'class-validator';
+import { IsEmail, IsOptional, IsString, Length, Matches, MinLength } from 'class-validator';
 import { Request, Response } from 'express';
 import { JwtAuthGuard } from './auth.guard';
 import { AuthService } from './auth.service';
@@ -38,6 +38,30 @@ class VerifyMfaDto {
   @IsString()
   @Length(6, 6)
   code: string;
+}
+
+class ForgotPasswordRequestDto {
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
+  email: string;
+}
+
+class VerifyResetOtpDto {
+  @IsEmail({}, { message: 'Please enter a valid email address.' })
+  email: string;
+
+  @IsString()
+  @Matches(/^\d{6}$/, { message: 'Verification code must be exactly 6 digits.' })
+  otp: string;
+}
+
+class ResetPasswordDto {
+  @IsString()
+  @MinLength(20)
+  resetToken: string;
+
+  @IsString()
+  @MinLength(8, { message: 'Password must be at least 8 characters long.' })
+  newPassword: string;
 }
 
 @ApiTags('Auth')
@@ -163,6 +187,49 @@ export class AuthController {
       req.user.userId,
       req.user.tenantId,
       sessionId,
+    );
+  }
+
+  @Post('forgot-password/request')
+  @Throttle({ default: { limit: 5, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  requestPasswordResetOtp(
+    @Body() body: ForgotPasswordRequestDto,
+    @Req() req: Request,
+  ) {
+    return this.authService.requestPasswordResetOtp(body.email, {
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+  }
+
+  @Post('forgot-password/verify-otp')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  verifyPasswordResetOtp(
+    @Body() body: VerifyResetOtpDto,
+    @Req() req: Request,
+  ) {
+    return this.authService.verifyPasswordResetOtp(body.email, body.otp, {
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+  }
+
+  @Post('forgot-password/reset')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  resetPasswordWithToken(
+    @Body() body: ResetPasswordDto,
+    @Req() req: Request,
+  ) {
+    return this.authService.resetPasswordWithToken(
+      body.resetToken,
+      body.newPassword,
+      {
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+      },
     );
   }
 }

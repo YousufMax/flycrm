@@ -3,7 +3,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { BackupRecoveryPanel } from '@/components/admin/AdminConfigExtrasTabs';
+import { CompanySettingsPanel } from '@/components/admin/CompanySettingsPanel';
 import {
+  Building2,
   Check,
   CheckCircle2,
   Edit3,
@@ -50,7 +52,7 @@ interface BusinessCategory {
 export default function AdminConfigPage() {
   const [categories, setCategories] = useState<BusinessCategory[]>([]);
   const [selectedCatId, setSelectedCatId] = useState<string>('');
-  const [tab, setTab] = useState<'categories' | 'templates' | 'backup'>('categories');
+  const [tab, setTab] = useState<'company' | 'categories' | 'templates' | 'backup'>('company');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [busyDocId, setBusyDocId] = useState<string | null>(null);
@@ -339,6 +341,18 @@ export default function AdminConfigPage() {
       <div className="mb-6 flex flex-wrap gap-2">
         <button
           type="button"
+          onClick={() => setTab('company')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            tab === 'company'
+              ? 'bg-[#E2136E] text-white shadow-sm'
+              : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
+          }`}
+        >
+          <Building2 className="h-3.5 w-3.5" />
+          Company Settings
+        </button>
+        <button
+          type="button"
           onClick={() => setTab('categories')}
           className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
             tab === 'categories'
@@ -373,6 +387,8 @@ export default function AdminConfigPage() {
           Backup &amp; Recovery
         </button>
       </div>
+
+      {tab === 'company' && <CompanySettingsPanel />}
 
       {tab === 'backup' && <BackupRecoveryPanel onNotice={setNotice} />}
 

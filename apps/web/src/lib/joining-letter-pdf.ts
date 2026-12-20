@@ -59,7 +59,9 @@ export async function buildJoiningLetterPdf(
   const margin = 15;
   const contentW = pageW - margin * 2;
 
+  const company = getCompanySettingsSnapshot();
   const logoMeta =
+    (company.logoUrl ? await loadImageWithMeta(company.logoUrl) : null) ??
     (await loadImageWithMeta('/fly-foreign-logo.png')) ??
     (await loadImageWithMeta('/assets/logo.jpg'));
 
@@ -81,7 +83,7 @@ export async function buildJoiningLetterPdf(
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+    company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
     margin,
     29.5,
   );
@@ -90,16 +92,15 @@ export async function buildJoiningLetterPdf(
   doc.setFontSize(8);
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
-  doc.text('Phone: 09696-709431', pageW - margin, 14, { align: 'right' });
+  doc.text(`Phone: ${company.phone || '09696-709431'}`, pageW - margin, 14, { align: 'right' });
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
-  doc.text('WhatsApp: +60 11-6444 4944', pageW - margin, 18.5, { align: 'right' });
-  doc.text('Email: flyforeign.info@gmail.com', pageW - margin, 23, {
+  doc.text(`Email: ${company.email || 'flyforeign.info@gmail.com'}`, pageW - margin, 19, {
     align: 'right',
   });
   doc.setTextColor(226, 19, 110);
   doc.setFont('helvetica', 'bold');
-  doc.text('www.flyforeign.info', pageW - margin, 27.5, { align: 'right' });
+  doc.text(company.website || 'www.flyforeign.info', pageW - margin, 24, { align: 'right' });
 
   // Divider
   doc.setDrawColor(226, 19, 110);
@@ -156,7 +157,8 @@ export async function buildJoiningLetterPdf(
   doc.setTextColor(15, 23, 42);
   doc.text(`Dear ${data.fullName},`, margin, y);
   y += 5.5;
-  const introText = `We are pleased to offer you an appointment with Fly Foreign as ${data.roleLabel} assigned to ${data.branchName}, effective from ${data.joiningDate}, subject to final management verification and approval.`;
+  const brandName = company.companyName || 'Fly Foreign';
+  const introText = `We are pleased to offer you an appointment with ${brandName} as ${data.roleLabel} assigned to ${data.branchName}, effective from ${data.joiningDate}, subject to final management verification and approval.`;
   const introLines = doc.splitTextToSize(introText, contentW) as string[];
   doc.setFontSize(9);
   doc.setTextColor(51, 65, 85);
@@ -247,8 +249,8 @@ export async function buildJoiningLetterPdf(
     data.fullName,
   ];
   const subtitles = [
-    'Authorized Signature • Fly Foreign',
-    'Authorized Signature • Fly Foreign',
+    `Authorized Signature • ${brandName}`,
+    `Authorized Signature • ${brandName}`,
     'Employee / Agent Acceptance',
   ];
 
@@ -290,7 +292,7 @@ export async function buildJoiningLetterPdf(
     doc.setFontSize(9);
     doc.setTextColor(226, 19, 110);
     doc.text(
-      'OFFICIAL CORPORATE RECORD  •  VERIFIED BY FLY FOREIGN',
+      `OFFICIAL CORPORATE RECORD  •  VERIFIED BY ${brandName.toUpperCase()}`,
       pageW / 2,
       wmY + wmH + 4,
       { align: 'center' },
@@ -302,7 +304,8 @@ export async function buildJoiningLetterPdf(
   doc.setFontSize(7);
   doc.setTextColor(148, 163, 184);
   doc.text(
-    `Fly Foreign • Jess Tower, Level-3, Office-309, Jessore-7400 • Tel: 09696-709431 • www.flyforeign.info`,
+    company.footerText ||
+      `${company.companyName || 'Fly Foreign'} • ${company.address || 'Jess Tower, Level-3, Office-309, Jessore-7400'} • Tel: ${company.phone || '09696-709431'} • ${company.website || 'www.flyforeign.info'}`,
     pageW / 2,
     285,
     { align: 'center' },
@@ -313,6 +316,8 @@ export async function buildJoiningLetterPdf(
 
   return doc;
 }
+
+import { getCompanySettingsSnapshot } from './company-settings';
 
 export async function downloadJoiningLetterPdf(data: JoiningLetterData) {
   const doc = await buildJoiningLetterPdf(data);

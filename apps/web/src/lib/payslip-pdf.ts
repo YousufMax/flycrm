@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { generateBrandedQrDataUrl } from './branded-qr';
+import { getCompanySettingsSnapshot } from './company-settings';
 
 const CODE39_MAP: Record<string, string> = {
   '0': 'nnnwwnwnn',
@@ -146,7 +147,9 @@ export async function downloadCorporatePayslipPdf(
   const margin = 15;
   const contentW = pageW - margin * 2;
 
+  const company = getCompanySettingsSnapshot();
   const logoMeta =
+    (company.logoUrl ? await loadLogoMeta(company.logoUrl) : null) ??
     (await loadLogoMeta('/fly-foreign-logo.png')) ??
     (await loadLogoMeta('/assets/logo.jpg'));
 
@@ -188,7 +191,7 @@ export async function downloadCorporatePayslipPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
   doc.setTextColor(71, 85, 105);
-  doc.text(`${slip.branchAddress} • Tel: ${slip.branchPhone}`, margin, 34.5);
+  doc.text(`${company.address || slip.branchAddress} • Tel: ${company.phone || slip.branchPhone}`, margin, 34.5);
 
   // Header Right: Deterministic Scannable Code-39 Barcode
   const bcW = 54;
@@ -381,7 +384,7 @@ export async function downloadCorporatePayslipPdf(
   doc.setFontSize(7.8);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    'This payslip is digitally generated & registered by Fly Foreign.',
+    `This payslip is digitally generated & registered by ${company.companyName || 'Fly Foreign'}.`,
     margin,
     sumY + 10.5,
   );
@@ -482,14 +485,20 @@ export async function downloadCorporatePayslipPdf(
   doc.setFontSize(7.5);
   doc.setTextColor(15, 23, 42);
   doc.text(
-    `FLY FOREIGN • ${slip.branchName}${slip.branchCode ? ` (${slip.branchCode})` : ''}`,
+    `${(company.companyName || 'Fly Foreign').toUpperCase()} • ${slip.branchName}${slip.branchCode ? ` (${slip.branchCode})` : ''}`,
     margin,
     279,
   );
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7);
   doc.setTextColor(100, 116, 139);
-  doc.text(slip.branchAddress, margin, 283.5);
+  const footerLine = company.footerText
+    ? company.footerText
+    : [company.address || slip.branchAddress, company.website, company.email]
+        .filter(Boolean)
+        .join(' • ');
+  const footerLines = doc.splitTextToSize(footerLine, contentW - 35);
+  doc.text(footerLines.slice(0, 2), margin, 283.5);
   doc.text(`Document ID: ${slip.slipNo}`, pageW - margin, 279, {
     align: 'right',
   });

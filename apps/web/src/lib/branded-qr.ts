@@ -1,4 +1,5 @@
 import QRCode from 'qrcode';
+import { getCompanySettingsSnapshot } from './company-settings';
 
 /**
  * Generates an Apple-level, brand-colored (#E2136E -> #0f172a) scannable QR code
@@ -133,7 +134,8 @@ export async function generateBrandedQrDataUrl(
     img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => resolve(null);
-    img.src = '/fly-foreign-logo.png';
+    const company = getCompanySettingsSnapshot();
+    img.src = company.logoUrl || '/fly-foreign-logo.png';
   });
 
   if (loadedLogo && loadedLogo.naturalWidth > 0) {

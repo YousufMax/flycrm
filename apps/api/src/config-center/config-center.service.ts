@@ -42,8 +42,8 @@ const DEFAULT_SYSTEM_SETTINGS: Record<string, unknown> = {
   INVOICE_TERMS:
     'Goods/services once processed are subject to embassy, university, or airline policies. Flight delays, schedule changes, or visa outcomes remain under the issuing authority.',
   SIGNATURES: {
-    consultantTitle: 'Fly Foreign Consultant',
-    ceoTitle: 'CEO — Fly Foreign',
+    consultantTitle: 'Consultant',
+    ceoTitle: 'Chief Executive Officer',
     officeAdminTitle: 'Office Admin / Authorized Signatory',
   },
   COMMISSION_RULES: [
@@ -929,6 +929,248 @@ export class ConfigCenterService {
       map[r.settingKey] = r.valueJson;
     }
     return map;
+  }
+
+  async getPublicCompanySettings() {
+    const tenant = await this.prisma.tenant.findFirst({
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    if (!tenant) {
+      return {
+        companyName: 'Fly Foreign',
+        email: '',
+        phone: '',
+        website: '',
+        address: '',
+        logoUrl: null,
+      };
+    }
+    const full = await this.getCompanySettings(tenant.id);
+    return {
+      companyName: full.companyName,
+      email: full.email,
+      phone: full.phone,
+      website: full.website,
+      address: full.address,
+      logoUrl: full.logoUrl,
+    };
+  }
+
+  async getCompanySettings(tenantId: string) {
+    const [row, company] = await Promise.all([
+      this.prisma.systemSetting.findUnique({
+        where: {
+          tenantId_settingKey: { tenantId, settingKey: 'COMPANY_SETTINGS' },
+        },
+      }),
+      this.prisma.company.findFirst({
+        where: { tenantId, deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+        select: { id: true, brandName: true, legalName: true },
+      }),
+    ]);
+
+    const saved = (row?.valueJson ?? {}) as Record<string, unknown>;
+    return {
+      companyName:
+        typeof saved.companyName === 'string' && saved.companyName.trim()
+          ? saved.companyName.trim()
+          : company?.brandName || 'Fly Foreign',
+      email: typeof saved.email === 'string' ? saved.email : '',
+      phone: typeof saved.phone === 'string' ? saved.phone : '',
+      website: typeof saved.website === 'string' ? saved.website : '',
+      address: typeof saved.address === 'string' ? saved.address : '',
+      logoUrl: typeof saved.logoUrl === 'string' ? saved.logoUrl : null,
+      footerText: typeof saved.footerText === 'string' ? saved.footerText : '',
+      termsEnabled: saved.termsEnabled !== false,
+      termsText: typeof saved.termsText === 'string' ? saved.termsText : '',
+      updatedAt: row?.updatedAt?.toISOString() ?? null,
+    };
+  }
+
+  async updateCompanySettings(
+    tenantId: string,
+    actorId: string,
+    body: {
+      companyName?: string;
+      email?: string;
+      phone?: string;
+      website?: string;
+      address?: string;
+      footerText?: string;
+      termsEnabled?: boolean;
+      termsText?: string;
+      logoUrl?: string | null;
+    },
+  ) {
+    const current = await this.getCompanySettings(tenantId);
+
+    const companyName = (body.companyName ?? current.companyName).trim();
+    if (!companyName) {
+      throw new BadRequestException('Company Name is required.');
+    }
+    if (companyName.length > 150) {
+      throw new BadRequestException('Company Name must be 150 characters or fewer.');
+    }
+
+    const email = (body.email ?? current.email).trim();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException('Please enter a valid company email address.');
+    }
+
+    const phone = (body.phone ?? current.phone).trim();
+    if (phone.length > 40) {
+      throw new BadRequestException('Phone number must be 40 characters or fewer.');
+    }
+
+    const website = (body.website ?? current.website).trim();
+    if (website.length > 200) {
+      throw new BadRequestException('Website must be 200 characters or fewer.');
+    }
+    if (website) {
+      const lowered = website.toLowerCase();
+      if (
+        lowered.startsWith('javascript:') ||
+        lowered.startsWith('data:') ||
+        lowered.startsWith('vbscript:')
+      ) {
+        throw new BadRequestException('Invalid website URL scheme. Use https:// or http://.');
+      }
+      if (/^[a-z][a-z0-9+.-]*:/i.test(website) && !/^https?:\/\//i.test(website)) {
+        throw new BadRequestException('Website URL must start with http:// or https://.');
+      }
+    }
+
+    const address = (body.address ?? current.address).trim();
+    if (address.length > 400) {
+      throw new BadRequestException('Company address must be 400 characters or fewer.');
+    }
+
+    const footerText = (body.footerText ?? current.footerText).trim();
+    if (footerText.length > 500) {
+      throw new BadRequestException('Footer information must be 500 characters or fewer.');
+    }
+
+    const termsText = (body.termsText ?? current.termsText).trim();
+    if (termsText.length > 3000) {
+      throw new BadRequestException('Terms & Conditions must be 3000 characters or fewer.');
+    }
+
+    const termsEnabled =
+      typeof body.termsEnabled === 'boolean'
+        ? body.termsEnabled
+        : current.termsEnabled;
+
+    let logoUrl = current.logoUrl;
+    if (body.logoUrl === null || body.logoUrl === '') {
+      logoUrl = null;
+    } else if (typeof body.logoUrl === 'string' && body.logoUrl.startsWith('data:image/')) {
+      if (!/^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(body.logoUrl)) {
+        throw new BadRequestException('Invalid logo image format. Use PNG, JPEG, or WEBP.');
+      }
+      if (body.logoUrl.length > 700_000) {
+        throw new BadRequestException('Logo image is too large. Maximum allowed size is 500 KB.');
+      }
+      logoUrl = body.logoUrl;
+    }
+
+    const nextValue = {
+      companyName,
+      email,
+      phone,
+      website,
+      address,
+      logoUrl,
+      footerText,
+      termsEnabled,
+      termsText,
+    };
+
+    const saved = await this.prisma.systemSetting.upsert({
+      where: {
+        tenantId_settingKey: { tenantId, settingKey: 'COMPANY_SETTINGS' },
+      },
+      update: {
+        valueJson: nextValue as unknown as Prisma.InputJsonValue,
+        updatedById: actorId,
+      },
+      create: {
+        tenantId,
+        settingKey: 'COMPANY_SETTINGS',
+        valueJson: nextValue as unknown as Prisma.InputJsonValue,
+        updatedById: actorId,
+      },
+    });
+
+    // Keep Company.brandName aligned with centralized company settings
+    const primaryCompany = await this.prisma.company.findFirst({
+      where: { tenantId, deletedAt: null },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    if (primaryCompany) {
+      await this.prisma.company.update({
+        where: { id: primaryCompany.id },
+        data: { brandName: companyName },
+      });
+    }
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'COMPANY_SETTINGS_UPDATED',
+      entityType: 'SystemSetting',
+      entityId: saved.id,
+      afterJson: {
+        companyName,
+        email,
+        phone,
+        website,
+        hasLogo: Boolean(logoUrl),
+        termsEnabled,
+      },
+    });
+
+    return {
+      ...nextValue,
+      updatedAt: saved.updatedAt.toISOString(),
+    };
+  }
+
+  async uploadCompanyLogo(
+    tenantId: string,
+    actorId: string,
+    file: { originalname: string; mimetype: string; size: number; buffer: Buffer },
+  ) {
+    const maxBytes = 500 * 1024;
+    if (file.size > maxBytes) {
+      throw new BadRequestException('Logo file exceeds 500 KB limit.');
+    }
+    const allowedMimes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+    const mime = (file.mimetype || '').toLowerCase();
+    if (!allowedMimes.has(mime)) {
+      throw new BadRequestException('Only PNG, JPEG, or WEBP logo images are allowed.');
+    }
+    const b = file.buffer;
+    const isJpeg = b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+    const isPng =
+      b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
+    const isWebp =
+      b.length >= 12 &&
+      b.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      b.subarray(8, 12).toString('ascii') === 'WEBP';
+    if (!isJpeg && !isPng && !isWebp) {
+      throw new BadRequestException('Invalid image signature. Upload a valid PNG, JPEG, or WEBP file.');
+    }
+
+    const normalizedMime = isPng ? 'image/png' : isWebp ? 'image/webp' : 'image/jpeg';
+    const dataUrl = `data:${normalizedMime};base64,${b.toString('base64')}`;
+    return this.updateCompanySettings(tenantId, actorId, { logoUrl: dataUrl });
+  }
+
+  async removeCompanyLogo(tenantId: string, actorId: string) {
+    return this.updateCompanySettings(tenantId, actorId, { logoUrl: null });
   }
 
   async upsertSystemSetting(

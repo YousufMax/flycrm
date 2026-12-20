@@ -78,6 +78,23 @@
     font-family: var(--font-sans), var(--font-bengali), -apple-system, BlinkMacSystemFont, sans-serif;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+  }
+
+  /* Prevent iOS Safari automatic zoom-in when tapping inputs below 16px */
+  @media (max-width: 768px) {
+    input:not([type='checkbox']):not([type='radio']),
+    select,
+    textarea {
+      font-size: 16px !important;
+    }
+  }
+
+  /* Hide placeholder watermark text inside form inputs across all pages */
+  input::placeholder,
+  textarea::placeholder {
+    color: transparent !important;
   }
 
   table {
