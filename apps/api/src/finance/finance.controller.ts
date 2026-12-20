@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   NotFoundException,
   Param,
@@ -879,6 +880,16 @@ export class FinanceController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
+    // Only privileged finance/leadership roles may remove confirmed payment records
+    const privilegedPaymentDelete =
+      req.user.isOwnership ||
+      ['SUPER_ADMIN', 'CEO', 'FINANCE_ADMIN'].includes(req.user.category);
+    if (!privilegedPaymentDelete) {
+      throw new ForbiddenException(
+        'Only Super Admin, CEO, or Finance Admin can remove payment records.',
+      );
+    }
+
     const existing = await this.prisma.payment.findFirst({
       where: { id, tenantId: req.user.tenantId },
       include: { invoice: true },

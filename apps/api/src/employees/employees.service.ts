@@ -339,23 +339,44 @@ export class EmployeesService {
     });
     if (!emp) throw new NotFoundException('Employee not found');
 
+    const now = new Date();
+    // Safe soft-delete: preserve EmployeeProfile and all 7 related child tables
+    // (education, nominees, bank info, emergency contacts, documents, etc.)
+    // instead of hard-deleting and triggering onDelete: Cascade wipes.
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id: emp.userId },
-        data: { isActive: false, deletedAt: new Date() },
+        data: { isActive: false, deletedAt: now },
       });
-      await tx.employeeProfile.delete({ where: { id: emp.id } });
+      await tx.userSession.updateMany({
+        where: { userId: emp.userId, revokedAt: null },
+        data: { revokedAt: now },
+      });
+      await tx.employeeProfile.update({
+        where: { id: emp.id },
+        data: { isActive: false, contractStatus: 'TERMINATED' },
+      });
     });
 
     await this.auditService.log({
       tenantId,
       actorId,
-      action: 'EMPLOYEE_DELETED',
+      action: 'EMPLOYEE_SOFT_DELETED',
       entityType: 'EmployeeProfile',
       entityId: emp.id,
-      beforeJson: { employeeCode: emp.employeeCode, fullName: emp.fullName },
+      beforeJson: {
+        employeeCode: emp.employeeCode,
+        fullName: emp.fullName,
+        isActive: emp.isActive,
+        contractStatus: emp.contractStatus,
+      },
+      afterJson: {
+        isActive: false,
+        contractStatus: 'TERMINATED',
+        deletedAt: now.toISOString(),
+      },
     });
-    return { deleted: true };
+    return { deleted: true, softDeleted: true };
   }
 
   async assignBranch(
