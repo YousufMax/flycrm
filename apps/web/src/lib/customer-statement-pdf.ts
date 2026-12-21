@@ -178,7 +178,8 @@ export async function downloadCustomerStatementPdf(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.6);
     doc.setTextColor(71, 85, 105);
-    doc.text(`${company.address || stmt.branchAddress} • Tel: ${company.phone || '09696-709431'}`, margin, 34.5);
+    const headerAddr = stmt.branchAddress || company.address;
+    doc.text([headerAddr, company.phone ? `Tel: ${company.phone}` : ''].filter(Boolean).join(' • '), margin, 34.5);
 
     const bcW = 54;
     const bcX = pageW - margin - bcW;

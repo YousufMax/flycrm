@@ -4,7 +4,13 @@ import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { AnimatePresence, motion } from 'framer-motion';
-import { COUNTRIES, PermissionAction, findCountryByCode } from '@fly-foreign/shared';
+import {
+  COUNTRIES,
+  PermissionAction,
+  findCountryByCode,
+  findCountryByNameOrCode,
+  validatePhoneForCountry,
+} from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
 import { AddressPairFields } from '@/components/crm/AddressPairFields';
 import { ApplicantCountSelector } from '@/components/crm/ApplicantCountSelector';
@@ -103,6 +109,7 @@ interface BranchOptionItem {
   id: string;
   code: string;
   name: string;
+  country?: string;
   city: string;
   address: string;
   isActive: boolean;
@@ -228,6 +235,29 @@ function NewCustomerInner() {
   const [customDocNameMap, setCustomDocNameMap] = useState<Record<string, string>>({});
 
   const [submitting, setSubmitting] = useState(false);
+  const submitLockRef = useRef(false);
+  const [confirmedRegistration, setConfirmedRegistration] = useState<{
+    customerId: string;
+    customerCode: string;
+    fullName?: string;
+    orderCode?: string | null;
+    attachmentWarnings?: string[];
+  } | null>(() => null);
+
+  // Restore Thank You confirmation screen on page refresh without re-submitting.
+  useEffect(() => {
+    const doneFlag = searchParams.get('completed');
+    const code = searchParams.get('customerCode');
+    const cid = searchParams.get('customerId');
+    if (doneFlag === '1' && code) {
+      setConfirmedRegistration((prev) =>
+        prev ?? {
+          customerId: cid ?? '',
+          customerCode: code,
+        },
+      );
+    }
+  }, [searchParams]);
   const [authNeeded, setAuthNeeded] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [duplicateMatches, setDuplicateMatches] = useState<CustomerSearchHit[]>(
@@ -332,6 +362,33 @@ function NewCustomerInner() {
     () => branches.find((b) => b.id === assignedBranchId) ?? branches[0] ?? null,
     [branches, assignedBranchId],
   );
+
+  // Authoritative Branch Country -> Client Country & International Phone Code sync
+  const selectedBranchCountry = useMemo(
+    () => findCountryByNameOrCode(selectedBranch?.country),
+    [selectedBranch?.country],
+  );
+  const branchCountryMissing = Boolean(selectedBranch && !selectedBranchCountry);
+  const syncedBranchIdRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!selectedBranch || !selectedBranchCountry) return;
+    if (syncedBranchIdRef.current === selectedBranch.id) return;
+    syncedBranchIdRef.current = selectedBranch.id;
+    setCountry(selectedBranchCountry.name);
+    setNationality(selectedBranchCountry.nationality);
+    setMobileCountryIso(selectedBranchCountry.code);
+    setEmergencyCountryIso(selectedBranchCountry.code);
+    if (whatsappSame) {
+      setWhatsappCountryIso(selectedBranchCountry.code);
+    }
+  }, [selectedBranch, selectedBranchCountry, whatsappSame]);
+
+  const phoneMismatchWarning = useMemo(() => {
+    if (!phone.trim() || !selectedBranchCountry) return null;
+    const check = validatePhoneForCountry(phone, mobileCountryIso);
+    return check.valid ? null : check.error ?? 'Entered phone number does not match the selected country code.';
+  }, [phone, mobileCountryIso, selectedBranchCountry]);
 
   useEffect(() => {
     const lName = searchParams?.get('leadName');
@@ -558,6 +615,9 @@ function NewCustomerInner() {
         : emergencyRelation;
 
   const handleFinalSubmit = async (forceCreate = false) => {
+    // Prevent duplicate customer creation from rapid repeated clicks.
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setError(null);
     setSubmitting(true);
     try {
@@ -669,9 +729,19 @@ function NewCustomerInner() {
       }
 
       const createdId = data.customer?.id;
+      const createdCode = data.customer?.customerCode;
       const orderId = data.order?.id;
+      const orderCode = data.order?.orderCode ?? null;
       const createdApplicants: Array<{ id: string }> = data.applicants ?? [];
       const uploadErrors: string[] = [];
+
+      if (!createdId || !createdCode) {
+        setError(
+          'Customer record was not confirmed by the server. Please check the CRM list before trying again.',
+        );
+        scrollToAlert();
+        return;
+      }
 
       if (createdId && photoDataUrl && canCapturePhoto) {
         const photoRes = await fetch(`${API_BASE}/operations/customers/${createdId}/photo`, {
@@ -711,15 +781,23 @@ function NewCustomerInner() {
         }
       }
 
-      if (uploadErrors.length > 0) {
-        setError(
-          `Customer ${data.customer?.customerCode ?? ''} was created, but some attachments failed: ${uploadErrors.join(' • ')}`,
-        );
-        scrollToAlert();
-        return;
+      // Always show the Thank You screen once the customer record is saved in the DB,
+      // even if a non-critical attachment upload had a warning (prevents duplicate re-registration).
+      setConfirmedRegistration({
+        customerId: createdId,
+        customerCode: createdCode,
+        fullName: data.customer?.fullName ?? fullName,
+        orderCode,
+        attachmentWarnings: uploadErrors.length > 0 ? uploadErrors : undefined,
+      });
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams();
+        params.set('completed', '1');
+        params.set('customerCode', createdCode);
+        params.set('customerId', createdId);
+        window.history.replaceState(null, '', `/crm/new?${params.toString()}`);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
       }
-
-      router.push(createdId ? `/crm/${createdId}` : '/crm');
     } catch (err) {
       setError(
         err instanceof Error
@@ -728,6 +806,7 @@ function NewCustomerInner() {
       );
       scrollToAlert();
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   };
@@ -780,6 +859,92 @@ function NewCustomerInner() {
       setSubmitting(false);
     }
   };
+
+  if (confirmedRegistration) {
+    return (
+      <AppShell title="Registration Complete">
+        <div className="mx-auto max-w-2xl rounded-2xl border border-emerald-200 bg-white p-6 text-center shadow-sm sm:p-10">
+          <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+            <CheckCircle2 className="h-9 w-9" />
+          </div>
+          <h1 className="mt-5 text-2xl font-extrabold tracking-tight text-slate-900 sm:text-3xl">
+            Thank You!
+          </h1>
+          <p className="mt-2 text-sm text-slate-600 sm:text-base">
+            Your registration has been completed successfully.
+          </p>
+
+          <div className="mx-auto mt-6 max-w-md rounded-2xl border border-emerald-200 bg-emerald-50/70 px-5 py-4">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+              Customer ID
+            </div>
+            <div className="mt-1 break-all font-mono text-xl font-extrabold tracking-wide text-slate-900 sm:text-2xl">
+              {confirmedRegistration.customerCode}
+            </div>
+            {confirmedRegistration.fullName ? (
+              <div className="mt-1 text-xs font-medium text-slate-600">
+                {confirmedRegistration.fullName}
+              </div>
+            ) : null}
+            {confirmedRegistration.orderCode ? (
+              <div className="mt-1 text-[11px] font-semibold text-slate-500">
+                Order: <span className="font-mono">{confirmedRegistration.orderCode}</span>
+              </div>
+            ) : null}
+          </div>
+
+          <p className="mt-4 text-xs font-medium text-slate-500 sm:text-sm">
+            Your information has been successfully saved.
+          </p>
+
+          {confirmedRegistration.attachmentWarnings &&
+            confirmedRegistration.attachmentWarnings.length > 0 && (
+              <div className="mx-auto mt-5 max-w-lg rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-left text-xs text-amber-900">
+                <div className="flex items-center gap-1.5 font-bold">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  Some attachments need to be re-uploaded from the client profile:
+                </div>
+                <p className="mt-1 break-words">
+                  {confirmedRegistration.attachmentWarnings.join(' • ')}
+                </p>
+              </div>
+            )}
+
+          <div className="mt-8 flex flex-col justify-center gap-2.5 sm:flex-row">
+            {confirmedRegistration.customerId ? (
+              <Button
+                type="button"
+                onClick={() => router.push(`/crm/${confirmedRegistration.customerId}`)}
+                className="w-full bg-[#E2136E] text-white hover:bg-[#c8105f] sm:w-auto"
+              >
+                View Client Profile
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setConfirmedRegistration(null);
+                setStep(1);
+                setError(null);
+                setDuplicateMatches([]);
+                window.history.replaceState(null, '', '/crm/new');
+              }}
+              className="w-full border-slate-300 bg-white text-slate-800 hover:bg-slate-50 sm:w-auto"
+            >
+              Register Another Client
+            </Button>
+            <Link
+              href="/crm"
+              className="inline-flex h-10 w-full items-center justify-center rounded-md border border-slate-200 bg-slate-50 px-4 text-xs font-semibold text-slate-700 hover:bg-slate-100 sm:w-auto"
+            >
+              Back to Customer CRM
+            </Link>
+          </div>
+        </div>
+      </AppShell>
+    );
+  }
 
   return (
     <AppShell title="Customer & Applicant Registration">
@@ -854,11 +1019,30 @@ function NewCustomerInner() {
                         <MapPin className="h-3 w-3 text-[#E2136E]" />
                         {selectedBranch.address} ({selectedBranch.city})
                       </span>
+                      {selectedBranchCountry && (
+                        <span className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-slate-700 ring-1 ring-slate-200">
+                          <span>{selectedBranchCountry.flag}</span>
+                          <span>{selectedBranchCountry.name}</span>
+                          <span className="font-mono text-[#E2136E]">{selectedBranchCountry.dialCode}</span>
+                        </span>
+                      )}
                       {selectedBranch.customization?.customInvoicePrefix && (
                         <span className="font-mono text-[10px] font-bold text-slate-500">
                           • Invoice Prefix: {selectedBranch.customization.customInvoicePrefix}
                         </span>
                       )}
+                    </p>
+                  )}
+                  {branchCountryMissing && (
+                    <p className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-900">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                      This branch does not have a valid country configured. Please set the branch country in Organization → Branches for automatic country &amp; phone code sync.
+                    </p>
+                  )}
+                  {phoneMismatchWarning && (
+                    <p className="mt-1.5 flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      {phoneMismatchWarning}
                     </p>
                   )}
                 </div>

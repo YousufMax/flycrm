@@ -120,11 +120,11 @@ export default function OnboardingPage() {
   const [selectedCategory, setSelectedCategory] = useState<UserCategory>(
     UserCategory.EMPLOYEE,
   );
-  const [departmentName, setDepartmentName] = useState('HR & Administration');
+  const [departmentName, setDepartmentName] = useState('');
   const [customDepartmentName, setCustomDepartmentName] = useState('');
-  const [jobCategory, setJobCategory] = useState('Operations & Visa');
+  const [jobCategory, setJobCategory] = useState('');
   const [customJobCategory, setCustomJobCategory] = useState('');
-  const [position, setPosition] = useState('Executive Officer');
+  const [position, setPosition] = useState('');
   const [reportingManager, setReportingManager] = useState('');
   const [hasReference, setHasReference] = useState(false);
   const [referenceName, setReferenceName] = useState('');
@@ -145,9 +145,7 @@ export default function OnboardingPage() {
   );
   const [branches, setBranches] = useState<Array<{ id: string; code: string; name: string; address: string }>>([]);
   const [branchId, setBranchId] = useState<string>('');
-  const [branchName, setBranchName] = useState(
-    'Jessore - Jess Tower (Level 3, Room 309)',
-  );
+  const [branchName, setBranchName] = useState('');
   const [joiningDate, setJoiningDate] = useState(
     new Date().toISOString().slice(0, 10),
   );
@@ -167,6 +165,7 @@ export default function OnboardingPage() {
   const [nomineeAddress, setNomineeAddress] = useState('');
   const [nomineeWhatsappCountryCode, setNomineeWhatsappCountryCode] = useState('BD');
   const [nomineeWhatsappNumber, setNomineeWhatsappNumber] = useState('');
+  const [nomineeWhatsappSame, setNomineeWhatsappSame] = useState(false);
   const [nomineeOtherInfo, setNomineeOtherInfo] = useState('');
   const [emergency1, setEmergency1] = useState<EmergencyContactState>({
     name: '',
@@ -273,6 +272,7 @@ export default function OnboardingPage() {
         if (d.nomineeAddress !== undefined) setNomineeAddress(d.nomineeAddress);
         if (d.nomineeWhatsappCountryCode !== undefined) setNomineeWhatsappCountryCode(d.nomineeWhatsappCountryCode);
         if (d.nomineeWhatsappNumber !== undefined) setNomineeWhatsappNumber(d.nomineeWhatsappNumber);
+        if (d.nomineeWhatsappSame !== undefined) setNomineeWhatsappSame(Boolean(d.nomineeWhatsappSame));
         if (d.nomineeOtherInfo !== undefined) setNomineeOtherInfo(d.nomineeOtherInfo);
         if (d.emergency1 !== undefined) {
           setEmergency1({
@@ -370,6 +370,7 @@ export default function OnboardingPage() {
           nomineeAddress,
           nomineeWhatsappCountryCode,
           nomineeWhatsappNumber,
+          nomineeWhatsappSame,
           nomineeOtherInfo,
           emergency1,
           emergency2,
@@ -442,6 +443,7 @@ export default function OnboardingPage() {
     nomineeAddress,
     nomineeWhatsappCountryCode,
     nomineeWhatsappNumber,
+    nomineeWhatsappSame,
     nomineeOtherInfo,
     emergency1,
     emergency2,
@@ -511,6 +513,25 @@ export default function OnboardingPage() {
           setFormError(waCheck.error ?? 'Please enter a valid WhatsApp number for the selected country.');
           return;
         }
+      }
+    }
+
+    if (step === 2 && !isAgentRole) {
+      const resolvedDept =
+        departmentName === '__CUSTOM__' ? customDepartmentName.trim() : departmentName.trim();
+      const resolvedCat =
+        jobCategory === '__CUSTOM__' ? customJobCategory.trim() : jobCategory.trim();
+      if (!resolvedDept) {
+        setFormError('Please select a Department.');
+        return;
+      }
+      if (!resolvedCat) {
+        setFormError('Please select a Job Category.');
+        return;
+      }
+      if (!position.trim()) {
+        setFormError('Please enter your Position / Designation.');
+        return;
       }
     }
 
@@ -952,15 +973,6 @@ export default function OnboardingPage() {
                 )}
                 <Button
                   type="button"
-                  disabled={isGeneratingPdf}
-                  onClick={handleDirectPdfDownload}
-                  className="bg-[#E2136E] font-semibold text-white shadow-lg shadow-[#E2136E]/25 hover:bg-[#c81061]"
-                >
-                  <Download className="mr-2 h-4 w-4" />
-                  {isGeneratingPdf ? 'Generating PDF...' : t.downloadPdfBtn}
-                </Button>
-                <Button
-                  type="button"
                   variant="outline"
                   onClick={() => window.print()}
                   className="border-slate-300 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50"
@@ -1007,7 +1019,7 @@ export default function OnboardingPage() {
                   </p>
                   <p className="mt-0.5 flex items-center gap-1 text-xs text-slate-600">
                     <MapPin className="h-3.5 w-3.5 text-[#E2136E]" />
-                    {company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'}
+                    {company.address || ''}
                   </p>
                 </div>
               </div>
@@ -1547,10 +1559,27 @@ export default function OnboardingPage() {
                         <Label className="text-slate-700">{t.department}</Label>
                         <select
                           aria-label={t.department}
+                          required
                           value={departmentName}
-                          onChange={(e) => setDepartmentName(e.target.value)}
+                          onChange={(e) => {
+                            const dept = e.target.value;
+                            setDepartmentName(dept);
+                            // Smart sync: suggest a matching Job Category when Department changes.
+                            const suggested: Record<string, string> = {
+                              'HR & Administration': 'HR & Administration',
+                              'Finance & Accounts': 'Finance & Accounts',
+                              'Visa & Student Consultancy': 'Operations & Visa',
+                              'Air Ticketing & Tours': 'Operations & Visa',
+                              'Sales & Marketing': 'Sales & Business Development',
+                              'Customer Support': 'Customer Support',
+                            };
+                            if (suggested[dept]) {
+                              setJobCategory(suggested[dept]);
+                            }
+                          }}
                           className={selectCls}
                         >
+                          <option value="">{locale === LocaleCode.BN ? 'বিভাগ নির্বাচন করুন...' : 'Select Department...'}</option>
                           <option value="HR & Administration">{locale === LocaleCode.BN ? 'এইচআর ও প্রশাসন (HR & Administration)' : 'HR & Administration'}</option>
                           <option value="Finance & Accounts">{locale === LocaleCode.BN ? 'অর্থ ও হিসাব (Finance & Accounts)' : 'Finance & Accounts'}</option>
                           <option value="Visa & Student Consultancy">{locale === LocaleCode.BN ? 'ভিসা ও স্টুডেন্ট কনসালটেন্সি' : 'Visa & Student Consultancy'}</option>
@@ -1574,10 +1603,12 @@ export default function OnboardingPage() {
                         <select
                           id="jobCategorySelect"
                           aria-label={t.jobCategory}
+                          required
                           value={jobCategory}
                           onChange={(e) => setJobCategory(e.target.value)}
                           className={`${selectCls} py-0 leading-10`}
                         >
+                          <option value="">{locale === LocaleCode.BN ? 'জব ক্যাটাগরি নির্বাচন করুন...' : 'Select Job Category...'}</option>
                           <option value="Operations & Visa">{locale === LocaleCode.BN ? 'অপারেশনস ও ভিসা প্রসেসিং' : 'Operations & Visa'}</option>
                           <option value="Student Consultancy">{locale === LocaleCode.BN ? 'স্টুডেন্ট কনসালটেন্সি' : 'Student Consultancy'}</option>
                           <option value="Sales & Business Development">{locale === LocaleCode.BN ? 'সেলস ও বিজনেস ডেভেলপমেন্ট' : 'Sales & Business Development'}</option>
@@ -1679,10 +1710,9 @@ export default function OnboardingPage() {
                           </option>
                         ))
                       ) : (
-                        <>
-                          <option value="">Jessore, Jess Tower, Level 3, Room 309</option>
-                          <option value="">Jessore, Jess Tower, Level 4, Rooms 401 and 402</option>
-                        </>
+                        <option value="" disabled>
+                          No active branches configured
+                        </option>
                       )}
                     </select>
                   </div>
@@ -2084,16 +2114,45 @@ export default function OnboardingPage() {
                           id="nomineeContact"
                           required
                           countryCode={nomineeContactCountryCode}
-                          onCountryChange={(c) => setNomineeContactCountryCode(c.code)}
+                          onCountryChange={(c) => {
+                            setNomineeContactCountryCode(c.code);
+                            if (nomineeWhatsappSame) {
+                              setNomineeWhatsappCountryCode(c.code);
+                            }
+                          }}
                           value={nomineeContact}
-                          onChange={setNomineeContact}
+                          onChange={(val) => {
+                            setNomineeContact(val);
+                            if (nomineeWhatsappSame) {
+                              setNomineeWhatsappNumber(val);
+                            }
+                          }}
                         />
                       </div>
                       <div className="space-y-1.5">
-                        <Label htmlFor="nomineeWhatsapp" className="text-slate-700">{t.nomineeWhatsapp}</Label>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <Label htmlFor="nomineeWhatsapp" className="text-slate-700">{t.nomineeWhatsapp}</Label>
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                            <input
+                              type="checkbox"
+                              checked={nomineeWhatsappSame}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setNomineeWhatsappSame(checked);
+                                if (checked) {
+                                  setNomineeWhatsappCountryCode(nomineeContactCountryCode);
+                                  setNomineeWhatsappNumber(nomineeContact);
+                                }
+                              }}
+                              className="h-3.5 w-3.5 accent-[#E2136E]"
+                            />
+                            Same as Nominee Contact Number
+                          </label>
+                        </div>
                         <CountryPhoneInput
                           id="nomineeWhatsapp"
                           required
+                          disabled={nomineeWhatsappSame}
                           countryCode={nomineeWhatsappCountryCode}
                           onCountryChange={(c) => setNomineeWhatsappCountryCode(c.code)}
                           value={nomineeWhatsappNumber}

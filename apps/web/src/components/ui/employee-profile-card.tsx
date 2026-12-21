@@ -2,7 +2,7 @@
 
 import * as React from 'react';
 import { motion } from 'framer-motion';
-import { Check, ClipboardCopy, Clock, TrendingUp } from 'lucide-react';
+import { Check, ClipboardCopy, Clock } from 'lucide-react';
 import { Avatar, AvatarFallback } from '@/components/ui/avatar';
 import { AuthDocumentImage } from '@/components/ui/auth-document-viewer';
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card';
@@ -26,7 +26,7 @@ export interface EmployeeProfileCardProps {
   contractExpireDate: string;
   contractDuration: string;
   photoDocId?: string | null;
-  performance: EmployeePerformanceMetrics;
+  performance?: EmployeePerformanceMetrics;
   actionLabel?: string;
   onAction?: () => void;
   selectable?: boolean;
@@ -69,7 +69,6 @@ export const EmployeeProfileCard = ({
   contractExpireDate,
   contractDuration,
   photoDocId,
-  performance,
   actionLabel = 'View Full Profile',
   onAction,
   selectable,
@@ -177,29 +176,6 @@ export const EmployeeProfileCard = ({
             <div className="grid grid-cols-2 gap-x-4">
               <InfoItem label="Department / Category" value={jobCategory.replace(/_/g, ' ')} />
               <InfoItem label="Reporting Manager" value={reportingManager} />
-            </div>
-
-            {/* Clean Branded Performance Strip */}
-            <div className="rounded-xl border border-slate-100 bg-slate-50/80 p-3">
-              <div className="flex items-center justify-between text-xs">
-                <span className="flex items-center gap-1.5 font-semibold text-slate-700">
-                  <TrendingUp className="h-3.5 w-3.5 text-[#E2136E]" />
-                  Performance
-                </span>
-                <span className="font-bold text-[#E2136E] tabular-nums">
-                  {performance.overallScore}%
-                </span>
-              </div>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-                <div
-                  style={{ width: `${Math.min(100, Math.max(0, performance.overallScore))}%` }}
-                  className="h-full rounded-full bg-[#E2136E]"
-                />
-              </div>
-              <div className="mt-2 flex items-center justify-between text-[11px] font-medium text-slate-500 tabular-nums">
-                <span>Attendance: {performance.attendanceRate}%</span>
-                <span>Target KPI: {performance.targetCompletion}%</span>
-              </div>
             </div>
           </div>
         </CardContent>

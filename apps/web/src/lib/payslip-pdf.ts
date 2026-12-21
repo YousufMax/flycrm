@@ -191,7 +191,9 @@ export async function downloadCorporatePayslipPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
   doc.setTextColor(71, 85, 105);
-  doc.text(`${company.address || slip.branchAddress} • Tel: ${company.phone || slip.branchPhone}`, margin, 34.5);
+  const headerAddr = slip.branchAddress || company.address;
+  const headerPhone = slip.branchPhone || company.phone;
+  doc.text([headerAddr, headerPhone ? `Tel: ${headerPhone}` : ''].filter(Boolean).join(' • '), margin, 34.5);
 
   // Header Right: Deterministic Scannable Code-39 Barcode
   const bcW = 54;

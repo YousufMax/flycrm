@@ -190,8 +190,10 @@ export async function downloadCorporateInvoicePdf(
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.6);
     doc.setTextColor(71, 85, 105);
+    const headerAddr = inv.branchAddress || company.address;
+    const headerPhone = inv.branchPhone || company.phone;
     doc.text(
-      `${company.address || inv.branchAddress} • Tel: ${company.phone || inv.branchPhone}`,
+      [headerAddr, headerPhone ? `Tel: ${headerPhone}` : ''].filter(Boolean).join(' • '),
       margin,
       34.5,
     );

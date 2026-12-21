@@ -243,6 +243,46 @@ export function findCountryByCode(code?: string): CountryMeta {
   return COUNTRIES.find((c) => c.code === code) ?? COUNTRIES[0];
 }
 
+const COUNTRY_NAME_ALIASES: Record<string, string> = {
+  usa: 'US',
+  'u.s.a': 'US',
+  'u.s.a.': 'US',
+  'united states of america': 'US',
+  us: 'US',
+  uk: 'GB',
+  'u.k.': 'GB',
+  'great britain': 'GB',
+  england: 'GB',
+  britain: 'GB',
+  uae: 'AE',
+  'u.a.e.': 'AE',
+  ksa: 'SA',
+  'south korea': 'KR',
+  'republic of korea': 'KR',
+  'viet nam': 'VN',
+  'czech republic': 'CZ',
+};
+
+/**
+ * Resolves a stored branch/client country string (ISO code, full country name, or
+ * common alias) to its CountryMeta without falling back to a default country.
+ * Returns null when missing or unrecognized.
+ */
+export function findCountryByNameOrCode(value?: string | null): CountryMeta | null {
+  const clean = (value ?? '').trim();
+  if (!clean) return null;
+  const lower = clean.toLowerCase();
+  const aliasCode = COUNTRY_NAME_ALIASES[lower];
+  if (aliasCode) {
+    return COUNTRIES.find((c) => c.code === aliasCode) ?? null;
+  }
+  return (
+    COUNTRIES.find(
+      (c) => c.code.toLowerCase() === lower || c.name.toLowerCase() === lower,
+    ) ?? null
+  );
+}
+
 export function formatNationalPhone(rawDigits: string, countryCode: string): string {
   let digits = rawDigits.replace(/\D/g, '');
   const country = findCountryByCode(countryCode);

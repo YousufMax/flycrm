@@ -112,12 +112,10 @@ export function CorporatePayslipModal({
                 {slip.branchCode ? ` (${slip.branchCode})` : ''}
               </div>
               <div className="text-[10.5px] text-slate-500">
-                {company.address ||
-                  slip.branchAddress ||
-                  'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'}
-                {company.phone || slip.branchPhone
-                  ? ` • Tel: ${company.phone || slip.branchPhone}`
-                  : ' • Tel: 09696-709431'}
+                {slip.branchAddress || company.address || ''}
+                {slip.branchPhone || company.phone
+                  ? ` • Tel: ${slip.branchPhone || company.phone}`
+                  : ''}
               </div>
             </div>
             <div className="flex items-start gap-3">
@@ -327,10 +325,8 @@ export function CorporatePayslipModal({
                   position: slip.position || 'Staff',
                   branchName: slip.branchName || 'Head Office',
                   branchCode: slip.branchCode || 'HQ',
-                  branchAddress:
-                    slip.branchAddress ||
-                    'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
-                  branchPhone: slip.branchPhone || '09696-709431',
+                  branchAddress: slip.branchAddress || company.address || '',
+                  branchPhone: slip.branchPhone || company.phone || '',
                   basicSalary: slip.basicSalary,
                   performanceAllowance: slip.performanceAllowance,
                   customBonus: slip.customBonus ?? 0,

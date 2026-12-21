@@ -173,7 +173,7 @@ export class EmployeesService {
     const commissionSummary = commissions.reduce(
       (acc, c) => {
         const amt = Number(c.commissionAmt);
-        if (c.status !== 'REVERSED') acc.totalEarned += amt;
+        if (c.status !== 'REVERSED' && c.status !== 'VOIDED') acc.totalEarned += amt;
         if (c.status === 'APPROVED' || c.status === 'PENDING') acc.availableBalance += amt;
         if (c.status === 'SETTLED') acc.settledBalance += amt;
         return acc;

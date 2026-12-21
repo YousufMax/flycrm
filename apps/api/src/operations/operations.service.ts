@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { UserCategory } from '@fly-foreign/shared';
+import { UserCategory, findCountryByNameOrCode } from '@fly-foreign/shared';
 import { randomBytes, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -375,7 +375,7 @@ export class OperationsService {
         : Promise.resolve([]),
       this.prisma.branch.findMany({
         where: { tenantId },
-        select: { id: true, name: true, code: true },
+        select: { id: true, name: true, code: true, address: true, city: true, country: true },
       }),
     ]);
 
@@ -385,7 +385,18 @@ export class OperationsService {
       empMap.set(ep.id, ep.fullName);
       empMap.set(ep.userId, ep.fullName);
     }
-    const branchMap = new Map(branches.map((b) => [b.id, { name: b.name, code: b.code }]));
+    const branchMap = new Map(
+      branches.map((b) => [
+        b.id,
+        {
+          name: b.name,
+          code: b.code,
+          address: b.address,
+          city: b.city,
+          country: b.country,
+        },
+      ]),
+    );
 
     const items = customers.map((c) => {
       let totalInvoiced = 0;
@@ -415,6 +426,9 @@ export class OperationsService {
           : null,
         branchName: brInfo?.name ?? null,
         branchCode: brInfo?.code ?? null,
+        branchAddress: brInfo?.address ?? null,
+        branchCity: brInfo?.city ?? null,
+        branchCountry: brInfo?.country ?? null,
         totalInvoiced,
         totalPaid,
         dueAmount: Math.max(0, totalInvoiced - totalPaid),
@@ -534,11 +548,28 @@ export class OperationsService {
     const suffix = randomBytes(3).toString('hex').toUpperCase();
     const customerCode = `FF-CUS-${suffix}`;
     const barcodeCode = `FFBC-${suffix}-${randomBytes(2).toString('hex').toUpperCase()}`;
+
+    // Use the branch's saved Country as the authoritative source of defaults
+    // without silently guessing when a branch lacks a valid country.
+    let branchCountryMeta = null;
+    if (input.assignedBranchId && this.prisma.branch?.findFirst) {
+      const assignedBranch = await this.prisma.branch.findFirst({
+        where: { id: input.assignedBranchId, tenantId, deletedAt: null },
+        select: { id: true, country: true },
+      });
+      branchCountryMeta = findCountryByNameOrCode(assignedBranch?.country);
+    }
+
+    const resolvedCountry =
+      input.country?.trim() || branchCountryMeta?.name || undefined;
+    const resolvedDialCode =
+      input.countryCode?.trim() || branchCountryMeta?.dialCode || '+880';
     const whatsappSame = input.whatsappSameAsMobile !== false;
     const whatsapp = whatsappSame ? input.phone : input.whatsappNumber;
     const whatsappCode = whatsappSame
-      ? input.countryCode ?? '+880'
-      : input.whatsappCountryCode ?? '+880';
+      ? resolvedDialCode
+      : input.whatsappCountryCode?.trim() || resolvedDialCode;
+    const emergencyCode = input.emergencyCountryCode?.trim() || resolvedDialCode;
 
     let resolvedAssignedEmployeeId = input.assignedEmployeeId;
     if (!resolvedAssignedEmployeeId && actorId && this.prisma.employeeProfile?.findFirst) {
@@ -565,9 +596,9 @@ export class OperationsService {
           gender: input.gender,
           dateOfBirth: input.dateOfBirth && !Number.isNaN(Date.parse(input.dateOfBirth)) ? new Date(input.dateOfBirth) : null,
           nationality: input.nationality,
-          country: input.country,
+          country: resolvedCountry,
           city: input.city,
-          countryCode: input.countryCode ?? '+880',
+          countryCode: resolvedDialCode,
           phone: input.phone,
           whatsappSameAsMobile: whatsappSame,
           whatsappCountryCode: whatsappCode,
@@ -576,7 +607,7 @@ export class OperationsService {
           passportNumber: input.passportNumber,
           emergencyContactName: input.emergencyContactName,
           emergencyContactPerson: input.emergencyContactPerson,
-          emergencyCountryCode: input.emergencyCountryCode ?? '+880',
+          emergencyCountryCode: emergencyCode,
           emergencyContactPhone: input.emergencyContactPhone,
           emergencyContactRelation: input.emergencyContactRelation,
           presentAddress: input.presentAddress,
@@ -1128,7 +1159,7 @@ export class OperationsService {
     const branch = resolvedBranchId
       ? await this.prisma.branch.findUnique({
           where: { id: resolvedBranchId },
-          select: { id: true, name: true, code: true },
+          select: { id: true, name: true, code: true, address: true, city: true, country: true },
         })
       : null;
 
@@ -1194,6 +1225,9 @@ export class OperationsService {
       assignedEmployeeName,
       branchName: branch?.name ?? null,
       branchCode: branch?.code ?? null,
+      branchAddress: branch?.address ?? null,
+      branchCity: branch?.city ?? null,
+      branchCountry: branch?.country ?? null,
       documents: allowMedical
         ? documents
         : documents.filter((d) => !d.documentType.toUpperCase().includes('MEDICAL')),

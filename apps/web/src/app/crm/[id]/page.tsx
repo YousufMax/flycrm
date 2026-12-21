@@ -216,6 +216,9 @@ interface CustomerProfile {
   assignedEmployeeName?: string | null;
   branchName?: string | null;
   branchCode?: string | null;
+  branchAddress?: string | null;
+  branchCity?: string | null;
+  branchCountry?: string | null;
   createdAt: string;
   applicants: WorkspaceApplicant[];
   serviceCases: WorkspaceCase[];
@@ -2240,8 +2243,8 @@ export default function CustomerProfilePage() {
                           branchName: profile.branchName || 'Head Office',
                           branchCode: profile.branchCode || 'HQ',
                           branchAddress:
-                            company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
-                          branchPhone: company.phone || '09696-709431',
+                            profile.branchAddress || company.address || '',
+                          branchPhone: company.phone || '',
                         });
                       }}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-800 hover:border-[#E2136E] hover:text-[#E2136E]"
@@ -2290,7 +2293,7 @@ export default function CustomerProfilePage() {
                         .join(', ') || '—',
                     branchName: profile.branchName || 'Head Office',
                     branchCode: profile.branchCode || 'HQ',
-                    branchAddress: company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+                    branchAddress: profile.branchAddress || company.address || '',
                     totalBilled: fin.totalInvoiced,
                     totalPaid: fin.totalPaid,
                     outstandingDue: fin.outstandingDue,
@@ -3284,7 +3287,7 @@ export default function CustomerProfilePage() {
                     customerAddress: [profile.presentAddress, profile.city, profile.country].filter(Boolean).join(', ') || '—',
                     branchName: profile.branchName || 'Head Office',
                     branchCode: profile.branchCode || 'HQ',
-                    branchAddress: company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+                    branchAddress: profile.branchAddress || company.address || '',
                     assignedStaff: profile.assignedEmployeeName ?? null,
                     status: profile.status || 'ACTIVE',
                     totalBilled: fin.totalInvoiced,
@@ -3344,7 +3347,8 @@ export default function CustomerProfilePage() {
                         {profile.branchCode ? ` (${profile.branchCode})` : ''}
                       </div>
                       <div className="text-[10.5px] text-slate-500">
-                        {company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'} • Tel: {company.phone || '09696-709431'}
+                        {profile.branchAddress || company.address || ''}
+                        {company.phone ? ` • Tel: ${company.phone}` : ''}
                       </div>
                     </div>
                     <div className="flex flex-col items-end text-right">

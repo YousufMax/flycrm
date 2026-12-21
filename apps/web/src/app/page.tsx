@@ -72,11 +72,14 @@ interface DashboardStatements {
   profitAndLoss: {
     totalSalesRevenue: number;
     glOtherIncome: number;
+    grossRevenue?: number;
     totalSupplierCost: number;
     glOperatingExpenses?: number;
     glSalaryExpenses?: number;
     totalCommissions: number;
     totalRefunds: number;
+    netRevenue?: number;
+    totalCost?: number;
     netProfit: number;
   };
 }
@@ -187,15 +190,17 @@ export default function ManagementDashboardPage() {
   }, [branchId, dateFrom, dateTo, permsLoading, ctx, canViewReports]);
 
   const pl = statements?.profitAndLoss;
+  // Refunds are contra-revenue and NEVER included in operating costs.
   const totalCost = pl
-    ? pl.totalSupplierCost +
-      (pl.glOperatingExpenses ?? 0) +
-      (pl.glSalaryExpenses ?? 0) +
-      pl.totalCommissions +
-      pl.totalRefunds
+    ? pl.totalCost ??
+      pl.totalSupplierCost +
+        (pl.glOperatingExpenses ?? 0) +
+        (pl.glSalaryExpenses ?? 0) +
+        pl.totalCommissions
     : (kpis?.totalSupplierCost ?? 0);
   const totalIncome = pl
-    ? pl.totalSalesRevenue + pl.glOtherIncome
+    ? pl.netRevenue ??
+      pl.totalSalesRevenue + pl.glOtherIncome - pl.totalRefunds
     : (kpis?.totalRevenue ?? 0);
   const profit = pl ? pl.netProfit : (kpis?.grossProfit ?? 0);
   const receivables = kpis?.outstandingReceivables ?? 0;

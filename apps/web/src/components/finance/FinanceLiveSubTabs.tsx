@@ -403,21 +403,25 @@ export function DoubleEntryGlPanel({
     const byCat = new Map<string, number>();
     for (const j of journals) {
       for (const l of j.lines ?? []) {
+        const code = l.account?.code || '';
+        // Treat 4900-REFUNDS as contra-revenue regardless of legacy DB account type.
+        if (code === '4900-REFUNDS') {
+          ref += Number(l.debit || 0) - Number(l.credit || 0);
+          continue;
+        }
         if (l.account?.type === 'REVENUE') {
           inc += Number(l.credit || 0) - Number(l.debit || 0);
         }
         if (l.account?.type === 'EXPENSE') {
           const val = Number(l.debit || 0) - Number(l.credit || 0);
           exp += val;
-          const code = l.account?.code || '';
-          if (code === '4900-REFUNDS') ref += val;
-          else if (code === '5000-SALARY') sal += val;
+          if (code === '5000-SALARY') sal += val;
           const label = l.account?.name || 'Other Expense';
           byCat.set(label, (byCat.get(label) ?? 0) + val);
         }
       }
     }
-    const off = Math.max(0, exp - sal - ref);
+    const off = Math.max(0, exp - sal);
     const palette = ['#E2136E', '#2563eb', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4', '#64748b'];
     const breakdown = Array.from(byCat.entries())
       .filter(([, value]) => value > 0)
@@ -439,6 +443,8 @@ export function DoubleEntryGlPanel({
     };
   }, [journals]);
 
+  // invoiceCollected comes from cashAndBank.totalCollected (already net of refunds),
+  // so refunds are shown for visibility without double-deducting from income or expenses.
   const combinedIncome = invoiceCollected + totalIncome;
   const netCashPosition = combinedIncome - totalExpense;
 
@@ -446,8 +452,12 @@ export function DoubleEntryGlPanel({
     const q = ledgerSearch.trim().toLowerCase();
     return journals.filter((j) => {
       const desc = cleanLedgerDescription(j.description);
-      const hasExpenseLine = (j.lines ?? []).some((l) => l.account?.type === 'EXPENSE');
-      const hasRevenueLine = (j.lines ?? []).some((l) => l.account?.type === 'REVENUE');
+      const hasExpenseLine = (j.lines ?? []).some(
+        (l) => l.account?.type === 'EXPENSE' && l.account?.code !== '4900-REFUNDS',
+      );
+      const hasRevenueLine = (j.lines ?? []).some(
+        (l) => l.account?.type === 'REVENUE' && l.account?.code !== '4900-REFUNDS',
+      );
       if (ledgerKindFilter === 'EXPENSE' && !hasExpenseLine && !desc.toUpperCase().includes('[EXPENSE]')) {
         return false;
       }
@@ -507,8 +517,13 @@ export function DoubleEntryGlPanel({
               {combinedIncome.toLocaleString()}
             </div>
             <div className="mt-1 text-[11px] text-slate-500">
-              Invoice Collections: <strong>{invoiceCollected.toLocaleString()}</strong> • Other Income:{' '}
+              Invoice Collections (net): <strong>{invoiceCollected.toLocaleString()}</strong> • Other Income:{' '}
               <strong>{totalIncome.toLocaleString()}</strong>
+              {refundExpense > 0 ? (
+                <>
+                  {' '}• Refunded: <strong>{refundExpense.toLocaleString()}</strong>
+                </>
+              ) : null}
             </div>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -520,8 +535,7 @@ export function DoubleEntryGlPanel({
             </div>
             <div className="mt-1 text-[11px] text-slate-500">
               Office/Custom: <strong>{officeExpense.toLocaleString()}</strong> • Payroll:{' '}
-              <strong>{salaryExpense.toLocaleString()}</strong> • Refunds:{' '}
-              <strong>{refundExpense.toLocaleString()}</strong>
+              <strong>{salaryExpense.toLocaleString()}</strong>
             </div>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">

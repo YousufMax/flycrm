@@ -593,7 +593,7 @@ export function AppDashboardShell({
                   {activeLabel}
                 </h1>
                 <p className="mt-2 text-[13px] text-[color:var(--bjork-text-muted)]">
-                  {rangeLong} · {company.address || 'Jess Tower, Jessore'} • 10:00 AM – 8:00 PM
+                  {rangeLong}{company.address ? ` · ${company.address}` : ''} • 10:00 AM – 8:00 PM
                 </p>
               </div>
               <RangeControl value={range} onChange={changeRange} />

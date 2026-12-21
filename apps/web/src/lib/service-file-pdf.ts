@@ -187,7 +187,7 @@ export async function downloadServiceFile2CopyPdf(
         ? 'PARTIAL'
         : 'UNPAID';
   const barcodeVal = input.custodyBarcode || input.caseCode;
-  const branchLabel = input.branchName || 'Dhaka Head Office';
+  const branchLabel = input.branchName || 'Branch Not Assigned';
 
   const copies = [
     { badge: 'COPY 1 OF 2 — OFFICE COPY' },

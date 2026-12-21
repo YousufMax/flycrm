@@ -23,7 +23,7 @@ export const DEFAULT_COMPANY_SETTINGS: CompanySettings = {
   email: 'flyforeign.info@gmail.com',
   phone: '09696-709431',
   website: 'www.flyforeign.info',
-  address: 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+  address: '',
   logoUrl: null,
   footerText: '',
   termsEnabled: true,

@@ -22,12 +22,15 @@ interface StatementsPayload {
   profitAndLoss: {
     totalSalesRevenue: number;
     glOtherIncome: number;
+    grossRevenue?: number;
     totalSupplierCost: number;
     grossProfit: number;
     glOperatingExpenses: number;
     glSalaryExpenses?: number;
     totalCommissions: number;
     totalRefunds: number;
+    netRevenue?: number;
+    totalCost?: number;
     netProfit: number;
   };
   cashAndBank: {
@@ -40,6 +43,8 @@ interface StatementsPayload {
     branchCode: string;
     branchName: string;
     city: string;
+    isActive?: boolean;
+    isArchived?: boolean;
     caseCount: number;
     revenue: number;
     collected: number;
@@ -237,17 +242,22 @@ export function ProfitLossPanel() {
     return arr;
   }, [data, sort]);
 
-  const totalIncome = pl ? pl.totalSalesRevenue + pl.glOtherIncome : 0;
+  const grossRevenue = pl
+    ? pl.grossRevenue ?? pl.totalSalesRevenue + pl.glOtherIncome
+    : 0;
+  const totalRefunds = pl?.totalRefunds ?? 0;
+  const netRevenue = pl ? pl.netRevenue ?? grossRevenue - totalRefunds : 0;
   const salaryExpenses = pl?.glSalaryExpenses ?? 0;
+  // Refunds are contra-revenue and NEVER included in operating costs.
   const totalCost = pl
-    ? pl.totalSupplierCost +
-      pl.glOperatingExpenses +
-      salaryExpenses +
-      pl.totalCommissions +
-      pl.totalRefunds
+    ? pl.totalCost ??
+      pl.totalSupplierCost +
+        pl.glOperatingExpenses +
+        salaryExpenses +
+        pl.totalCommissions
     : 0;
   const netMargin =
-    totalIncome > 0 && pl ? (pl.netProfit / totalIncome) * 100 : null;
+    netRevenue > 0 && pl ? (pl.netProfit / netRevenue) * 100 : null;
   const collectionRate =
     cb && cb.totalInvoiced > 0
       ? Math.min(100, Math.max(0, (cb.totalCollected / cb.totalInvoiced) * 100))
@@ -279,13 +289,14 @@ export function ProfitLossPanel() {
     rows.push(['Profit & Loss', 'Amount']);
     rows.push(['Service sales', pl.totalSalesRevenue]);
     rows.push(['Other income', pl.glOtherIncome]);
-    rows.push(['Total income', totalIncome]);
-    rows.push(['Supplier & service cost', -pl.totalSupplierCost]);
-    rows.push(['Office & other cost', -pl.glOperatingExpenses]);
-    rows.push(['Staff salaries', -salaryExpenses]);
-    rows.push(['Employee commission', -pl.totalCommissions]);
-    rows.push(['Refunds', -pl.totalRefunds]);
-    rows.push(['Total cost', -totalCost]);
+    rows.push(['Gross income', grossRevenue]);
+    rows.push(['Less: Refunds', -totalRefunds]);
+    rows.push(['Net income', netRevenue]);
+    rows.push(['Supplier & service cost', pl.totalSupplierCost]);
+    rows.push(['Office & other cost', pl.glOperatingExpenses]);
+    rows.push(['Staff salaries', salaryExpenses]);
+    rows.push(['Employee commission', pl.totalCommissions]);
+    rows.push(['Total cost', totalCost]);
     rows.push(['Profit', pl.netProfit]);
     rows.push([]);
     rows.push(['Payments', 'Amount']);
@@ -293,9 +304,16 @@ export function ProfitLossPanel() {
     rows.push(['Received', cb.totalCollected]);
     rows.push(['Due', cb.outstandingReceivables]);
     rows.push([]);
-    rows.push(['Branch', 'Files', 'Income', 'Received', 'Due']);
+    rows.push(['Branch', 'Status', 'Files', 'Income', 'Received', 'Due']);
     for (const b of sortedBranches) {
-      rows.push([b.branchName, b.caseCount, b.revenue, b.collected, b.outstandingDue]);
+      rows.push([
+        b.branchName,
+        b.branchId === '__UNASSIGNED__' ? 'Unassigned' : b.isArchived ? 'Archived' : 'Active',
+        b.caseCount,
+        b.revenue,
+        b.collected,
+        b.outstandingDue,
+      ]);
     }
     const csv = '\uFEFF' + rows.map((r) => r.map(esc).join(',')).join('\r\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -484,20 +502,21 @@ export function ProfitLossPanel() {
                 <div className="mt-1 divide-y divide-slate-50">
                   <PnlRow label="Service sales" amount={pl.totalSalesRevenue} />
                   <PnlRow label="Other income" amount={pl.glOtherIncome} />
+                  <PnlRow label="Gross income" amount={grossRevenue} />
+                  <PnlRow label="Less: Refunds" amount={totalRefunds > 0 ? -totalRefunds : 0} />
                 </div>
-                <PnlTotal label="Total income" value={totalIncome} />
+                <PnlTotal label="Net income" value={netRevenue} />
               </div>
 
               <div className="mt-5">
                 <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-slate-400">Cost</div>
                 <div className="mt-1 divide-y divide-slate-50">
-                  <PnlRow label="Supplier & service cost" amount={-pl.totalSupplierCost} />
-                  <PnlRow label="Office & other cost" amount={-pl.glOperatingExpenses} />
-                  <PnlRow label="Staff salaries" amount={-salaryExpenses} />
-                  <PnlRow label="Employee commission" amount={-pl.totalCommissions} />
-                  <PnlRow label="Refunds" amount={-pl.totalRefunds} />
+                  <PnlRow label="Supplier & service cost" amount={pl.totalSupplierCost} />
+                  <PnlRow label="Office & other cost" amount={pl.glOperatingExpenses} />
+                  <PnlRow label="Staff salaries" amount={salaryExpenses} />
+                  <PnlRow label="Employee commission" amount={pl.totalCommissions} />
                 </div>
-                <PnlTotal label="Total cost" value={-totalCost} />
+                <PnlTotal label="Total cost" value={totalCost} />
               </div>
 
               <div
@@ -607,7 +626,14 @@ export function ProfitLossPanel() {
                             {initialsOf(b.branchName)}
                           </span>
                           <div className="min-w-0">
-                            <div className="max-w-[280px] truncate text-[12px] font-semibold text-slate-900" title={b.branchName}>{b.branchName}</div>
+                            <div className="flex items-center gap-1.5">
+                              <div className="max-w-[280px] truncate text-[12px] font-semibold text-slate-900" title={b.branchName}>{b.branchName}</div>
+                              {b.isArchived && (
+                                <span className="shrink-0 rounded-full bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-amber-700 ring-1 ring-amber-200">
+                                  {b.branchId === '__UNASSIGNED__' ? 'Unassigned' : 'Archived'}
+                                </span>
+                              )}
+                            </div>
                             <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-slate-400">
                               <span className="font-mono">{b.branchCode}</span>
                               {b.city ? <><span className="text-slate-300">•</span><span>{b.city}</span></> : null}

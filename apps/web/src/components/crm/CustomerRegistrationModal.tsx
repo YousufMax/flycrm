@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -20,9 +20,17 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import {
+  findCountryByNameOrCode,
+  validatePhoneForCountry,
+} from '@fly-foreign/shared';
 import { AddressPairFields } from './AddressPairFields';
 import { ApplicantCountSelector } from './ApplicantCountSelector';
 import { CustomerPhotoCapture } from './CustomerPhotoCapture';
+import {
+  CountryPhoneInput,
+  SearchableCountrySelect,
+} from '../ui/country-phone-input';
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
@@ -170,7 +178,7 @@ export function CustomerRegistrationModal({
   const [entryMode, setEntryMode] = useState<'NEW' | 'EXISTING'>(initialMode);
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [categories, setCategories] = useState<ConfigCategory[]>([]);
-  const [branches, setBranches] = useState<Array<{ id: string; code: string; name: string; city: string; isActive?: boolean }>>([]);
+  const [branches, setBranches] = useState<Array<{ id: string; code: string; name: string; country?: string; city: string; isActive?: boolean }>>([]);
   const [assignedBranchId, setAssignedBranchId] = useState<string>('');
 
   // Existing customer search state
@@ -201,6 +209,8 @@ export function CustomerRegistrationModal({
   const [nationality, setNationality] = useState('Bangladeshi');
   const [passportNumber, setPassportNumber] = useState('');
 
+  const [mobileCountryIso, setMobileCountryIso] = useState('BD');
+  const [whatsappCountryIso, setWhatsappCountryIso] = useState('BD');
   const [countryCode, setCountryCode] = useState('+880');
   const [phone, setPhone] = useState('');
   const [whatsappSame, setWhatsappSame] = useState(true);
@@ -277,10 +287,46 @@ export function CustomerRegistrationModal({
 
   useEffect(() => {
     if (whatsappSame) {
+      setWhatsappCountryIso(mobileCountryIso);
       setWhatsappCountryCode(countryCode);
       setWhatsappNumber(phone);
     }
-  }, [whatsappSame, countryCode, phone]);
+  }, [whatsappSame, mobileCountryIso, countryCode, phone]);
+
+  // Authoritative Branch Country -> Client Country & Phone Code sync (modal)
+  const selectedModalBranch = useMemo(
+    () => branches.find((b) => b.id === assignedBranchId) ?? null,
+    [branches, assignedBranchId],
+  );
+  const selectedModalBranchCountry = useMemo(
+    () => findCountryByNameOrCode(selectedModalBranch?.country),
+    [selectedModalBranch?.country],
+  );
+  const modalBranchCountryMissing = Boolean(
+    selectedModalBranch && !selectedModalBranchCountry,
+  );
+  const syncedModalBranchRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!open || !selectedModalBranch || !selectedModalBranchCountry) return;
+    if (syncedModalBranchRef.current === selectedModalBranch.id) return;
+    syncedModalBranchRef.current = selectedModalBranch.id;
+    setCountry(selectedModalBranchCountry.name);
+    setNationality(selectedModalBranchCountry.nationality);
+    setMobileCountryIso(selectedModalBranchCountry.code);
+    setCountryCode(selectedModalBranchCountry.dialCode);
+    setEmergencyCountryCode(selectedModalBranchCountry.dialCode);
+    if (whatsappSame) {
+      setWhatsappCountryIso(selectedModalBranchCountry.code);
+      setWhatsappCountryCode(selectedModalBranchCountry.dialCode);
+    }
+  }, [open, selectedModalBranch, selectedModalBranchCountry, whatsappSame]);
+
+  const modalPhoneWarning = useMemo(() => {
+    if (!phone.trim() || !selectedModalBranchCountry) return null;
+    const check = validatePhoneForCountry(phone, mobileCountryIso);
+    return check.valid ? null : check.error ?? 'Phone number does not match the selected country code.';
+  }, [phone, mobileCountryIso, selectedModalBranchCountry]);
 
   useEffect(() => {
     if (!open) return;
@@ -288,7 +334,17 @@ export function CustomerRegistrationModal({
     setStep(1);
     setError(null);
     setDuplicateMatches([]);
+    setConfirmedCustomer(null);
+    submitLockRef.current = false;
   }, [open, initialMode]);
+
+  const submitLockRef = useRef(false);
+  const [confirmedCustomer, setConfirmedCustomer] = useState<{
+    customerId: string;
+    customerCode: string;
+    fullName: string;
+    orderCode?: string | null;
+  } | null>(null);
 
   const handleApplicantCountChange = (count: number) => {
     const safe = Math.min(20, Math.max(2, count));
@@ -446,6 +502,7 @@ export function CustomerRegistrationModal({
   };
 
   const handleSubmitNewCustomer = async (forceCreate = false) => {
+    if (submitLockRef.current) return;
     setError(null);
     if (!firstName.trim() || !lastName.trim()) {
       setStep(1);
@@ -473,6 +530,7 @@ export function CustomerRegistrationModal({
         }
       }
     }
+    submitLockRef.current = true;
 
     setSubmitting(true);
     try {
@@ -598,7 +656,15 @@ export function CustomerRegistrationModal({
       }
 
       const createdId = data.customer?.id;
+      const createdCode = data.customer?.customerCode;
       const orderId = data.order?.id;
+
+      if (!createdId || !createdCode) {
+        setError(
+          'Customer record was not confirmed by the server. Please check the CRM list before retrying.',
+        );
+        return;
+      }
 
       if (createdId && photoDataUrl && canCapturePhoto) {
         await fetch(`${API_BASE}/operations/customers/${createdId}/photo`, {
@@ -631,11 +697,17 @@ export function CustomerRegistrationModal({
       }
 
       onSuccess(
-        `Registered ${data.customer?.fullName} (${data.customer?.customerCode})${data.order?.orderCode ? ` • Order ${data.order.orderCode}` : ''}`,
+        `Registered ${data.customer?.fullName} (${createdCode})${data.order?.orderCode ? ` • Order ${data.order.orderCode}` : ''}`,
         createdId,
       );
-      onClose();
+      setConfirmedCustomer({
+        customerId: createdId,
+        customerCode: createdCode,
+        fullName: data.customer?.fullName ?? fullName,
+        orderCode: data.order?.orderCode ?? null,
+      });
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   };
@@ -681,6 +753,45 @@ export function CustomerRegistrationModal({
   };
 
   if (!open) return null;
+
+  if (confirmedCustomer) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+        <div className="w-full max-w-md rounded-2xl border border-emerald-200 bg-white p-6 text-center shadow-xl sm:p-8">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+            <CheckCircle2 className="h-8 w-8" />
+          </div>
+          <h2 className="mt-4 text-2xl font-extrabold tracking-tight text-slate-900">
+            Thank You!
+          </h2>
+          <p className="mt-2 text-sm text-slate-600">
+            Your registration has been completed successfully.
+          </p>
+          <div className="mt-5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3.5">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+              Customer ID
+            </div>
+            <div className="mt-1 break-all font-mono text-xl font-extrabold text-slate-900">
+              {confirmedCustomer.customerCode}
+            </div>
+            <div className="mt-1 text-xs font-medium text-slate-600">
+              {confirmedCustomer.fullName}
+            </div>
+          </div>
+          <p className="mt-4 text-xs font-medium text-slate-500">
+            Your information has been successfully saved.
+          </p>
+          <button
+            type="button"
+            onClick={onClose}
+            className="mt-6 inline-flex h-10 w-full items-center justify-center rounded-xl bg-[#E2136E] px-5 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f]"
+          >
+            Done
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   const renderDocUploadGrid = (
     boxKey: string,
@@ -1235,25 +1346,26 @@ export function CustomerRegistrationModal({
                     <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-3">
                       <div>
                         <label className={labelCls}>Primary Phone Number *</label>
-                        <div className="flex gap-1.5">
-                          <select
-                            value={countryCode}
-                            onChange={(e) => setCountryCode(e.target.value)}
-                            className="h-10 w-28 shrink-0 rounded-xl border border-slate-200 bg-white px-2 text-xs"
-                          >
-                            {COUNTRY_CODES.map((c) => (
-                              <option key={c.code} value={c.code}>
-                                {c.flag} {c.code}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            value={phone}
-                            onChange={(e) => setPhone(e.target.value)}
-                            placeholder="01XXXXXXXXX"
-                            className={inputCls}
-                          />
-                        </div>
+                        <CountryPhoneInput
+                          countryCode={mobileCountryIso}
+                          onCountryChange={(c) => {
+                            setMobileCountryIso(c.code);
+                            setCountryCode(c.dialCode);
+                          }}
+                          value={phone}
+                          onChange={setPhone}
+                          required
+                        />
+                        {modalBranchCountryMissing && (
+                          <p className="mt-1 text-[10.5px] font-semibold text-amber-700">
+                            Selected branch has no valid country configured. Set it in Organization → Branches.
+                          </p>
+                        )}
+                        {modalPhoneWarning && (
+                          <p className="mt-1 text-[10.5px] font-semibold text-rose-600">
+                            {modalPhoneWarning}
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label className={labelCls}>Same WhatsApp Number?</label>
@@ -1278,27 +1390,16 @@ export function CustomerRegistrationModal({
                       </div>
                       <div>
                         <label className={labelCls}>WhatsApp Number</label>
-                        <div className="flex gap-1.5">
-                          <select
-                            disabled={whatsappSame}
-                            value={whatsappCountryCode}
-                            onChange={(e) => setWhatsappCountryCode(e.target.value)}
-                            className="h-10 w-28 shrink-0 rounded-xl border border-slate-200 bg-white px-2 text-xs disabled:bg-slate-100"
-                          >
-                            {COUNTRY_CODES.map((c) => (
-                              <option key={c.code} value={c.code}>
-                                {c.flag} {c.code}
-                              </option>
-                            ))}
-                          </select>
-                          <input
-                            disabled={whatsappSame}
-                            value={whatsappNumber}
-                            onChange={(e) => setWhatsappNumber(e.target.value)}
-                            placeholder="WhatsApp"
-                            className={`${inputCls} disabled:bg-slate-100`}
-                          />
-                        </div>
+                        <CountryPhoneInput
+                          countryCode={whatsappCountryIso}
+                          onCountryChange={(c) => {
+                            setWhatsappCountryIso(c.code);
+                            setWhatsappCountryCode(c.dialCode);
+                          }}
+                          value={whatsappNumber}
+                          onChange={setWhatsappNumber}
+                          disabled={whatsappSame}
+                        />
                       </div>
                       <div>
                         <label className={labelCls}>Email Address</label>
@@ -1312,10 +1413,9 @@ export function CustomerRegistrationModal({
                       </div>
                       <div>
                         <label className={labelCls}>Country</label>
-                        <input
+                        <SearchableCountrySelect
                           value={country}
-                          onChange={(e) => setCountry(e.target.value)}
-                          className={inputCls}
+                          onChange={(name) => setCountry(name)}
                         />
                       </div>
                       <div>

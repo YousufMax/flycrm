@@ -1548,10 +1548,8 @@ export default function FinancePage() {
                     destination: printInv.serviceCase.destination ?? 'Global',
                     branchName: invBranch?.name || 'Head Office',
                     branchCode: invBranch?.code || 'HQ',
-                    branchAddress:
-                      invBranch?.address ||
-                      'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
-                    branchPhone: invBranch?.phone || '09696-709431',
+                    branchAddress: invBranch?.address || company.address || '',
+                    branchPhone: invBranch?.phone || company.phone || '',
                   });
                 }}
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
@@ -1631,12 +1629,10 @@ export default function FinancePage() {
                         {invBranch?.code ? ` (${invBranch.code})` : ''}
                       </div>
                       <div className="text-[10.5px] text-slate-500">
-                        {company.address ||
-                          invBranch?.address ||
-                          'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'}
-                        {company.phone || invBranch?.phone
-                          ? ` • Tel: ${company.phone || invBranch?.phone}`
-                          : ' • Tel: 09696-709431'}
+                        {invBranch?.address || company.address || ''}
+                        {invBranch?.phone || company.phone
+                          ? ` • Tel: ${invBranch?.phone || company.phone}`
+                          : ''}
                       </div>
                     </div>
                     <div className="flex flex-col items-end text-right">

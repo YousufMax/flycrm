@@ -1,5 +1,9 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
-import { UserCategory } from '@fly-foreign/shared';
+import {
+  UserCategory,
+  findCountryByNameOrCode,
+  validatePhoneForCountry,
+} from '@fly-foreign/shared';
 import { OperationsService } from './operations.service';
 
 describe('OperationsService (Part 01 Customer & Applicant Management)', () => {
@@ -152,5 +156,60 @@ describe('OperationsService (Part 01 Customer & Applicant Management)', () => {
     await expect(
       service.deleteApplicant('tenant-1', 'user-1', 'cus-1', 'apl-linked'),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it('auto-populates country and dial code from assigned branch country without guessing when missing', async () => {
+    const tx = makePrisma();
+    tx.customer.create.mockImplementation(async ({ data }: any) => ({
+      id: 'cus-my',
+      ...data,
+    }));
+    tx.applicant.create.mockImplementation(async ({ data }: any) => ({
+      id: 'apl-my',
+      ...data,
+    }));
+    prismaRef = makePrisma({
+      tx,
+      branch: {
+        findFirst: jest.fn().mockResolvedValue({
+          id: 'branch-my',
+          companyId: 'comp-1',
+          country: 'Malaysia',
+        }),
+      },
+    });
+    const service = new OperationsService(prismaRef, mockAudit);
+
+    const res = await service.createOrFindCustomer('tenant-1', 'user-1', {
+      fullName: 'Aiman Hakim',
+      phone: '123456789',
+      assignedBranchId: 'branch-my',
+    });
+
+    expect(res.customer.country).toBe('Malaysia');
+    expect(res.customer.countryCode).toBe('+60');
+    expect(res.customer.whatsappCountryCode).toBe('+60');
+    expect(res.customer.emergencyCountryCode).toBe('+60');
+  });
+
+  it('resolves branch countries, shared +1 dial codes, aliases, and rejects missing countries', () => {
+    expect(findCountryByNameOrCode('Malaysia')?.dialCode).toBe('+60');
+    expect(findCountryByNameOrCode('United States')?.code).toBe('US');
+    expect(findCountryByNameOrCode('United States')?.dialCode).toBe('+1');
+    expect(findCountryByNameOrCode('Canada')?.code).toBe('CA');
+    expect(findCountryByNameOrCode('Canada')?.dialCode).toBe('+1');
+    expect(findCountryByNameOrCode('USA')?.code).toBe('US');
+    expect(findCountryByNameOrCode('UK')?.code).toBe('GB');
+    expect(findCountryByNameOrCode('United Kingdom')?.dialCode).toBe('+44');
+    expect(findCountryByNameOrCode('Saudi Arabia')?.dialCode).toBe('+966');
+    expect(findCountryByNameOrCode('Bangladesh')?.dialCode).toBe('+880');
+    expect(findCountryByNameOrCode('')).toBeNull();
+    expect(findCountryByNameOrCode('   ')).toBeNull();
+    expect(findCountryByNameOrCode('Unknownland')).toBeNull();
+
+    expect(validatePhoneForCountry('123456789', 'MY').valid).toBe(true);
+    expect(validatePhoneForCountry('123456789', 'MY').e164).toBe('+60123456789');
+    expect(validatePhoneForCountry('12345', 'US').valid).toBe(false);
+    expect(validatePhoneForCountry('2025550147', 'US').e164).toBe('+12025550147');
   });
 });

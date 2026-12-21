@@ -2,6 +2,7 @@ import { BadRequestException } from '@nestjs/common';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { calculateNetPayrollItem, FinanceService } from './finance.service';
+import { computeProfitAndLossSummary } from './pnl.util';
 
 describe('FinanceService & Payroll Calculation', () => {
   const mockPrisma = {
@@ -84,5 +85,124 @@ describe('FinanceService & Payroll Calculation', () => {
     });
     expect(unqualified.performanceAllowance.toFixed(2)).toBe('0.00');
     expect(unqualified.netPayable.toFixed(2)).toBe('20000.00');
+  });
+});
+
+describe('computeProfitAndLossSummary (Refund Accounting Scenarios A-E)', () => {
+  it('Scenario A: full refund of recognized revenue with zero cost gives 0 profit', () => {
+    const res = computeProfitAndLossSummary({
+      cases: [{ sellingPrice: 45000, supplierCost: 0 }],
+      creditNotes: [{ kind: 'REFUND', amount: 45000 }],
+      journals: [
+        {
+          lines: [
+            { debit: 45000, credit: 0, account: { code: '4900-REFUNDS', type: 'EXPENSE' } },
+            { debit: 0, credit: 45000, account: { code: '1010-CASH', type: 'ASSET' } },
+          ],
+        },
+      ],
+      commissions: [],
+    });
+
+    expect(res.grossRevenue).toBe(45000);
+    expect(res.totalRefunds).toBe(45000);
+    expect(res.netRevenue).toBe(0);
+    expect(res.totalCost).toBe(0);
+    expect(res.netProfit).toBe(0);
+  });
+
+  it('Scenario B: full refund with actual business cost preserves loss of -15,000', () => {
+    const res = computeProfitAndLossSummary({
+      cases: [{ sellingPrice: 45000, supplierCost: 15000 }],
+      creditNotes: [{ kind: 'REFUND', amount: 45000 }],
+      journals: [],
+      commissions: [],
+    });
+
+    expect(res.netRevenue).toBe(0);
+    expect(res.totalCost).toBe(15000);
+    expect(res.netProfit).toBe(-15000);
+  });
+
+  it('Scenario C: customer advance refund (no recognized revenue) creates zero operating expense', () => {
+    const res = computeProfitAndLossSummary({
+      cases: [],
+      creditNotes: [],
+      journals: [
+        {
+          lines: [
+            { debit: 45000, credit: 0, account: { code: '4900-REFUNDS', type: 'REVENUE' } },
+            { debit: 0, credit: 45000, account: { code: '1010-CASH', type: 'ASSET' } },
+          ],
+        },
+      ],
+      commissions: [],
+    });
+
+    expect(res.totalSalesRevenue).toBe(0);
+    expect(res.glOtherIncome).toBe(0);
+    expect(res.totalCost).toBe(0);
+    expect(res.netProfit).toBe(0);
+  });
+
+  it('Scenario D: partial refund leaves net revenue 25,000 and profit 15,000', () => {
+    const res = computeProfitAndLossSummary({
+      cases: [{ sellingPrice: 45000, supplierCost: 10000 }],
+      creditNotes: [{ kind: 'REFUND', amount: 20000 }],
+      journals: [],
+      commissions: [],
+    });
+
+    expect(res.grossRevenue).toBe(45000);
+    expect(res.totalRefunds).toBe(20000);
+    expect(res.netRevenue).toBe(25000);
+    expect(res.totalCost).toBe(10000);
+    expect(res.netProfit).toBe(15000);
+  });
+
+  it('Scenario E: full refund with non-recoverable cost 45,000 yields loss -45,000', () => {
+    const res = computeProfitAndLossSummary({
+      cases: [{ sellingPrice: 45000, supplierCost: 45000 }],
+      creditNotes: [{ kind: 'REFUND', amount: 45000 }],
+      journals: [],
+      commissions: [],
+    });
+
+    expect(res.grossRevenue).toBe(45000);
+    expect(res.totalRefunds).toBe(45000);
+    expect(res.netRevenue).toBe(0);
+    expect(res.totalCost).toBe(45000);
+    expect(res.netProfit).toBe(-45000);
+  });
+
+  it('ignores non-REFUND credit notes and excludes 4900-REFUNDS & 5000-COMMISSION from GL totals', () => {
+    const res = computeProfitAndLossSummary({
+      cases: [{ sellingPrice: 50000, supplierCost: 10000 }],
+      creditNotes: [
+        { kind: 'CREDIT_NOTE', amount: 5000 },
+        { kind: 'REFUND', amount: 8000 },
+      ],
+      journals: [
+        {
+          lines: [
+            { debit: 0, credit: 2000, account: { code: '4000-FEE', type: 'REVENUE' } },
+            { debit: 3000, credit: 0, account: { code: '5000-RENT', type: 'EXPENSE' } },
+            { debit: 12000, credit: 0, account: { code: '5000-SALARY', type: 'EXPENSE' } },
+            { debit: 4000, credit: 0, account: { code: '5000-COMMISSION', type: 'EXPENSE' } },
+            { debit: 8000, credit: 0, account: { code: '4900-REFUNDS', type: 'EXPENSE' } },
+          ],
+        },
+      ],
+      commissions: [{ commissionAmt: 4000 }],
+    });
+
+    expect(res.grossRevenue).toBe(52000);
+    expect(res.totalRefunds).toBe(8000);
+    expect(res.netRevenue).toBe(44000);
+    expect(res.glOperatingExpenses).toBe(3000);
+    expect(res.glSalaryExpenses).toBe(12000);
+    expect(res.totalCommissions).toBe(4000);
+    expect(res.totalCost).toBe(29000);
+    expect(res.netProfit).toBe(15000);
   });
 });

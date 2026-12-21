@@ -982,11 +982,6 @@ export default function EmployeeDirectoryPage() {
                 selectable
                 selected={selectedIds.includes(emp.id)}
                 onSelectChange={() => toggleSelect(emp.id)}
-                performance={{
-                  overallScore: 100,
-                  attendanceRate: 100,
-                  targetCompletion: 100,
-                }}
                 actionLabel="Manage & View Full Profile"
                 onAction={() => openProfile(emp.id)}
               />
@@ -1184,11 +1179,6 @@ export default function EmployeeDirectoryPage() {
                                 selectedProfile.documents?.find((d) => d.documentType === 'PERSONAL_PHOTO')
                                   ?.id
                               }
-                              performance={{
-                                overallScore: 100,
-                                attendanceRate: 100,
-                                targetCompletion: 100,
-                              }}
                               actionLabel={editMode ? 'Cancel Editing' : 'Edit Profile Details'}
                               onAction={() => setEditMode((v) => !v)}
                             />
@@ -1502,16 +1492,8 @@ export default function EmployeeDirectoryPage() {
                               Allowances &amp; Benefits (Total: {selectedProfile.currency}{' '}
                               {Number(selectedProfile.allowancesTotal).toLocaleString()})
                             </h4>
-                            <div className="grid gap-2 sm:grid-cols-4">
-                              <select
-                                value={allowKind}
-                                onChange={(e) => setAllowKind(e.target.value as typeof allowKind)}
-                                className={selectCls}
-                              >
-                                <option value="ALLOWANCE">Allowance</option>
-                                <option value="OTHER_BENEFIT">Other Benefit</option>
-                              </select>
-                              <Input placeholder="Title" value={allowTitle} onChange={(e) => setAllowTitle(e.target.value)} className={inputCls} />
+                            <div className="grid gap-2 sm:grid-cols-3">
+                              <Input placeholder="Allowance Title" value={allowTitle} onChange={(e) => setAllowTitle(e.target.value)} className={inputCls} />
                               <Input placeholder="Amount" value={allowAmount} onChange={(e) => setAllowAmount(e.target.value)} className={inputCls} />
                               <button
                                 type="button"
@@ -1519,13 +1501,13 @@ export default function EmployeeDirectoryPage() {
                                   apiAction(
                                     `/employees/${selectedProfile.id}/allowances`,
                                     'POST',
-                                    { kind: allowKind, title: allowTitle, amount: allowAmount, currency: selectedProfile.currency, frequency: 'MONTHLY' },
+                                    { kind: 'ALLOWANCE', title: allowTitle, amount: allowAmount, currency: selectedProfile.currency, frequency: 'MONTHLY' },
                                     'Allowance added.',
                                   )
                                 }
                                 className={primaryBtnCls}
                               >
-                                Add Benefit
+                                Add Allowance
                               </button>
                             </div>
                             {selectedProfile.allowances.map((a) => (
@@ -1542,49 +1524,6 @@ export default function EmployeeDirectoryPage() {
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
-                              </div>
-                            ))}
-                          </div>
-
-                          {/* Benefit Claims */}
-                          <div className="space-y-2 rounded-2xl border border-slate-200 p-4">
-                            <h4 className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
-                              <FileCheck2 className="h-4 w-4 text-[#E2136E]" />
-                              Salary &amp; Benefits Claims ({selectedProfile.claimCycleDays}-Day Policy)
-                            </h4>
-                            <div className="grid gap-2 sm:grid-cols-4">
-                              <Input type="date" value={claimStart} onChange={(e) => setClaimStart(e.target.value)} className={inputCls} />
-                              <Input type="date" value={claimEnd} onChange={(e) => setClaimEnd(e.target.value)} className={inputCls} />
-                              <Input placeholder="Amount" value={claimAmt} onChange={(e) => setClaimAmt(e.target.value)} className={inputCls} />
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  apiAction(
-                                    `/employees/${selectedProfile.id}/claims`,
-                                    'POST',
-                                    { periodStart: claimStart, periodEnd: claimEnd, amount: claimAmt, currency: selectedProfile.currency },
-                                    'Claim submitted.',
-                                  )
-                                }
-                                className={primaryBtnCls}
-                              >
-                                Submit Claim
-                              </button>
-                            </div>
-                            {selectedProfile.benefitClaims.map((cl) => (
-                              <div key={cl.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs">
-                                <span>
-                                  {cl.periodStart.slice(0, 10)} → {cl.periodEnd.slice(0, 10)} • <strong>{cl.currency} {Number(cl.amount).toLocaleString()}</strong> ({cl.status})
-                                </span>
-                                {cl.status !== 'PAID' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => apiAction(`/employees/claims/${cl.id}`, 'PATCH', { status: 'PAID' }, 'Marked PAID.')}
-                                    className="rounded-md bg-emerald-600 px-2.5 py-1 text-[10px] font-semibold text-white"
-                                  >
-                                    Mark Paid
-                                  </button>
-                                )}
                               </div>
                             ))}
                           </div>

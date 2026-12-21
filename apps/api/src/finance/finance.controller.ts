@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   ForbiddenException,
@@ -31,6 +32,7 @@ import {
   buildPayrollItemPayload,
   isEmployeeEligibleForPayrollMonth,
 } from './payroll.util';
+import { computeProfitAndLossSummary } from './pnl.util';
 
 @ApiTags('Finance, Invoicing, Payroll & Commissions')
 @ApiBearerAuth()
@@ -716,6 +718,20 @@ export class FinanceController {
           },
           data: { branchId: body.branchId },
         });
+        // Keep linked credit notes/refunds aligned with the case's new branch.
+        const caseInvoices = await tx.invoice.findMany({
+          where: { serviceCaseId: existing.serviceCaseId, tenantId: req.user.tenantId },
+          select: { id: true },
+        });
+        if (caseInvoices.length > 0) {
+          await tx.creditNote.updateMany({
+            where: {
+              tenantId: req.user.tenantId,
+              invoiceId: { in: caseInvoices.map((i) => i.id) },
+            },
+            data: { branchId: body.branchId },
+          });
+        }
       }
 
       // Sync parent ServiceCase pricing & advancePayment if this is the MAIN invoice
@@ -1771,7 +1787,8 @@ export class FinanceController {
           companyId: invoice.companyId,
           code: '4900-REFUNDS',
           name: 'Sales Refunds & Credit Notes',
-          type: 'EXPENSE',
+          // Contra-revenue account (reduces revenue, NOT an operating expense)
+          type: 'REVENUE',
         },
       }),
       this.prisma.account.upsert({
@@ -1818,6 +1835,24 @@ export class FinanceController {
       if (kind !== 'REFUND' && amt.gt(freshInvoice.totalAmount)) {
         throw new BadRequestException(
           `Credit note amount (${amt.toFixed(2)}) cannot exceed invoice total (${freshInvoice.totalAmount.toFixed(2)}).`,
+        );
+      }
+
+      // Guard against accidental double-clicks creating duplicate partial refunds/credit notes.
+      const recentDuplicate = await tx.creditNote.findFirst({
+        where: {
+          tenantId: req.user.tenantId,
+          invoiceId: freshInvoice.id,
+          kind,
+          amount: amt,
+          reason: body.reason.trim(),
+          createdAt: { gte: new Date(Date.now() - 10_000) },
+        },
+        select: { creditNoteNumber: true },
+      });
+      if (recentDuplicate) {
+        throw new ConflictException(
+          `Duplicate ${kind} detected (${recentDuplicate.creditNoteNumber}). Please wait a moment and refresh before retrying.`,
         );
       }
 
@@ -1887,28 +1922,67 @@ export class FinanceController {
               });
             }
           } else if (invoice.invoiceType === 'MAIN') {
+            // Tax is collected on behalf of the government, so exclude tax from sales revenue/profit.
+            const preTaxNet = Prisma.Decimal.max(
+              new Prisma.Decimal(0),
+              nextTotal.sub(freshInvoice.taxAmount),
+            );
             await tx.serviceCase.update({
               where: { id: sc.id },
               data: {
-                sellingPrice: nextTotal,
-                profitAmount: nextTotal.sub(sc.supplierCost),
+                sellingPrice: preTaxNet,
+                profitAmount: preTaxNet.sub(sc.supplierCost),
               },
             });
           }
         }
       }
 
-      return { creditNote: cn, invoice: updatedInvoice };
+      const entryNumber = `JE-${Date.now()}-${randomBytes(2).toString('hex').toUpperCase()}`;
+      const journalEntry = await tx.journalEntry.create({
+        data: {
+          tenantId: req.user.tenantId,
+          companyId: freshInvoice.companyId,
+          entryNumber,
+          entryDate: new Date(new Date().toISOString().slice(0, 10)),
+          description: `[${kind}] ${cnNum} on ${freshInvoice.invoiceNumber} — ${body.reason.trim()}`,
+          status: 'POSTED',
+          createdById: req.user.userId,
+          lines: {
+            create: [
+              {
+                accountId: refundAcc.id,
+                debit: amt,
+                credit: new Prisma.Decimal(0),
+                currency: 'BDT',
+                exchangeRate: new Prisma.Decimal(1),
+              },
+              {
+                accountId: creditAcc.id,
+                debit: new Prisma.Decimal(0),
+                credit: amt,
+                currency: 'BDT',
+                exchangeRate: new Prisma.Decimal(1),
+              },
+            ],
+          },
+        },
+        include: { lines: true },
+      });
+
+      return { creditNote: cn, invoice: updatedInvoice, journalEntry };
     });
 
-    await this.financeService.postJournalEntry(req.user.tenantId, req.user.userId, {
-      companyId: invoice.companyId,
-      entryDate: new Date().toISOString().slice(0, 10),
-      description: `[${kind}] ${cnNum} on ${invoice.invoiceNumber} — ${body.reason.trim()}`,
-      lines: [
-        { accountId: refundAcc.id, debit: amt.toString(), credit: '0' },
-        { accountId: creditAcc.id, debit: '0', credit: amt.toString() },
-      ],
+    await this.auditService.log({
+      tenantId: req.user.tenantId,
+      actorId: req.user.userId,
+      action: 'JOURNAL_POSTED',
+      entityType: 'JournalEntry',
+      entityId: result.journalEntry.id,
+      afterJson: {
+        entryNumber: result.journalEntry.entryNumber,
+        totalDebit: amt.toFixed(4),
+      },
     });
 
     await this.auditService.log({
@@ -1940,7 +2014,7 @@ export class FinanceController {
           }
         : undefined;
 
-    const [branches, cases, invoices, payments, creditNotes, journals, commissions] =
+    const [branches, cases, invoices, payments, rawCreditNotes, cancelledInvoices, journals, commissions] =
       await Promise.all([
         this.prisma.branch.findMany({
           where: {
@@ -1951,13 +2025,9 @@ export class FinanceController {
         this.prisma.serviceCase.findMany({
           where: {
             tenantId: req.user.tenantId,
-            status: { notIn: ['CANCELLED', 'REFUNDED'] },
-            NOT: {
-              invoices: {
-                some: { status: 'REFUNDED' },
-                none: { status: { not: 'REFUNDED' }, isCancelled: false },
-              },
-            },
+            // Preserve recognized revenue & genuine non-recoverable supplier costs
+            // for refunded cases so refunds are deducted once as contra-revenue.
+            status: { notIn: ['CANCELLED'] },
             ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
             ...(dateFilter ? { createdAt: dateFilter } : {}),
           },
@@ -1976,7 +2046,8 @@ export class FinanceController {
             tenantId: req.user.tenantId,
             invoice: {
               isCancelled: false,
-              status: { not: 'REFUNDED' },
+              // Keep payments from REFUNDED invoices so cash refunds subtract once
+              // below (avoiding negative method totals and fake unlogged collections).
               ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
             },
             ...(dateFilter ? { receivedAt: dateFilter } : {}),
@@ -1989,11 +2060,18 @@ export class FinanceController {
             ...(dateFilter ? { createdAt: dateFilter } : {}),
           },
         }),
+        this.prisma.invoice.findMany({
+          where: {
+            tenantId: req.user.tenantId,
+            serviceCase: { status: 'CANCELLED' },
+          },
+          select: { id: true },
+        }),
         this.prisma.journalEntry.findMany({
           where: {
             tenantId: req.user.tenantId,
             status: 'POSTED',
-            ...(dateFilter ? { createdAt: dateFilter } : {}),
+            ...(dateFilter ? { entryDate: dateFilter } : {}),
           },
           include: { lines: { include: { account: true } } },
         }),
@@ -2026,6 +2104,12 @@ export class FinanceController {
           include: { serviceCase: { select: { branchId: true } } },
         }),
       ]);
+
+    // Exclude credit notes/refunds belonging to CANCELLED cases (whose revenue is excluded).
+    const cancelledInvoiceIds = new Set(cancelledInvoices.map((i) => i.id));
+    const creditNotes = rawCreditNotes.filter(
+      (cn) => !cancelledInvoiceIds.has(cn.invoiceId),
+    );
 
     const methodTotals: Record<string, number> = {
       CASH: 0,
@@ -2078,33 +2162,13 @@ export class FinanceController {
       }
     }
 
-    let glOtherIncome = 0;
-    let glOperatingExpenses = 0;
-    let glSalaryExpenses = 0;
-    for (const j of journals) {
-      for (const l of j.lines) {
-        if (l.account.type === 'REVENUE') {
-          glOtherIncome += Number(l.credit || 0) - Number(l.debit || 0);
-        } else if (
-          l.account.type === 'EXPENSE' &&
-          l.account.code !== '4900-REFUNDS' &&
-          l.account.code !== '5000-COMMISSION'
-        ) {
-          const val = Number(l.debit || 0) - Number(l.credit || 0);
-          if (l.account.code === '5000-SALARY') glSalaryExpenses += val;
-          else glOperatingExpenses += val;
-        }
-      }
-    }
+    const pnl = computeProfitAndLossSummary({
+      cases,
+      creditNotes,
+      journals,
+      commissions,
+    });
 
-    const totalSalesRevenue = cases.reduce(
-      (s, c) => s + Number(c.sellingPrice || 0),
-      0,
-    );
-    const totalSupplierCost = cases.reduce(
-      (s, c) => s + Number(c.supplierCost || 0),
-      0,
-    );
     const totalInvoiced = invoices.reduce(
       (s, i) => s + Number(i.totalAmount || 0),
       0,
@@ -2113,23 +2177,6 @@ export class FinanceController {
       (s, i) => s + Number(i.paidAmount || 0),
       0,
     );
-    // Credit notes/adjustments already reduce service sellingPrice; only cash refunds are deducted again.
-    const totalRefunds = creditNotes
-      .filter((cn) => cn.kind === 'REFUND')
-      .reduce((s, cn) => s + Number(cn.amount || 0), 0);
-    const totalCommissions = commissions.reduce(
-      (s, c) => s + Number(c.commissionAmt || 0),
-      0,
-    );
-
-    const grossProfit = totalSalesRevenue - totalSupplierCost;
-    const netProfit =
-      grossProfit +
-      glOtherIncome -
-      glOperatingExpenses -
-      glSalaryExpenses -
-      totalCommissions -
-      totalRefunds;
 
     const paymentTableTotal =
       methodTotals.CASH +
@@ -2139,7 +2186,8 @@ export class FinanceController {
       methodTotals.OTHER;
     const unloggedAdvanceCollection = Math.max(0, totalCollected - paymentTableTotal);
 
-    const branchReports = branches.map((b) => {
+    const branchIdSet = new Set(branches.map((b) => b.id));
+    const allBranchReports = branches.map((b) => {
       const bCases = cases.filter((c) => c.branchId === b.id);
       const bInvs = invoices.filter((i) => i.branchId === b.id);
       const bComms = commissions.filter((c) => c.serviceCase?.branchId === b.id);
@@ -2153,37 +2201,88 @@ export class FinanceController {
       const invPaid = bInvs.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
       const commTot = bComms.reduce((s, c) => s + Number(c.commissionAmt || 0), 0);
       const refTot = bRefunds.reduce((s, r) => s + Number(r.amount || 0), 0);
+      const netRev = rev - refTot;
+      const isArchived = !b.isActive || Boolean(b.deletedAt);
 
       return {
         branchId: b.id,
         branchCode: b.code,
         branchName: b.name,
         city: b.city,
+        isActive: b.isActive && !b.deletedAt,
+        isArchived,
         caseCount: bCases.length,
-        revenue: rev,
+        revenue: netRev,
+        grossRevenue: rev,
         supplierCost: sup,
-        grossProfit: rev - sup,
+        grossProfit: netRev - sup,
         invoiced: invTot,
         collected: invPaid,
         outstandingDue: Math.max(0, invTot - invPaid),
         commissions: commTot,
         refunds: refTot,
-        netBranchContribution: rev - sup - commTot - refTot,
+        netBranchContribution: netRev - sup - commTot,
       };
     });
 
+    // Keep all active branches, plus archived/deleted branches ONLY when they
+    // carry legitimate historical transactions (hiding empty deleted test branches).
+    const branchReports = allBranchReports.filter(
+      (b) =>
+        !b.isArchived ||
+        b.caseCount > 0 ||
+        b.invoiced > 0 ||
+        b.collected > 0 ||
+        b.commissions > 0 ||
+        b.refunds > 0,
+    );
+
+    // Report orphaned/missing Branch IDs separately instead of inventing a branch.
+    const orphanCases = cases.filter((c) => !c.branchId || !branchIdSet.has(c.branchId));
+    const orphanInvs = invoices.filter((i) => !i.branchId || !branchIdSet.has(i.branchId));
+    const orphanComms = commissions.filter(
+      (c) => !c.serviceCase?.branchId || !branchIdSet.has(c.serviceCase.branchId),
+    );
+    const orphanRefunds = creditNotes.filter(
+      (cn) => cn.kind === 'REFUND' && (!cn.branchId || !branchIdSet.has(cn.branchId)),
+    );
+    if (
+      !scope.enforcedBranchId &&
+      (orphanCases.length > 0 ||
+        orphanInvs.length > 0 ||
+        orphanComms.length > 0 ||
+        orphanRefunds.length > 0)
+    ) {
+      const rev = orphanCases.reduce((s, c) => s + Number(c.sellingPrice || 0), 0);
+      const sup = orphanCases.reduce((s, c) => s + Number(c.supplierCost || 0), 0);
+      const invTot = orphanInvs.reduce((s, i) => s + Number(i.totalAmount || 0), 0);
+      const invPaid = orphanInvs.reduce((s, i) => s + Number(i.paidAmount || 0), 0);
+      const commTot = orphanComms.reduce((s, c) => s + Number(c.commissionAmt || 0), 0);
+      const refTot = orphanRefunds.reduce((s, r) => s + Number(r.amount || 0), 0);
+      const netRev = rev - refTot;
+      branchReports.push({
+        branchId: '__UNASSIGNED__',
+        branchCode: 'UNASSIGNED',
+        branchName: 'Unassigned / Orphaned Records',
+        city: '',
+        isActive: false,
+        isArchived: true,
+        caseCount: orphanCases.length,
+        revenue: netRev,
+        grossRevenue: rev,
+        supplierCost: sup,
+        grossProfit: netRev - sup,
+        invoiced: invTot,
+        collected: invPaid,
+        outstandingDue: Math.max(0, invTot - invPaid),
+        commissions: commTot,
+        refunds: refTot,
+        netBranchContribution: netRev - sup - commTot,
+      });
+    }
+
     return {
-      profitAndLoss: {
-        totalSalesRevenue,
-        glOtherIncome,
-        totalSupplierCost,
-        grossProfit,
-        glOperatingExpenses,
-        glSalaryExpenses,
-        totalCommissions,
-        totalRefunds,
-        netProfit,
-      },
+      profitAndLoss: pnl,
       cashAndBank: {
         cashCollection: methodTotals.CASH,
         bankCollection: methodTotals.BANK,

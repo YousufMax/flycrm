@@ -83,7 +83,7 @@ export async function buildJoiningLetterPdf(
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400',
+    company.address || '',
     margin,
     29.5,
   );
@@ -92,15 +92,15 @@ export async function buildJoiningLetterPdf(
   doc.setFontSize(8);
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
-  doc.text(`Phone: ${company.phone || '09696-709431'}`, pageW - margin, 14, { align: 'right' });
+  doc.text(company.phone ? `Phone: ${company.phone}` : '', pageW - margin, 14, { align: 'right' });
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
-  doc.text(`Email: ${company.email || 'flyforeign.info@gmail.com'}`, pageW - margin, 19, {
+  doc.text(company.email ? `Email: ${company.email}` : '', pageW - margin, 19, {
     align: 'right',
   });
   doc.setTextColor(226, 19, 110);
   doc.setFont('helvetica', 'bold');
-  doc.text(company.website || 'www.flyforeign.info', pageW - margin, 24, { align: 'right' });
+  doc.text(company.website || '', pageW - margin, 24, { align: 'right' });
 
   // Divider
   doc.setDrawColor(226, 19, 110);
@@ -305,7 +305,9 @@ export async function buildJoiningLetterPdf(
   doc.setTextColor(148, 163, 184);
   doc.text(
     company.footerText ||
-      `${company.companyName || 'Fly Foreign'} • ${company.address || 'Jess Tower, Level-3, Office-309, Jessore-7400'} • Tel: ${company.phone || '09696-709431'} • ${company.website || 'www.flyforeign.info'}`,
+      [company.companyName, company.address, company.phone ? `Tel: ${company.phone}` : '', company.website]
+        .filter(Boolean)
+        .join(' • '),
     pageW / 2,
     285,
     { align: 'center' },

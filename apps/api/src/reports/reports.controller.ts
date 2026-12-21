@@ -36,13 +36,9 @@ export class ReportsController {
 
     const whereCase = {
       tenantId: req.user.tenantId,
-      status: { notIn: ['CANCELLED', 'REFUNDED'] },
-      NOT: {
-        invoices: {
-          some: { status: 'REFUNDED' },
-          none: { status: { not: 'REFUNDED' }, isCancelled: false },
-        },
-      },
+      // Keep refunded cases so gross revenue and genuine non-recoverable supplier costs
+      // stay intact; completed refunds are deducted once via refundAgg below.
+      status: { notIn: ['CANCELLED'] },
       ...(companyId ? { companyId } : {}),
       ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
       ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
@@ -61,9 +57,19 @@ export class ReportsController {
       ...(dateFilter ? { createdAt: dateFilter } : {}),
     };
 
+    const cancelledInvoices = await this.prisma.invoice.findMany({
+      where: {
+        tenantId: req.user.tenantId,
+        serviceCase: { status: 'CANCELLED' },
+      },
+      select: { id: true },
+    });
+    const cancelledInvoiceIds = cancelledInvoices.map((i) => i.id);
+
     const [
       caseAgg,
       invoiceAgg,
+      refundRows,
       payrollAgg,
       commAgg,
       countryBreakdown,
@@ -78,6 +84,19 @@ export class ReportsController {
       this.prisma.invoice.aggregate({
         where: whereInvoice,
         _sum: { totalAmount: true, paidAmount: true },
+      }),
+      this.prisma.creditNote.findMany({
+        where: {
+          tenantId: req.user.tenantId,
+          kind: 'REFUND',
+          ...(cancelledInvoiceIds.length > 0
+            ? { invoiceId: { notIn: cancelledInvoiceIds } }
+            : {}),
+          ...(companyId ? { companyId } : {}),
+          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+          ...(dateFilter ? { createdAt: dateFilter } : {}),
+        },
+        select: { invoiceId: true, amount: true },
       }),
       this.prisma.payrollItem.aggregate({
         where: {
@@ -147,7 +166,11 @@ export class ReportsController {
     let personalCommission = 0;
     if (ownEmp) {
       const pAgg = await this.prisma.commissionSnapshot.aggregate({
-        where: { tenantId: req.user.tenantId, beneficiaryId: ownEmp.id },
+        where: {
+          tenantId: req.user.tenantId,
+          beneficiaryId: ownEmp.id,
+          status: { not: 'VOIDED' },
+        },
         _sum: { commissionAmt: true },
       });
       personalCommission = Number(pAgg._sum.commissionAmt ?? 0);
@@ -155,11 +178,57 @@ export class ReportsController {
 
     const totalInvoiced = Number(invoiceAgg._sum.totalAmount ?? 0);
     const totalPaid = Number(invoiceAgg._sum.paidAmount ?? 0);
+    const grossRevenue = Number(caseAgg._sum.sellingPrice ?? 0);
+    const totalRefunds = refundRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+    const totalSupplierCost = Number(caseAgg._sum.supplierCost ?? 0);
+    const netRevenue = grossRevenue - totalRefunds;
+
+    // Deduct completed refunds from their matching (destination, category) bucket
+    // so dashboard sector donut & CSV export reflect net revenue/profit.
+    const refundsByBucket = new Map<string, number>();
+    if (refundRows.length > 0) {
+      const refInvIds = Array.from(new Set(refundRows.map((r) => r.invoiceId)));
+      const refInvs = await this.prisma.invoice.findMany({
+        where: { id: { in: refInvIds }, tenantId: req.user.tenantId },
+        select: {
+          id: true,
+          serviceCase: { select: { destination: true, category: true } },
+        },
+      });
+      const invBucket = new Map(
+        refInvs.map((inv) => [
+          inv.id,
+          `${inv.serviceCase?.destination ?? ''}||${inv.serviceCase?.category ?? ''}`,
+        ]),
+      );
+      for (const r of refundRows) {
+        const key = invBucket.get(r.invoiceId);
+        if (!key) continue;
+        refundsByBucket.set(key, (refundsByBucket.get(key) ?? 0) + Number(r.amount || 0));
+      }
+    }
+    const netCountryServiceBase = countryBreakdown.map((row) => {
+      const key = `${row.destination ?? ''}||${row.category ?? ''}`;
+      const bucketRefund = refundsByBucket.get(key) ?? 0;
+      if (bucketRefund === 0) return row;
+      const selling = Number(row._sum.sellingPrice ?? 0) - bucketRefund;
+      const profit = Number(row._sum.profitAmount ?? 0) - bucketRefund;
+      return {
+        ...row,
+        _sum: {
+          ...row._sum,
+          sellingPrice: selling.toFixed(2),
+          profitAmount: profit.toFixed(2),
+        },
+      };
+    });
 
     return {
-      totalRevenue: Number(caseAgg._sum.sellingPrice ?? 0),
-      totalSupplierCost: Number(caseAgg._sum.supplierCost ?? 0),
-      grossProfit: Number(caseAgg._sum.profitAmount ?? 0),
+      totalRevenue: netRevenue,
+      grossRevenue,
+      totalRefunds,
+      totalSupplierCost,
+      grossProfit: netRevenue - totalSupplierCost,
       totalCases: caseAgg._count.id,
       confirmedCollections: totalPaid,
       outstandingReceivables: Math.max(0, totalInvoiced - totalPaid),
@@ -169,7 +238,7 @@ export class ReportsController {
       viewerCategory: req.user.category,
       enforcedBranchId: scope.enforcedBranchId ?? null,
       branches,
-      countryServiceBase: countryBreakdown,
+      countryServiceBase: netCountryServiceBase,
     };
   }
 }

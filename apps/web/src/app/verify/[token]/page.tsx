@@ -68,7 +68,7 @@ export default function PublicVerifyPage() {
               Document &amp; Invoice Authenticity
             </h1>
             <p className="mt-1 text-[11px] text-slate-500">
-              {company.address || 'Jess Tower, Level-3, Office-309, Jessore, Bangladesh, 7400'} · {company.phone || '09696-709431'}
+              {[company.address, company.phone].filter(Boolean).join(' · ')}
             </p>
           </div>
           <ShieldCheck className="h-9 w-9 text-[#E2136E]" />
