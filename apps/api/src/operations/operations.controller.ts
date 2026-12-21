@@ -162,7 +162,7 @@ export class OperationsController {
     @Param('id') id: string,
     @Res() res: Response,
   ) {
-    const { filePath, mimeType } = await this.opsService.getCustomerPhoto(
+    const { buffer, filePath, mimeType } = await this.opsService.getCustomerPhoto(
       req.user.tenantId,
       id,
       req.user,
@@ -170,7 +170,10 @@ export class OperationsController {
     res.setHeader('Content-Type', mimeType);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    return res.sendFile(filePath);
+    if (buffer) {
+      return res.send(buffer);
+    }
+    return res.sendFile(filePath!);
   }
 
   @Post('customers/:id/photo')

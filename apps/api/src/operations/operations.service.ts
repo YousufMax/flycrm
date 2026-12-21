@@ -1011,14 +1011,21 @@ export class OperationsService {
       throw new BadRequestException('Customer photo must be 5 MB or smaller.');
     }
 
-    const tenantDir = path.join(CUSTOMER_PHOTOS_ROOT, tenantId);
-    fs.mkdirSync(tenantDir, { recursive: true });
-    const fileName = `${customer.id}.${ext}`;
-    const fullPath = path.join(tenantDir, fileName);
-    fs.writeFileSync(fullPath, buffer);
-
-    const storageKey = `${tenantId}/${fileName}`;
-    const photoUrl = `/api/v1/operations/customers/${customer.id}/photo`;
+    let storageKey: string;
+    let photoUrl: string;
+    if (process.env.VERCEL) {
+      // Vercel Serverless /tmp is ephemeral per container; persist compact image in DB.
+      storageKey = 'db-inline';
+      photoUrl = `data:${mimeType};base64,${buffer.toString('base64')}`;
+    } else {
+      const tenantDir = path.join(CUSTOMER_PHOTOS_ROOT, tenantId);
+      fs.mkdirSync(tenantDir, { recursive: true });
+      const fileName = `${customer.id}.${ext}`;
+      const fullPath = path.join(tenantDir, fileName);
+      fs.writeFileSync(fullPath, buffer);
+      storageKey = `${tenantId}/${fileName}`;
+      photoUrl = `/api/v1/operations/customers/${customer.id}/photo`;
+    }
 
     const updated = await this.prisma.customer.update({
       where: { id: customer.id },
@@ -1064,18 +1071,36 @@ export class OperationsService {
         id: true,
         photoStorageKey: true,
         photoMimeType: true,
+        photoUrl: true,
       },
     });
-    if (!customer || !customer.photoStorageKey) {
+    if (!customer || (!customer.photoStorageKey && !customer.photoUrl)) {
       throw new NotFoundException('Customer photo not found');
     }
 
+    if (customer.photoUrl && customer.photoUrl.startsWith('data:image/')) {
+      const m = /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(
+        customer.photoUrl,
+      );
+      if (m) {
+        return {
+          buffer: Buffer.from(m[2], 'base64'),
+          filePath: undefined as string | undefined,
+          mimeType: m[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : m[1].toLowerCase(),
+        };
+      }
+    }
+
+    if (!customer.photoStorageKey) {
+      throw new NotFoundException('Customer photo file missing');
+    }
     const resolved = path.resolve(CUSTOMER_PHOTOS_ROOT, customer.photoStorageKey);
     if (!resolved.startsWith(CUSTOMER_PHOTOS_ROOT) || !fs.existsSync(resolved)) {
       throw new NotFoundException('Customer photo file missing');
     }
 
     return {
+      buffer: undefined as Buffer | undefined,
       filePath: resolved,
       mimeType: customer.photoMimeType ?? 'image/jpeg',
     };

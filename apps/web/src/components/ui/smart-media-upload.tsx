@@ -37,6 +37,7 @@ export function SmartMediaUpload({
   onFileChange,
 }: SmartMediaUploadProps) {
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const reqIdRef = useRef(0);
@@ -178,11 +179,6 @@ export function SmartMediaUpload({
         )}
       </div>
 
-      {cameraError && (
-        <p className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
-          {cameraError}
-        </p>
-      )}
 
       {previewUrl ? (
         <div className="mt-3 flex items-center gap-3 rounded-xl border border-emerald-200 bg-white p-2">
@@ -231,6 +227,27 @@ export function SmartMediaUpload({
         className="hidden"
         onChange={(e) => handleFile(e.target.files?.[0])}
       />
+      <input
+        ref={nativeCameraInputRef}
+        type="file"
+        accept="image/*"
+        capture={facingMode}
+        className="hidden"
+        onChange={(e) => handleFile(e.target.files?.[0])}
+      />
+      {cameraError && (
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800">
+          <span>{cameraError}</span>
+          <button
+            type="button"
+            onClick={() => nativeCameraInputRef.current?.click()}
+            className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+          >
+            <Camera className="h-3 w-3" />
+            Open Device Camera
+          </button>
+        </div>
+      )}
 
       {cameraOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">

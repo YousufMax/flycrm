@@ -35,6 +35,7 @@ export function CustomerPhotoCapture({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const reqIdRef = useRef(0);
 
   useEffect(() => {
@@ -259,14 +260,32 @@ export function CustomerPhotoCapture({
               onChange={handleFileUpload}
               className="hidden"
             />
+            <input
+              ref={nativeCameraInputRef}
+              type="file"
+              accept="image/*"
+              capture="user"
+              onChange={handleFileUpload}
+              className="hidden"
+            />
           </div>
         )}
       </div>
 
       {cameraError && (
-        <p className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800">
-          {cameraError}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-800">
+          <span>{cameraError}</span>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={() => nativeCameraInputRef.current?.click()}
+              className="inline-flex items-center gap-1 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-amber-700"
+            >
+              <Camera className="h-3 w-3" />
+              Open Device Camera
+            </button>
+          )}
+        </div>
       )}
 
       {cameraOpen && (
