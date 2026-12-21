@@ -343,6 +343,7 @@ export function SystemSettingsPanel({
           <textarea
             rows={2}
             value={countriesText}
+            placeholder="e.g. Bangladesh, Malaysia, United Arab Emirates, Saudi Arabia"
             onChange={(e) => setCountriesText(e.target.value)}
             className="w-full rounded-xl border border-slate-200 p-2.5"
           />
@@ -421,6 +422,7 @@ export function SystemSettingsPanel({
           <textarea
             rows={4}
             value={statusesText}
+            placeholder="Enter one status per line (e.g. Documents Received, Under Review, Approved)"
             onChange={(e) => setStatusesText(e.target.value)}
             className="w-full rounded-xl border border-slate-200 p-2.5 font-mono text-[11px]"
           />
@@ -446,17 +448,20 @@ export function SystemSettingsPanel({
           <textarea
             rows={2}
             value={invoiceTerms}
+            placeholder="Enter invoice terms and conditions"
             onChange={(e) => setInvoiceTerms(e.target.value)}
             className="w-full rounded-xl border border-slate-200 p-2"
           />
           <div className="mt-2 grid grid-cols-2 gap-2">
             <input
               value={ceoTitle}
+              placeholder="CEO signature title"
               onChange={(e) => setCeoTitle(e.target.value)}
               className="h-8 rounded-lg border border-slate-200 px-2.5"
             />
             <input
               value={adminTitle}
+              placeholder="Admin signature title"
               onChange={(e) => setAdminTitle(e.target.value)}
               className="h-8 rounded-lg border border-slate-200 px-2.5"
             />

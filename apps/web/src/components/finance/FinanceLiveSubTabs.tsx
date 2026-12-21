@@ -1589,6 +1589,7 @@ export function PayrollGeneratorPanel({
                   min={1}
                   max={31}
                   value={scheduleCfg.payDayOfMonth}
+                  placeholder="e.g. 5"
                   onChange={(e) =>
                     setScheduleCfg((prev) => ({
                       ...prev,
@@ -1723,6 +1724,7 @@ export function PayrollGeneratorPanel({
                   type="number"
                   min="0"
                   value={customBonus}
+                  placeholder="0.00"
                   onChange={(e) => setCustomBonus(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
                 />
@@ -1746,6 +1748,7 @@ export function PayrollGeneratorPanel({
                   type="number"
                   min="0"
                   value={customDeduction}
+                  placeholder="0.00"
                   onChange={(e) => setCustomDeduction(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
                 />

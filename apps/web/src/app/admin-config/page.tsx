@@ -637,6 +637,7 @@ export default function AdminConfigPage() {
                             <div className="flex flex-wrap items-center gap-2">
                               <input
                                 value={editingDocName}
+                                placeholder="Enter document name"
                                 onChange={(e) => setEditingDocName(e.target.value)}
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter') {

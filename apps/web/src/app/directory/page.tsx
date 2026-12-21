@@ -1196,6 +1196,7 @@ export default function EmployeeDirectoryPage() {
                                     <label className="text-[11px] font-semibold text-slate-600">Full Name</label>
                                     <Input
                                       value={editForm.fullName}
+                                      placeholder="Enter full name"
                                       onChange={(e) => setEditForm({ ...editForm, fullName: e.target.value })}
                                       className={inputCls}
                                     />
@@ -1204,6 +1205,7 @@ export default function EmployeeDirectoryPage() {
                                     <label className="text-[11px] font-semibold text-slate-600">Email</label>
                                     <Input
                                       value={editForm.email}
+                                      placeholder="Enter email address"
                                       onChange={(e) => setEditForm({ ...editForm, email: e.target.value })}
                                       className={inputCls}
                                     />
@@ -1212,6 +1214,7 @@ export default function EmployeeDirectoryPage() {
                                     <label className="text-[11px] font-semibold text-slate-600">Mobile</label>
                                     <Input
                                       value={editForm.mobileNumber}
+                                      placeholder="Enter mobile number"
                                       onChange={(e) => setEditForm({ ...editForm, mobileNumber: e.target.value })}
                                       className={inputCls}
                                     />
@@ -1220,6 +1223,7 @@ export default function EmployeeDirectoryPage() {
                                     <label className="text-[11px] font-semibold text-slate-600">Nationality</label>
                                     <Input
                                       value={editForm.nationality}
+                                      placeholder="e.g. Bangladeshi"
                                       onChange={(e) => setEditForm({ ...editForm, nationality: e.target.value })}
                                       className={inputCls}
                                     />
@@ -1228,6 +1232,7 @@ export default function EmployeeDirectoryPage() {
                                     <label className="text-[11px] font-semibold text-slate-600">Education</label>
                                     <Input
                                       value={editForm.educationLevel}
+                                      placeholder="e.g. Bachelor's / Master's"
                                       onChange={(e) => setEditForm({ ...editForm, educationLevel: e.target.value })}
                                       className={inputCls}
                                     />
@@ -1236,6 +1241,7 @@ export default function EmployeeDirectoryPage() {
                                     <label className="text-[11px] font-semibold text-slate-600">Job Category</label>
                                     <Input
                                       value={editForm.jobCategory}
+                                      placeholder="e.g. Operations & Visa"
                                       onChange={(e) => setEditForm({ ...editForm, jobCategory: e.target.value })}
                                       className={inputCls}
                                     />
@@ -1244,6 +1250,7 @@ export default function EmployeeDirectoryPage() {
                                     <label className="text-[11px] font-semibold text-slate-600">Position</label>
                                     <Input
                                       value={editForm.position}
+                                      placeholder="e.g. Visa Counselor"
                                       onChange={(e) => setEditForm({ ...editForm, position: e.target.value })}
                                       className={inputCls}
                                     />
@@ -1252,6 +1259,7 @@ export default function EmployeeDirectoryPage() {
                                     <label className="text-[11px] font-semibold text-slate-600">Present Address</label>
                                     <Input
                                       value={editForm.presentAddress}
+                                      placeholder="Enter current residential address"
                                       onChange={(e) => setEditForm({ ...editForm, presentAddress: e.target.value })}
                                       className={inputCls}
                                     />
@@ -1260,6 +1268,7 @@ export default function EmployeeDirectoryPage() {
                                     <label className="text-[11px] font-semibold text-slate-600">Permanent Address</label>
                                     <Input
                                       value={editForm.permanentAddress}
+                                      placeholder="Enter permanent residential address"
                                       onChange={(e) => setEditForm({ ...editForm, permanentAddress: e.target.value })}
                                       className={inputCls}
                                     />
@@ -1444,7 +1453,7 @@ export default function EmployeeDirectoryPage() {
                                 <CreditCard className="h-4 w-4 text-[#E2136E]" />
                                 Basic Salary ({selectedProfile.currency})
                               </h4>
-                              <Input value={salaryAmt} onChange={(e) => setSalaryAmt(e.target.value)} className={inputCls} />
+                              <Input value={salaryAmt} placeholder="Enter basic salary amount" onChange={(e) => setSalaryAmt(e.target.value)} className={inputCls} />
                               <Input type="date" value={salaryEff} onChange={(e) => setSalaryEff(e.target.value)} className={inputCls} />
                               <button
                                 type="button"
@@ -1467,8 +1476,8 @@ export default function EmployeeDirectoryPage() {
                                 <BadgeCheck className="h-4 w-4 text-[#E2136E]" />
                                 Sales Commission (%)
                               </h4>
-                              <Input value={commRate} onChange={(e) => setCommRate(e.target.value)} className={inputCls} />
-                              <Input value={commCat} onChange={(e) => setCommCat(e.target.value)} className={inputCls} />
+                              <Input value={commRate} placeholder="e.g. 5" onChange={(e) => setCommRate(e.target.value)} className={inputCls} />
+                              <Input value={commCat} placeholder="Commission category" onChange={(e) => setCommCat(e.target.value)} className={inputCls} />
                               <button
                                 type="button"
                                 onClick={() =>

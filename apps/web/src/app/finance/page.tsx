@@ -1211,6 +1211,7 @@ export default function FinancePage() {
                     min="0"
                     step="0.01"
                     value={editSubtotal}
+                    placeholder="0.00"
                     onChange={(e) => setEditSubtotal(e.target.value)}
                     className="h-9 w-full rounded-xl border border-slate-200 px-3"
                   />
@@ -1224,6 +1225,7 @@ export default function FinancePage() {
                     min="0"
                     step="0.01"
                     value={editDiscount}
+                    placeholder="0.00"
                     onChange={(e) => setEditDiscount(e.target.value)}
                     className="h-9 w-full rounded-xl border border-slate-200 px-3"
                   />
@@ -1237,6 +1239,7 @@ export default function FinancePage() {
                     min="0"
                     step="0.01"
                     value={editTax}
+                    placeholder="0.00"
                     onChange={(e) => setEditTax(e.target.value)}
                     className="h-9 w-full rounded-xl border border-slate-200 px-3"
                   />
@@ -1250,6 +1253,7 @@ export default function FinancePage() {
                     min="0"
                     step="0.01"
                     value={editPaid}
+                    placeholder="0.00"
                     onChange={(e) => setEditPaid(e.target.value)}
                     className="h-9 w-full rounded-xl border border-slate-200 px-3"
                   />
@@ -1328,6 +1332,7 @@ export default function FinancePage() {
                           <input
                             type="number"
                             value={editingPayAmt}
+                            placeholder="Amount"
                             onChange={(e) => setEditingPayAmt(e.target.value)}
                             className="h-8 w-24 rounded-lg border border-slate-300 bg-white px-2"
                           />

@@ -1400,6 +1400,7 @@ export default function CustomerProfilePage() {
                   <input
                     disabled={!canEdit}
                     value={editPhone}
+                    placeholder="Enter phone number"
                     onChange={(e) => setEditPhone(e.target.value)}
                     className="h-9 flex-1 rounded-xl border border-slate-200 px-3"
                   />
@@ -1442,6 +1443,7 @@ export default function CustomerProfilePage() {
                 <input
                   disabled={!canEdit}
                   value={editEmail}
+                  placeholder="Enter email address"
                   onChange={(e) => setEditEmail(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
@@ -1461,6 +1463,7 @@ export default function CustomerProfilePage() {
                 <input
                   disabled={!canEdit}
                   value={editCity}
+                  placeholder="e.g. Dhaka, Jessore"
                   onChange={(e) => setEditCity(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
@@ -1471,6 +1474,7 @@ export default function CustomerProfilePage() {
                   <input
                     disabled={!canEdit}
                     value={editPresentAddr}
+                    placeholder="Enter present residential address"
                     onChange={(e) => setEditPresentAddr(e.target.value)}
                     className="h-9 w-full rounded-xl border border-slate-200 px-3"
                   />
@@ -1480,6 +1484,7 @@ export default function CustomerProfilePage() {
                   <input
                     disabled={!canEdit}
                     value={editPermAddr}
+                    placeholder="Enter permanent residential address"
                     onChange={(e) => setEditPermAddr(e.target.value)}
                     className="h-9 w-full rounded-xl border border-slate-200 px-3"
                   />
@@ -1884,6 +1889,7 @@ export default function CustomerProfilePage() {
                 <input
                   required
                   value={editCaseCat}
+                  placeholder="e.g. Tourist Visa, Air Ticket"
                   onChange={(e) => setEditCaseCat(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
@@ -1903,6 +1909,7 @@ export default function CustomerProfilePage() {
                   type="number"
                   min="0"
                   value={editCaseRegPrice}
+                  placeholder="0.00"
                   onChange={(e) => setEditCaseRegPrice(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
@@ -1913,6 +1920,7 @@ export default function CustomerProfilePage() {
                   type="number"
                   min="0"
                   value={editCaseDisc}
+                  placeholder="0.00"
                   onChange={(e) => setEditCaseDisc(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
@@ -2415,6 +2423,7 @@ export default function CustomerProfilePage() {
                             <input
                               type="number"
                               value={wsEditingPayAmt}
+                              placeholder="Amount"
                               onChange={(e) => setWsEditingPayAmt(e.target.value)}
                               className="h-8 w-24 rounded-lg border border-slate-300 px-2"
                             />
@@ -2630,6 +2639,7 @@ export default function CustomerProfilePage() {
                 min="1"
                 step="0.01"
                 value={wsPayAmt}
+                placeholder="0.00"
                 onChange={(e) => setWsPayAmt(e.target.value)}
                 className="h-9 w-full rounded-xl border border-slate-200 px-3"
               />
@@ -2714,6 +2724,7 @@ export default function CustomerProfilePage() {
                   min="0"
                   step="0.01"
                   value={wsEditTotal}
+                  placeholder="0.00"
                   onChange={(e) => setWsEditTotal(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
@@ -2725,6 +2736,7 @@ export default function CustomerProfilePage() {
                   min="0"
                   step="0.01"
                   value={wsEditPaid}
+                  placeholder="0.00"
                   onChange={(e) => setWsEditPaid(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
@@ -2785,6 +2797,7 @@ export default function CustomerProfilePage() {
                 <input
                   required
                   value={editCaseCat}
+                  placeholder="e.g. Tourist Visa, Air Ticket"
                   onChange={(e) => setEditCaseCat(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
@@ -2804,6 +2817,7 @@ export default function CustomerProfilePage() {
                   type="number"
                   min="0"
                   value={editCaseRegPrice}
+                  placeholder="0.00"
                   onChange={(e) => setEditCaseRegPrice(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
@@ -2814,6 +2828,7 @@ export default function CustomerProfilePage() {
                   type="number"
                   min="0"
                   value={editCaseDisc}
+                  placeholder="0.00"
                   onChange={(e) => setEditCaseDisc(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />

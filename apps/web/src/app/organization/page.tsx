@@ -817,6 +817,7 @@ export default function BranchesPage() {
                       min={0}
                       max={120}
                       value={bGraceMinutes}
+                      placeholder="e.g. 15"
                       onChange={(e) => setBGraceMinutes(Number(e.target.value) || 0)}
                       className={inputCls}
                     />

@@ -805,6 +805,7 @@ export function LeadsPipelinePanel({
                 <input
                   required
                   value={editName}
+                  placeholder="Enter full name"
                   onChange={(e) => setEditName(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
@@ -814,6 +815,7 @@ export function LeadsPipelinePanel({
                 <input
                   required
                   value={editPhone}
+                  placeholder="Enter phone number"
                   onChange={(e) => setEditPhone(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
