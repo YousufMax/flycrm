@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package*.json ./
 COPY packages/shared/package*.json ./packages/shared/
 COPY apps/api/package*.json ./apps/api/
-RUN npm ci --workspace=packages/shared --workspace=apps/api
+RUN npm install --no-audit --no-fund --legacy-peer-deps --workspace=packages/shared --workspace=apps/api
 COPY packages/shared ./packages/shared
 COPY apps/api ./apps/api
 COPY tsconfig.base.json ./

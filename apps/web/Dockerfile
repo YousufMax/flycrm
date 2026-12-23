@@ -8,7 +8,7 @@ ENV NEXT_TELEMETRY_DISABLED=1
 COPY package*.json ./
 COPY packages/shared/package*.json ./packages/shared/
 COPY apps/web/package*.json ./apps/web/
-RUN npm ci --workspace=packages/shared --workspace=apps/web
+RUN npm install --no-audit --no-fund --legacy-peer-deps --workspace=packages/shared --workspace=apps/web
 COPY packages/shared ./packages/shared
 COPY apps/web ./apps/web
 COPY tsconfig.base.json ./
