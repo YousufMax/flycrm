@@ -5,6 +5,7 @@ ARG BACKEND_API_ORIGIN=http://api:4000
 ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 ENV BACKEND_API_ORIGIN=${BACKEND_API_ORIGIN}
 ENV NEXT_TELEMETRY_DISABLED=1
+ENV NODE_OPTIONS="--dns-result-order=ipv4first"
 COPY package*.json ./
 COPY packages/shared/package*.json ./packages/shared/
 COPY apps/web/package*.json ./apps/web/
