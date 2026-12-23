@@ -14,21 +14,27 @@ export async function createConfiguredApp() {
     instance.set('trust proxy', 1);
   }
 
-  app.use(
-    helmet({
-      crossOriginResourcePolicy: { policy: 'cross-origin' },
-    }),
-  );
-  app.use(cookieParser());
-  app.use(json({ limit: '70mb' }));
-  app.use(urlencoded({ extended: true, limit: '70mb' }));
-
   const allowedOrigins = (
     process.env.CORS_ORIGIN ?? 'http://localhost:3000,http://localhost:3005'
   )
     .split(',')
     .map((o) => o.trim())
     .filter(Boolean);
+
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+      contentSecurityPolicy: {
+        directives: {
+          ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+          'frame-ancestors': ["'self'", ...allowedOrigins],
+        },
+      },
+    }),
+  );
+  app.use(cookieParser());
+  app.use(json({ limit: '70mb' }));
+  app.use(urlencoded({ extended: true, limit: '70mb' }));
 
   app.enableCors({
     origin: (

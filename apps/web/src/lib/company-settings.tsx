@@ -50,17 +50,28 @@ function detectIconMime(href: string): string {
 }
 
 function setDocumentFavicons(href: string, mimeType: string) {
-  // Remove ALL existing icon links (including Next.js app/icon.png links) so none override ours
-  document
-    .querySelectorAll('link[rel*="icon"], link[rel="apple-touch-icon"]')
-    .forEach((el) => el.remove());
+  // Update existing icon links IN PLACE — NEVER call el.remove() on React 19 / Next.js
+  // managed <head> nodes, or React's reconciler crashes with "Cannot read properties of null (reading 'removeChild')"!
+  const existing = document.querySelectorAll<HTMLLinkElement>(
+    'link[rel*="icon"], link[rel="apple-touch-icon"]',
+  );
+  const seenRels = new Set<string>();
+  existing.forEach((link) => {
+    seenRels.add(link.rel);
+    link.removeAttribute('sizes');
+    if (mimeType) link.type = mimeType;
+    if (link.href !== href) link.href = href;
+  });
 
   for (const rel of ['icon', 'shortcut icon', 'apple-touch-icon']) {
-    const link = document.createElement('link');
-    link.rel = rel;
-    if (mimeType) link.type = mimeType;
-    link.href = href;
-    document.head.appendChild(link);
+    if (!seenRels.has(rel)) {
+      const link = document.createElement('link');
+      link.rel = rel;
+      link.setAttribute('data-dynamic-favicon', '1');
+      if (mimeType) link.type = mimeType;
+      link.href = href;
+      document.head.appendChild(link);
+    }
   }
 }
 
@@ -147,14 +158,30 @@ export function CompanySettingsProvider({ children }: { children: React.ReactNod
 
   const refresh = useCallback(async () => {
     try {
-      let res = await fetch(`${API_BASE}/config-center/company-settings`, {
-        credentials: 'include',
-        cache: 'no-store',
-      });
-      if (!res.ok && (res.status === 401 || res.status === 403)) {
+      const pathname =
+        typeof window !== 'undefined' ? window.location.pathname : '';
+      const isPublicRoute =
+        pathname.startsWith('/login') ||
+        pathname.startsWith('/forgot-password') ||
+        pathname.startsWith('/track') ||
+        pathname.startsWith('/verify');
+
+      let res: Response;
+      if (isPublicRoute) {
+        // Avoid noisy 401 console errors on public auth pages
         res = await fetch(`${API_BASE}/config-center/company-settings/public`, {
           cache: 'no-store',
         });
+      } else {
+        res = await fetch(`${API_BASE}/config-center/company-settings`, {
+          credentials: 'include',
+          cache: 'no-store',
+        });
+        if (!res.ok && (res.status === 401 || res.status === 403)) {
+          res = await fetch(`${API_BASE}/config-center/company-settings/public`, {
+            cache: 'no-store',
+          });
+        }
       }
       if (!res.ok) return;
       const data = await res.json();
