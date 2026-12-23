@@ -395,10 +395,11 @@ function AppShellInner({
                       <li key={item.href}>
                         <Link
                           href={item.href}
+                          prefetch={true}
                           onClick={() => setDrawerOpen(false)}
                           title={!isDrawer && collapsed ? item.label : undefined}
                           className={cn(
-                            'group relative flex h-9 items-center gap-2.5 rounded-xl text-[13px] transition-all duration-150',
+                            'group relative flex h-9 items-center gap-2.5 rounded-xl text-[13px] transition-colors duration-150 active:scale-[0.985]',
                             !isDrawer && collapsed ? 'justify-center px-0' : 'px-3',
                             isActive
                               ? 'font-semibold text-white'
@@ -409,13 +410,13 @@ function AppShellInner({
                           {isActive && (
                             <motion.span
                               layoutId={isDrawer ? 'drawerActivePill' : 'sidebarActivePill'}
-                              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                              className="absolute inset-0 -z-0 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#c8105f] shadow-sm shadow-[#E2136E]/25"
+                              transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+                              className="pointer-events-none absolute inset-0 -z-0 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#c8105f] shadow-sm shadow-[#E2136E]/25"
                             />
                           )}
                           <Icon
                             className={cn(
-                              'relative z-10 size-[16px] shrink-0 transition-transform duration-150 group-hover:scale-105',
+                              'pointer-events-none relative z-10 size-[16px] shrink-0 transition-colors duration-150',
                               isActive ? 'text-white' : 'text-slate-500 group-hover:text-slate-800',
                             )}
                           />

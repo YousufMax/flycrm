@@ -82,6 +82,18 @@
     -moz-osx-font-smoothing: grayscale;
     -webkit-tap-highlight-color: transparent;
     touch-action: manipulation;
+    scroll-behavior: smooth;
+  }
+
+  /* Guarantee instant single-tap response across iOS, Android, tablet & desktop */
+  button,
+  a,
+  [role='button'],
+  label,
+  select,
+  summary {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
 
   /* Prevent iOS Safari automatic zoom-in when tapping inputs below 16px */
@@ -125,8 +137,27 @@
 }
 
 @layer components {
+  /* Ultra-smooth Apple-grade tactile press feedback — never eats the first click on touch devices */
   .btn-zoom {
-    @apply transition-transform duration-150 ease-out hover:scale-[1.03] active:scale-[0.97];
+    transition:
+      transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+      box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1),
+      background-color 140ms ease,
+      border-color 140ms ease,
+      color 140ms ease,
+      opacity 120ms ease;
+    will-change: transform;
+  }
+  .btn-zoom:active:not(:disabled) {
+    transform: scale(0.975);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .btn-zoom:hover:not(:disabled) {
+      transform: translateY(-1px);
+    }
+    .btn-zoom:active:not(:disabled) {
+      transform: translateY(0) scale(0.98);
+    }
   }
   .sidebar-scroll {
     scrollbar-width: none;
