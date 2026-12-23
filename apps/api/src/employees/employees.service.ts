@@ -40,7 +40,7 @@ export class EmployeesService {
   ) {}
 
   private isAdmin(user: AuthenticatedUser): boolean {
-    return ADMIN_CATEGORIES.has(user.category);
+    return Boolean(user.isOwnership) || ADMIN_CATEGORIES.has(user.category);
   }
 
   async listEmployees(
@@ -74,12 +74,53 @@ export class EmployeesService {
       }),
     ]);
 
+    const userIds = employees.map((e) => e.userId);
+    const [roleAssignments, onboardings] = await Promise.all([
+      userIds.length > 0
+        ? this.prisma.userRoleAssignment.findMany({
+            where: {
+              userId: { in: userIds },
+              isActive: true,
+              OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+            },
+            include: {
+              role: {
+                select: { id: true, code: true, name: true, category: true, isOwnership: true },
+              },
+            },
+          })
+        : Promise.resolve([]),
+      userIds.length > 0
+        ? this.prisma.employeeOnboarding.findMany({
+            where: { tenantId, userId: { in: userIds } },
+            select: { userId: true, departmentName: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
     const branchMap = new Map(branches.map((b) => [b.id, b]));
     const contractTypeMap = new Map(contractTypes.map((c) => [c.id, c]));
     const photoMap = new Map(photos.map((p) => [p.ownerId, p.id]));
     const commMap = new Map(
       commissionSums.map((c) => [c.beneficiaryId, Number(c._sum.commissionAmt ?? 0)]),
     );
+    const rolesByUser = new Map<
+      string,
+      Array<{ id: string; code: string; name: string; category: string; isOwnership: boolean }>
+    >();
+    for (const ra of roleAssignments) {
+      const list = rolesByUser.get(ra.userId) ?? [];
+      if (!list.some((r) => r.id === ra.role.id)) {
+        list.push(ra.role);
+      }
+      rolesByUser.set(ra.userId, list);
+    }
+    const deptByUser = new Map<string, string>();
+    for (const ob of onboardings) {
+      if (ob.userId && ob.departmentName) {
+        deptByUser.set(ob.userId, ob.departmentName);
+      }
+    }
     const now = Date.now();
 
     return employees.map((emp) => {
@@ -88,6 +129,8 @@ export class EmployeesService {
         : null;
       return {
         ...emp,
+        departmentName: deptByUser.get(emp.userId) ?? null,
+        roles: rolesByUser.get(emp.userId) ?? [],
         personalPhotoId: photoMap.get(emp.id) ?? null,
         branch: branchMap.get(emp.branchId) ?? null,
         contractType: emp.contractTypeId ? contractTypeMap.get(emp.contractTypeId) ?? null : null,
@@ -132,7 +175,7 @@ export class EmployeesService {
       throw new ForbiddenException('You can only view your own employee profile');
     }
 
-    const [branch, contractType, onboarding, roleAssignments, documents, commissions] = await Promise.all([
+    const [branch, contractType, onboarding, roleAssignments, roleHistory, documents, commissions] = await Promise.all([
       this.prisma.branch.findFirst({ where: { id: emp.branchId, tenantId } }),
       emp.contractTypeId
         ? this.prisma.contractType.findFirst({ where: { id: emp.contractTypeId, tenantId } })
@@ -140,6 +183,7 @@ export class EmployeesService {
       this.prisma.employeeOnboarding.findFirst({
         where: { userId: emp.userId, tenantId },
         select: {
+          departmentName: true,
           dateOfBirth: true,
           gender: true,
           whatsappNumber: true,
@@ -153,7 +197,30 @@ export class EmployeesService {
       }),
       this.prisma.userRoleAssignment.findMany({
         where: { userId: emp.userId, isActive: true },
-        include: { role: { select: { id: true, code: true, name: true, category: true } } },
+        include: {
+          role: {
+            select: {
+              id: true,
+              code: true,
+              name: true,
+              category: true,
+              isOwnership: true,
+              isSystem: true,
+              isActive: true,
+              permissions: {
+                where: { isEnabled: true },
+                select: { resource: true, action: true, scope: true },
+                orderBy: [{ resource: 'asc' }, { action: 'asc' }],
+              },
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.roleAssignmentHistory.findMany({
+        where: { tenantId, userId: emp.userId },
+        orderBy: { createdAt: 'desc' },
+        take: 25,
       }),
       this.prisma.documentRecord.findMany({
         where: { tenantId, ownerId: emp.id, isTrashed: false },
@@ -170,6 +237,30 @@ export class EmployeesService {
       }),
     ]);
 
+    const actorIds = Array.from(
+      new Set([
+        ...roleAssignments.map((ra) => ra.assignedById).filter((x): x is string => Boolean(x)),
+        ...roleHistory.map((rh) => rh.performedById).filter((x): x is string => Boolean(x)),
+      ]),
+    );
+    const historyRoleIds = Array.from(new Set(roleHistory.map((rh) => rh.roleId)));
+    const [actors, historyRoles] = await Promise.all([
+      actorIds.length > 0
+        ? this.prisma.user.findMany({
+            where: { id: { in: actorIds }, tenantId },
+            select: { id: true, username: true, email: true },
+          })
+        : Promise.resolve([]),
+      historyRoleIds.length > 0
+        ? this.prisma.role.findMany({
+            where: { id: { in: historyRoleIds }, tenantId },
+            select: { id: true, code: true, name: true },
+          })
+        : Promise.resolve([]),
+    ]);
+    const actorMap = new Map(actors.map((a) => [a.id, a.email || a.username]));
+    const historyRoleMap = new Map(historyRoles.map((r) => [r.id, r]));
+
     const commissionSummary = commissions.reduce(
       (acc, c) => {
         const amt = Number(c.commissionAmt);
@@ -183,10 +274,39 @@ export class EmployeesService {
 
     return {
       ...emp,
+      departmentName: onboarding?.departmentName ?? null,
       branch,
       contractType,
       onboarding,
       roles: roleAssignments.map((ra) => ra.role),
+      roleAssignments: roleAssignments.map((ra) => ({
+        assignmentId: ra.id,
+        roleId: ra.roleId,
+        roleCode: ra.role.code,
+        roleName: ra.role.name,
+        roleCategory: ra.role.category,
+        isOwnership: ra.role.isOwnership,
+        isSystem: ra.role.isSystem,
+        isActive: ra.isActive,
+        branchId: ra.branchId,
+        companyId: ra.companyId,
+        assignedById: ra.assignedById,
+        assignedByLabel: ra.assignedById ? actorMap.get(ra.assignedById) ?? null : null,
+        expiresAt: ra.expiresAt,
+        reason: ra.reason,
+        createdAt: ra.createdAt,
+        permissions: ra.role.permissions,
+      })),
+      roleHistory: roleHistory.map((rh) => ({
+        id: rh.id,
+        action: rh.action,
+        roleCode: historyRoleMap.get(rh.roleId)?.code ?? rh.roleId,
+        roleName: historyRoleMap.get(rh.roleId)?.name ?? 'Role',
+        performedByLabel: rh.performedById ? actorMap.get(rh.performedById) ?? null : null,
+        reason: rh.reason,
+        expiresAt: rh.expiresAt,
+        createdAt: rh.createdAt,
+      })),
       documents,
       commissions,
       commissionSummary,

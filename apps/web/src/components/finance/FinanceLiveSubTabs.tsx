@@ -2322,7 +2322,63 @@ export function CommissionEnginePanel({
             </button>
           </div>
         </div>
-        <table className="w-full text-left text-xs">
+        {/* Mobile Commission Cards */}
+        <div className="divide-y divide-slate-100 md:hidden">
+          {filteredCommissions.length === 0 ? (
+            <div className="px-4 py-8 text-center text-xs text-slate-400">
+              No matching commissions found.
+            </div>
+          ) : (
+            filteredCommissions.map((c) => (
+              <div key={`mob-comm-${c.id}`} className="space-y-2 p-4 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-bold text-slate-900">
+                      {c.employee?.fullName ?? 'Employee'}
+                    </div>
+                    <div className="text-[10.5px] text-slate-500">
+                      {c.employee?.employeeCode} •{' '}
+                      <span className="font-semibold text-[#E2136E]">
+                        {c.serviceCase?.caseCode ?? '—'}
+                      </span>
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                      c.status === 'SETTLED'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-pink-50 text-[#E2136E]'
+                    }`}
+                  >
+                    {humanizeStatusLabel(c.status)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-[11px] tabular-nums">
+                  <span className="text-slate-500">
+                    Base: {Number(c.baseAmount).toLocaleString()}
+                  </span>
+                  <span className="font-extrabold text-emerald-700">
+                    Comm: {Number(c.commissionAmt).toLocaleString()}
+                  </span>
+                </div>
+                {c.status === 'SETTLED' ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Paid Out
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmSettle(c)}
+                    className="inline-flex h-8 w-full items-center justify-center gap-1 rounded-lg bg-[#E2136E] px-3 text-[11px] font-semibold text-white hover:bg-[#c8105f]"
+                  >
+                    <Coins className="h-3.5 w-3.5" /> Settle / Pay Out
+                  </button>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+        <table className="hidden w-full text-left text-xs md:table">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>
               <th className="px-4 py-3 font-semibold">Employee</th>

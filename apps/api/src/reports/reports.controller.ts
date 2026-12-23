@@ -66,6 +66,30 @@ export class ReportsController {
     });
     const cancelledInvoiceIds = cancelledInvoices.map((i) => i.id);
 
+    const ownInvoices = scope.ownUserIdOnly
+      ? await this.prisma.invoice.findMany({
+          where: {
+            tenantId: req.user.tenantId,
+            serviceCase: { assignedStaffId: scope.ownUserIdOnly },
+          },
+          select: { id: true },
+        })
+      : null;
+    const ownInvoiceIds = ownInvoices ? ownInvoices.map((i) => i.id) : null;
+
+    const scopedEmployees =
+      scope.enforcedBranchId || scope.ownUserIdOnly
+        ? await this.prisma.employeeProfile.findMany({
+            where: {
+              tenantId: req.user.tenantId,
+              ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+              ...(scope.ownUserIdOnly ? { userId: scope.ownUserIdOnly } : {}),
+            },
+            select: { id: true },
+          })
+        : null;
+    const scopedEmployeeIds = scopedEmployees ? scopedEmployees.map((e) => e.id) : null;
+
     const [
       caseAgg,
       invoiceAgg,
@@ -85,32 +109,46 @@ export class ReportsController {
         where: whereInvoice,
         _sum: { totalAmount: true, paidAmount: true },
       }),
-      this.prisma.creditNote.findMany({
-        where: {
-          tenantId: req.user.tenantId,
-          kind: 'REFUND',
-          ...(cancelledInvoiceIds.length > 0
-            ? { invoiceId: { notIn: cancelledInvoiceIds } }
-            : {}),
-          ...(companyId ? { companyId } : {}),
-          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-          ...(dateFilter ? { createdAt: dateFilter } : {}),
-        },
-        select: { invoiceId: true, amount: true },
-      }),
-      this.prisma.payrollItem.aggregate({
-        where: {
-          payrollRun: {
-            tenantId: req.user.tenantId,
-            ...(companyId ? { companyId } : {}),
-          },
-          policySnapshot: {
-            path: ['payoutStatus'],
-            equals: 'PAID',
-          },
-        },
-        _sum: { netPayable: true },
-      }),
+      ownInvoiceIds !== null && ownInvoiceIds.length === 0
+        ? Promise.resolve([])
+        : this.prisma.creditNote.findMany({
+            where: {
+              tenantId: req.user.tenantId,
+              kind: 'REFUND',
+              ...(cancelledInvoiceIds.length > 0
+                ? { invoiceId: { notIn: cancelledInvoiceIds } }
+                : {}),
+              ...(ownInvoiceIds !== null
+                ? {
+                    invoiceId: {
+                      in: ownInvoiceIds.filter((id) => !cancelledInvoiceIds.includes(id)),
+                    },
+                  }
+                : {}),
+              ...(companyId ? { companyId } : {}),
+              ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+              ...(dateFilter ? { createdAt: dateFilter } : {}),
+            },
+            select: { invoiceId: true, amount: true },
+          }),
+      scopedEmployeeIds !== null && scopedEmployeeIds.length === 0
+        ? Promise.resolve({ _sum: { netPayable: null } })
+        : this.prisma.payrollItem.aggregate({
+            where: {
+              payrollRun: {
+                tenantId: req.user.tenantId,
+                ...(companyId ? { companyId } : {}),
+              },
+              ...(scopedEmployeeIds !== null
+                ? { employeeId: { in: scopedEmployeeIds } }
+                : {}),
+              policySnapshot: {
+                path: ['payoutStatus'],
+                equals: 'PAID',
+              },
+            },
+            _sum: { netPayable: true },
+          }),
       this.prisma.commissionSnapshot.aggregate({
         where: {
           tenantId: req.user.tenantId,
@@ -118,8 +156,13 @@ export class ReportsController {
           OR: [
             {
               status: 'SETTLED',
-              ...(scope.enforcedBranchId
-                ? { serviceCase: { branchId: scope.enforcedBranchId } }
+              ...(scope.enforcedBranchId || scope.ownUserIdOnly
+                ? {
+                    serviceCase: {
+                      ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+                      ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
+                    },
+                  }
                 : {}),
             },
             {
@@ -134,6 +177,9 @@ export class ReportsController {
                 },
                 ...(scope.enforcedBranchId
                   ? { branchId: scope.enforcedBranchId }
+                  : {}),
+                ...(scope.ownUserIdOnly
+                  ? { assignedStaffId: scope.ownUserIdOnly }
                   : {}),
               },
             },

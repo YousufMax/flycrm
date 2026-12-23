@@ -28,7 +28,22 @@ export interface MyRbacContext {
 }
 
 let cachedRbacCtx: MyRbacContext | null = null;
+let inflightRefresh: Promise<boolean> | null = null;
 const RBAC_STORAGE_KEY = 'ff_rbac_ctx_v1';
+
+async function trySilentTokenRefresh(): Promise<boolean> {
+  if (inflightRefresh) return inflightRefresh;
+  inflightRefresh = fetch(`${API_BASE}/auth/refresh`, {
+    method: 'POST',
+    credentials: 'include',
+  })
+    .then((r) => r.ok)
+    .catch(() => false)
+    .finally(() => {
+      inflightRefresh = null;
+    });
+  return inflightRefresh;
+}
 
 function readCachedCtx(): MyRbacContext | null {
   if (cachedRbacCtx) return cachedRbacCtx;
@@ -63,7 +78,13 @@ export function usePermissions() {
   const refresh = useCallback(async () => {
     if (!cachedRbacCtx) setLoading(true);
     try {
-      const res = await fetch(`${API_BASE}/rbac/me`, { credentials: 'include' });
+      let res = await fetch(`${API_BASE}/rbac/me`, { credentials: 'include' });
+      if (res.status === 401) {
+        const renewed = await trySilentTokenRefresh();
+        if (renewed) {
+          res = await fetch(`${API_BASE}/rbac/me`, { credentials: 'include' });
+        }
+      }
       if (res.ok) {
         const fresh = (await res.json()) as MyRbacContext;
         cachedRbacCtx = fresh;
@@ -73,11 +94,13 @@ export function usePermissions() {
           // ignore
         }
         setCtx(fresh);
-      } else {
+      } else if (res.status === 401 || res.status === 403) {
+        // Only clear session state on genuine auth failure, never on transient 5xx/429
         clearPermissionsCache();
         setCtx(null);
       }
     } catch {
+      // Preserve cached session context across brief network blips
       if (!cachedRbacCtx) setCtx(null);
     } finally {
       setLoading(false);

@@ -125,6 +125,7 @@ export default function OnboardingPage() {
   const [jobCategory, setJobCategory] = useState('');
   const [customJobCategory, setCustomJobCategory] = useState('');
   const [position, setPosition] = useState('');
+  const [customPositionMode, setCustomPositionMode] = useState(false);
   const [reportingManager, setReportingManager] = useState('');
   const [hasReference, setHasReference] = useState(false);
   const [referenceName, setReferenceName] = useState('');
@@ -144,6 +145,7 @@ export default function OnboardingPage() {
     EmploymentType.CONTRACT_3_MONTHS,
   );
   const [branches, setBranches] = useState<Array<{ id: string; code: string; name: string; address: string }>>([]);
+  const [availableRoles, setAvailableRoles] = useState<Array<{ id: string; code: string; name: string; category: string }>>([]);
   const [branchId, setBranchId] = useState<string>('');
   const [branchName, setBranchName] = useState('');
   const [joiningDate, setJoiningDate] = useState(
@@ -473,6 +475,14 @@ export default function OnboardingPage() {
             setBranchName(`${target.name} (${target.address})`);
             return target.id;
           });
+        }
+      })
+      .catch(() => {});
+    fetch(`${apiBase}/rbac/roles/public`)
+      .then((r) => (r.ok ? r.json() : []))
+      .then((data) => {
+        if (Array.isArray(data)) {
+          setAvailableRoles(data);
         }
       })
       .catch(() => {});
@@ -962,11 +972,7 @@ export default function OnboardingPage() {
                     {provisionalId}
                   </span>
                 </div>
-                {persistedToDb ? (
-                  <span className="rounded-xl bg-emerald-50 px-3 py-2 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
-                    Saved to Database
-                  </span>
-                ) : (
+                {!persistedToDb && (
                   <span className="rounded-xl bg-amber-50 px-3 py-2 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-200">
                     Offline Preview (Not Saved)
                   </span>
@@ -1530,27 +1536,101 @@ export default function OnboardingPage() {
                 </div>
 
                 <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                  {/* Position FIRST (all active DB roles in a clean flat list; privileged RBAC is still NEVER auto-granted on approval) */}
                   <div className="space-y-1.5">
-                    <Label htmlFor="accountRoleType" className="text-slate-700">
-                      {locale === LocaleCode.BN ? 'পদ / ধরন' : 'Role'}
+                    <Label htmlFor="positionSelect" className="text-slate-700">
+                      {locale === LocaleCode.BN ? 'পদবি (Position)' : 'Position'}
                     </Label>
-                    <select
-                      id="accountRoleType"
-                      aria-label="Account Role Type"
-                      value={selectedCategory}
-                      onChange={(e) =>
-                        setSelectedCategory(e.target.value as UserCategory)
-                      }
-                      className={`${selectCls} py-0 leading-10`}
-                    >
-                      {Object.values(UserCategory)
-                        .filter((c) => c !== UserCategory.CUSTOMER)
-                        .map((cat) => (
-                          <option key={cat} value={cat}>
-                            {cat.replace(/_/g, ' ').toLowerCase().replace(/\b\w/g, (ch) => ch.toUpperCase())}
+                    {availableRoles.length > 0 ? (
+                      <>
+                        <select
+                          id="positionSelect"
+                          aria-label="Position"
+                          required
+                          value={
+                            customPositionMode
+                              ? '__CUSTOM__'
+                              : position && availableRoles.some((r) => r.name === position)
+                                ? position
+                                : position
+                                  ? '__CUSTOM__'
+                                  : ''
+                          }
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (val === '__CUSTOM__') {
+                              setCustomPositionMode(true);
+                              setPosition('');
+                              return;
+                            }
+                            setCustomPositionMode(false);
+                            setPosition(val);
+                            const matched = availableRoles.find((r) => r.name === val);
+                            if (matched) {
+                              const n = matched.name.toLowerCase();
+                              if (!departmentName) {
+                                if (n.includes('market') || n.includes('lead gen') || n.includes('digital')) {
+                                  setDepartmentName('Sales & Marketing');
+                                  if (!jobCategory) setJobCategory('Marketing & Digital');
+                                } else if (n.includes('sales')) {
+                                  setDepartmentName('Sales & Marketing');
+                                  if (!jobCategory) setJobCategory('Sales & Business Development');
+                                } else if (n.includes('hr') || n.includes('recruit')) {
+                                  setDepartmentName('HR & Administration');
+                                  if (!jobCategory) setJobCategory('HR & Administration');
+                                } else if (n.includes('account') || n.includes('finance') || n.includes('cfo')) {
+                                  setDepartmentName('Finance & Accounts');
+                                  if (!jobCategory) setJobCategory('Finance & Accounts');
+                                } else if (n.includes('support') || n.includes('reception')) {
+                                  setDepartmentName('Customer Support');
+                                  if (!jobCategory) setJobCategory('Customer Support');
+                                } else if (n.includes('it ') || n.includes('software') || n.includes('ui/ux') || n.includes('system') || n.includes('security') || n.includes('cto')) {
+                                  if (!jobCategory) setJobCategory('IT & Systems');
+                                }
+                              }
+                            }
+                          }}
+                          className={`${selectCls} py-0 leading-10`}
+                        >
+                          <option value="">
+                            {locale === LocaleCode.BN
+                              ? 'পদবি নির্বাচন করুন...'
+                              : 'Select Position...'}
                           </option>
-                        ))}
-                    </select>
+                          {[...availableRoles]
+                            .sort((a, b) => a.name.localeCompare(b.name))
+                            .map((role) => (
+                              <option key={role.id} value={role.name}>
+                                {role.name}
+                              </option>
+                            ))}
+                          <option value="__CUSTOM__">
+                            {locale === LocaleCode.BN
+                              ? '+ কাস্টম পদবি লিখুন...'
+                              : '+ Custom Position...'}
+                          </option>
+                        </select>
+                        {(customPositionMode ||
+                          (position && !availableRoles.some((r) => r.name === position))) && (
+                          <Input
+                            required
+                            placeholder="Type custom position / designation..."
+                            value={position}
+                            onChange={(e) => setPosition(e.target.value)}
+                            className={`mt-1.5 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]`}
+                          />
+                        )}
+                      </>
+                    ) : (
+                      <Input
+                        id="positionSelect"
+                        required
+                        placeholder="e.g. Digital Marketing Executive / Visa Counselor"
+                        value={position}
+                        onChange={(e) => setPosition(e.target.value)}
+                        className={inputCls}
+                      />
+                    )}
                   </div>
 
                   {!isAgentRole ? (
@@ -1628,16 +1708,6 @@ export default function OnboardingPage() {
                             className="mt-1.5 border-[#E2136E]/60 bg-white text-xs focus-visible:ring-[#E2136E]"
                           />
                         )}
-                      </div>
-                      <div className="space-y-1.5">
-                        <Label className="text-slate-700">{t.positionLabel}</Label>
-                        <Input
-                          required
-                          placeholder="e.g. Visa Counselor / Senior Executive"
-                          value={position}
-                          onChange={(e) => setPosition(e.target.value)}
-                          className={inputCls}
-                        />
                       </div>
                       <div className="space-y-1.5">
                         <Label className="text-slate-700">{t.reportingManager} (Optional — Assigned by Admin)</Label>

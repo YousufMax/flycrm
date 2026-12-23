@@ -1080,6 +1080,7 @@ export class FinanceController {
   @Get('payroll')
   @RequirePermission('payroll', PermissionAction.VIEW)
   async listPayrollRuns(@Req() req: Request & { user: AuthenticatedUser }) {
+    const scope = resolveResourceScope(req.user, 'payroll');
     const [runs, employees, branches, scheduleCfg] = await Promise.all([
       this.prisma.payrollRun.findMany({
         where: { tenantId: req.user.tenantId },
@@ -1087,7 +1088,11 @@ export class FinanceController {
         orderBy: { periodMonth: 'desc' },
       }),
       this.prisma.employeeProfile.findMany({
-        where: { tenantId: req.user.tenantId },
+        where: {
+          tenantId: req.user.tenantId,
+          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+          ...(scope.ownUserIdOnly ? { userId: scope.ownUserIdOnly } : {}),
+        },
         select: {
           id: true,
           fullName: true,
@@ -1113,21 +1118,39 @@ export class FinanceController {
         },
       ]),
     );
-    return runs.map((r) => ({
-      ...r,
-      scheduledPayDate: this.computeScheduledPayDate(r.periodMonth, scheduleCfg),
-      items: r.items.map((it) => ({
-        ...it,
-        employee: empMap.get(it.employeeId) ?? null,
-      })),
-    }));
+    return runs
+      .map((r) => {
+        const scopedItems = scope.isGlobal
+          ? r.items
+          : r.items.filter((it) => empMap.has(it.employeeId));
+        return {
+          ...r,
+          scheduledPayDate: this.computeScheduledPayDate(r.periodMonth, scheduleCfg),
+          items: scopedItems.map((it) => ({
+            ...it,
+            employee: empMap.get(it.employeeId) ?? null,
+          })),
+        };
+      })
+      .filter((r) => scope.isGlobal || r.items.length > 0);
   }
 
   @Get('benefits')
   @RequirePermission('payroll', PermissionAction.VIEW)
   async listBiWeeklyBenefits(@Req() req: Request & { user: AuthenticatedUser }) {
+    const scope = resolveResourceScope(req.user, 'payroll');
     const rows = await this.prisma.benefitClaim.findMany({
-      where: { tenantId: req.user.tenantId },
+      where: {
+        tenantId: req.user.tenantId,
+        ...(scope.enforcedBranchId || scope.ownUserIdOnly
+          ? {
+              employee: {
+                ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+                ...(scope.ownUserIdOnly ? { userId: scope.ownUserIdOnly } : {}),
+              },
+            }
+          : {}),
+      },
       include: {
         employee: {
           select: {
@@ -1725,9 +1748,32 @@ export class FinanceController {
 
   @Get('credit-notes')
   @RequirePermission('invoices', PermissionAction.VIEW)
-  listCreditNotes(@Req() req: Request & { user: AuthenticatedUser }) {
+  async listCreditNotes(@Req() req: Request & { user: AuthenticatedUser }) {
+    const scope = resolveResourceScope(req.user, 'invoices');
+    if (scope.ownUserIdOnly) {
+      const ownInvoices = await this.prisma.invoice.findMany({
+        where: {
+          tenantId: req.user.tenantId,
+          serviceCase: { assignedStaffId: scope.ownUserIdOnly },
+        },
+        select: { id: true },
+      });
+      if (ownInvoices.length === 0) return [];
+      return this.prisma.creditNote.findMany({
+        where: {
+          tenantId: req.user.tenantId,
+          invoiceId: { in: ownInvoices.map((i) => i.id) },
+          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      });
+    }
     return this.prisma.creditNote.findMany({
-      where: { tenantId: req.user.tenantId },
+      where: {
+        tenantId: req.user.tenantId,
+        ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+      },
       orderBy: { createdAt: 'desc' },
       take: 100,
     });
@@ -2029,6 +2075,7 @@ export class FinanceController {
             // for refunded cases so refunds are deducted once as contra-revenue.
             status: { notIn: ['CANCELLED'] },
             ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+            ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
             ...(dateFilter ? { createdAt: dateFilter } : {}),
           },
         }),
@@ -2038,6 +2085,9 @@ export class FinanceController {
             isCancelled: false,
             status: { not: 'REFUNDED' },
             ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+            ...(scope.ownUserIdOnly
+              ? { serviceCase: { assignedStaffId: scope.ownUserIdOnly } }
+              : {}),
             ...(dateFilter ? { createdAt: dateFilter } : {}),
           },
         }),
@@ -2049,17 +2099,41 @@ export class FinanceController {
               // Keep payments from REFUNDED invoices so cash refunds subtract once
               // below (avoiding negative method totals and fake unlogged collections).
               ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+              ...(scope.ownUserIdOnly
+                ? { serviceCase: { assignedStaffId: scope.ownUserIdOnly } }
+                : {}),
             },
             ...(dateFilter ? { receivedAt: dateFilter } : {}),
           },
         }),
-        this.prisma.creditNote.findMany({
-          where: {
-            tenantId: req.user.tenantId,
-            ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-            ...(dateFilter ? { createdAt: dateFilter } : {}),
-          },
-        }),
+        scope.ownUserIdOnly
+          ? this.prisma.invoice
+              .findMany({
+                where: {
+                  tenantId: req.user.tenantId,
+                  serviceCase: { assignedStaffId: scope.ownUserIdOnly },
+                },
+                select: { id: true },
+              })
+              .then((invs) =>
+                invs.length === 0
+                  ? []
+                  : this.prisma.creditNote.findMany({
+                      where: {
+                        tenantId: req.user.tenantId,
+                        invoiceId: { in: invs.map((i) => i.id) },
+                        ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+                        ...(dateFilter ? { createdAt: dateFilter } : {}),
+                      },
+                    }),
+              )
+          : this.prisma.creditNote.findMany({
+              where: {
+                tenantId: req.user.tenantId,
+                ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+                ...(dateFilter ? { createdAt: dateFilter } : {}),
+              },
+            }),
         this.prisma.invoice.findMany({
           where: {
             tenantId: req.user.tenantId,
@@ -2067,14 +2141,16 @@ export class FinanceController {
           },
           select: { id: true },
         }),
-        this.prisma.journalEntry.findMany({
-          where: {
-            tenantId: req.user.tenantId,
-            status: 'POSTED',
-            ...(dateFilter ? { entryDate: dateFilter } : {}),
-          },
-          include: { lines: { include: { account: true } } },
-        }),
+        scope.ownUserIdOnly
+          ? Promise.resolve([])
+          : this.prisma.journalEntry.findMany({
+              where: {
+                tenantId: req.user.tenantId,
+                status: 'POSTED',
+                ...(dateFilter ? { entryDate: dateFilter } : {}),
+              },
+              include: { lines: { include: { account: true } } },
+            }),
         this.prisma.commissionSnapshot.findMany({
           where: {
             tenantId: req.user.tenantId,
@@ -2082,8 +2158,13 @@ export class FinanceController {
             OR: [
               {
                 status: 'SETTLED',
-                ...(scope.enforcedBranchId
-                  ? { serviceCase: { branchId: scope.enforcedBranchId } }
+                ...(scope.enforcedBranchId || scope.ownUserIdOnly
+                  ? {
+                      serviceCase: {
+                        ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+                        ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
+                      },
+                    }
                   : {}),
               },
               {
@@ -2097,6 +2178,7 @@ export class FinanceController {
                     },
                   },
                   ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+                  ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
                 },
               },
             ],

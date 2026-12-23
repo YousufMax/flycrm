@@ -21,6 +21,24 @@ import { PrismaService } from '../prisma/prisma.service';
 
 const OWNERSHIP_PROTECTED_RESOURCES = new Set(['ownership', 'system_config']);
 
+export const RESTRICTED_PUBLIC_ROLE_CODES = new Set([
+  'OWNER',
+  'FOUNDER',
+  'CO_FOUNDER',
+  'SHAREHOLDER',
+  'SUPER_ADMIN',
+  'CEO',
+  'CFO',
+  'CHRO',
+  'CMO',
+  'COO',
+  'CTO',
+  'MANAGING_DIRECTOR',
+  'EMERGENCY_RECOVERY_ADMIN',
+  'SECURITY_ADMIN',
+  'SYSTEM_ADMIN',
+]);
+
 @Injectable()
 export class RbacManagementService {
   constructor(
@@ -68,6 +86,28 @@ export class RbacManagementService {
       roleCodes: user.roleCodes ?? [],
       permissions: user.permissions ?? [],
     };
+  }
+
+  async listPublicRoles() {
+    const firstTenant = await this.prisma.tenant.findFirst({
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    if (!firstTenant) return [];
+
+    return this.prisma.role.findMany({
+      where: {
+        tenantId: firstTenant.id,
+        isActive: true,
+      },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        category: true,
+      },
+      orderBy: [{ category: 'asc' }, { name: 'asc' }],
+    });
   }
 
   async listRoles(tenantId: string, search?: string, category?: string) {
@@ -416,6 +456,21 @@ export class RbacManagementService {
     const expiresAt = data.expiresAt ? new Date(data.expiresAt) : null;
     if (expiresAt && expiresAt <= new Date()) {
       throw new BadRequestException('Temporary access expiration must be in the future.');
+    }
+
+    const existingActive = await this.prisma.userRoleAssignment.findFirst({
+      where: {
+        userId: targetUser.id,
+        roleId: role.id,
+        companyId: data.companyId ?? null,
+        branchId: data.branchId ?? null,
+        isActive: true,
+      },
+    });
+    if (existingActive) {
+      throw new ConflictException(
+        `Role "${role.name}" is already actively assigned to this user for the selected scope.`,
+      );
     }
 
     const assignment = await this.prisma.$transaction(async (tx) => {

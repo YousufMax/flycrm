@@ -576,7 +576,7 @@ export default function DocumentsPage() {
                   <tr className="border-b border-slate-100 bg-slate-50/70 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                     <th className="px-4 py-3">{bn ? 'ফাইলের নাম' : 'File Name'}</th>
                     <th className="px-3 py-3">{bn ? 'ধরন' : 'Type'}</th>
-                    <th className="hidden px-3 py-3 lg:table-cell">{bn ? 'বিভাগ' : 'Category'}</th>
+                    <th className="hidden px-3 py-3 xl:table-cell">{bn ? 'বিভাগ' : 'Category'}</th>
                     {tab !== 'trash' && <th className="px-3 py-3">{bn ? 'স্ট্যাটাস' : 'Status'}</th>}
                     <th className="hidden px-3 py-3 xl:table-cell">{bn ? 'সাইজ' : 'Size'}</th>
                     <th className="px-3 py-3">{bn ? 'তারিখ' : 'Date'}</th>
@@ -609,7 +609,7 @@ export default function DocumentsPage() {
                         <td className="max-w-[140px] truncate px-3 py-3 text-slate-600">
                           {humanize(d.documentType)}
                         </td>
-                        <td className="hidden whitespace-nowrap px-3 py-3 text-slate-500 lg:table-cell">
+                        <td className="hidden whitespace-nowrap px-3 py-3 text-slate-500 xl:table-cell">
                           {getCategoryLabel(d.ownerType)}
                         </td>
                         {tab !== 'trash' && (

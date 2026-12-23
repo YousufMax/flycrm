@@ -85,8 +85,7 @@ export class AuthController {
 
     const isProd = process.env.NODE_ENV === 'production';
     const cookieSameSite =
-      (process.env.COOKIE_SAMESITE as 'lax' | 'none' | 'strict' | undefined) ??
-      (isProd ? 'none' : 'lax');
+      (process.env.COOKIE_SAMESITE as 'lax' | 'none' | 'strict' | undefined) ?? 'lax';
     const cookieSecure =
       process.env.COOKIE_SECURE !== undefined
         ? process.env.COOKIE_SECURE === 'true'
@@ -96,18 +95,55 @@ export class AuthController {
       httpOnly: true,
       secure: cookieSecure,
       sameSite: cookieSameSite,
+      path: '/',
       maxAge: 12 * 60 * 60 * 1000,
     });
     res.cookie('refresh_token', result.refreshToken, {
       httpOnly: true,
       secure: cookieSecure,
       sameSite: cookieSameSite,
+      path: '/',
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 
     return {
       user: result.user,
       accessToken: result.accessToken,
+    };
+  }
+
+  @Post('refresh')
+  @Throttle({ default: { limit: 30, ttl: 60000 } })
+  @HttpCode(HttpStatus.OK)
+  async refresh(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const refreshToken = (req as Request & { cookies?: Record<string, string> }).cookies?.refresh_token;
+    const result = await this.authService.refreshSession(refreshToken, {
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+
+    const isProd = process.env.NODE_ENV === 'production';
+    const cookieSameSite =
+      (process.env.COOKIE_SAMESITE as 'lax' | 'none' | 'strict' | undefined) ?? 'lax';
+    const cookieSecure =
+      process.env.COOKIE_SECURE !== undefined
+        ? process.env.COOKIE_SECURE === 'true'
+        : isProd || cookieSameSite === 'none';
+
+    res.cookie('access_token', result.accessToken, {
+      httpOnly: true,
+      secure: cookieSecure,
+      sameSite: cookieSameSite,
+      path: '/',
+      maxAge: 12 * 60 * 60 * 1000,
+    });
+
+    return {
+      user: result.user,
+      refreshed: true,
     };
   }
 
@@ -126,8 +162,7 @@ export class AuthController {
     );
     const isProd = process.env.NODE_ENV === 'production';
     const cookieSameSite =
-      (process.env.COOKIE_SAMESITE as 'lax' | 'none' | 'strict' | undefined) ??
-      (isProd ? 'none' : 'lax');
+      (process.env.COOKIE_SAMESITE as 'lax' | 'none' | 'strict' | undefined) ?? 'lax';
     const cookieSecure =
       process.env.COOKIE_SECURE !== undefined
         ? process.env.COOKIE_SECURE === 'true'
@@ -136,11 +171,13 @@ export class AuthController {
       httpOnly: true,
       secure: cookieSecure,
       sameSite: cookieSameSite,
+      path: '/',
     });
     res.clearCookie('refresh_token', {
       httpOnly: true,
       secure: cookieSecure,
       sameSite: cookieSameSite,
+      path: '/',
     });
     return { loggedOut: true };
   }

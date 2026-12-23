@@ -195,6 +195,85 @@ export class AuthService {
     };
   }
 
+  async refreshSession(
+    refreshToken: string | undefined,
+    meta: { ipAddress?: string; userAgent?: string },
+  ) {
+    if (!refreshToken) {
+      throw new UnauthorizedException('Refresh token missing');
+    }
+
+    const now = new Date();
+    const sessions = await this.prisma.userSession.findMany({
+      where: {
+        revokedAt: null,
+        expiresAt: { gt: now },
+      },
+      include: {
+        user: true,
+      },
+      orderBy: { lastActiveAt: 'desc' },
+      take: 200,
+    });
+
+    let matchedSession: (typeof sessions)[number] | null = null;
+    for (const s of sessions) {
+      if (await verifySecret(s.refreshTokenHash, refreshToken)) {
+        matchedSession = s;
+        break;
+      }
+    }
+
+    if (!matchedSession) {
+      throw new UnauthorizedException('Invalid or expired session');
+    }
+
+    const user = matchedSession.user;
+    if (!user || user.deletedAt || !user.isActive || user.isSuspended) {
+      throw new UnauthorizedException('User account is suspended or inactive');
+    }
+
+    await this.prisma.userSession.update({
+      where: { id: matchedSession.id },
+      data: {
+        lastActiveAt: now,
+        ...(meta.ipAddress ? { ipAddress: meta.ipAddress } : {}),
+        ...(meta.userAgent ? { userAgent: meta.userAgent } : {}),
+      },
+    });
+
+    const payload: Omit<AuthenticatedUser, 'permissions'> = {
+      userId: user.id,
+      tenantId: user.tenantId,
+      username: user.username,
+      email: user.email,
+      category: user.category as UserCategory,
+      sessionId: matchedSession.id,
+    };
+
+    const jwtSecret = this.configService.get<string>('JWT_ACCESS_SECRET');
+    if (!jwtSecret && process.env.NODE_ENV === 'production') {
+      throw new Error('JWT_ACCESS_SECRET must be set in production');
+    }
+    const accessToken = await this.jwtService.signAsync(payload, {
+      secret: jwtSecret || 'dev_access_secret_change_me',
+      expiresIn: this.configService.get<string>('JWT_ACCESS_TTL', '15m'),
+    });
+
+    return {
+      accessToken,
+      user: {
+        id: user.id,
+        tenantId: user.tenantId,
+        username: user.username,
+        email: user.email,
+        category: user.category,
+        preferredLocale: user.preferredLocale,
+        mfaEnabled: user.mfaEnabled,
+      },
+    };
+  }
+
   async setupMfa(userId: string, tenantId: string) {
     const user = await this.prisma.user.findFirst({
       where: { id: userId, tenantId, deletedAt: null },

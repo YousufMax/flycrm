@@ -89,6 +89,17 @@ export class OnboardingController {
     return this.onboardingService.listApplications(req.user.tenantId, companyId);
   }
 
+  @Get(':id')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, RbacGuard)
+  @RequirePermission('onboarding', PermissionAction.VIEW)
+  getById(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.onboardingService.getApplicationById(req.user.tenantId, id);
+  }
+
   @Post()
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, RbacGuard)

@@ -223,3 +223,18 @@ export class RbacManagementController {
     return this.rbacService.listAuditLogs(req.user.tenantId);
   }
 }
+
+@ApiTags('RBAC Public')
+@Controller('rbac')
+export class PublicRbacController {
+  constructor(private readonly rbacService: RbacManagementService) {}
+
+  /**
+   * Public read-only catalog of active, non-privileged roles for Employee Registration.
+   * Excludes Ownership, Executive, Super Admin, and Security Admin roles.
+   */
+  @Get('roles/public')
+  listPublicRoles() {
+    return this.rbacService.listPublicRoles();
+  }
+}

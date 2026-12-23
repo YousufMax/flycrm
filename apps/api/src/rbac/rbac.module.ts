@@ -1,11 +1,14 @@
 import { Global, Module } from '@nestjs/common';
-import { RbacManagementController } from './rbac-management.controller';
+import {
+  PublicRbacController,
+  RbacManagementController,
+} from './rbac-management.controller';
 import { RbacManagementService } from './rbac-management.service';
 import { RbacGuard } from './rbac.guard';
 
 @Global()
 @Module({
-  controllers: [RbacManagementController],
+  controllers: [PublicRbacController, RbacManagementController],
   providers: [RbacGuard, RbacManagementService],
   exports: [RbacGuard, RbacManagementService],
 })

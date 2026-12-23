@@ -104,11 +104,13 @@ export function DocumentLightboxModal({
   onClose: () => void;
 }) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewMime, setPreviewMime] = useState<string>('');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!doc) {
       setPreviewUrl(null);
+      setPreviewMime('');
       return;
     }
     let active = true;
@@ -119,6 +121,7 @@ export function DocumentLightboxModal({
       .then((blob) => {
         if (!active || !blob) return;
         url = URL.createObjectURL(blob);
+        setPreviewMime(blob.type || '');
         setPreviewUrl(url);
       })
       .finally(() => {
@@ -133,9 +136,23 @@ export function DocumentLightboxModal({
 
   if (!doc) return null;
 
+  const isPdf =
+    previewMime.toLowerCase().includes('pdf') || /\.pdf$/i.test(doc.fileName);
+
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-md">
-      <div className="relative flex max-h-[88vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+    <div
+      role="dialog"
+      aria-modal="true"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-md"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        className={`relative flex max-h-[90vh] w-full flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl ${
+          isPdf ? 'max-w-4xl' : 'max-w-2xl'
+        }`}
+      >
         <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
@@ -157,21 +174,30 @@ export function DocumentLightboxModal({
             <button
               type="button"
               onClick={onClose}
+              aria-label="Close document preview"
               className="rounded-full border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
-        <div className="flex flex-1 items-center justify-center overflow-auto bg-slate-50 p-6">
+        <div className="flex flex-1 items-center justify-center overflow-auto bg-slate-50 p-4 sm:p-6">
           {loading ? (
             <p className="text-xs text-slate-500">Loading document preview...</p>
           ) : previewUrl ? (
-            <img
-              src={previewUrl}
-              alt={doc.fileName}
-              className="max-h-[64vh] w-auto rounded-2xl border border-slate-200 bg-white object-contain shadow-md"
-            />
+            isPdf ? (
+              <iframe
+                src={previewUrl}
+                title={doc.fileName}
+                className="h-[68vh] w-full rounded-2xl border border-slate-200 bg-white shadow-md"
+              />
+            ) : (
+              <img
+                src={previewUrl}
+                alt={doc.fileName}
+                className="max-h-[64vh] w-auto rounded-2xl border border-slate-200 bg-white object-contain shadow-md"
+              />
+            )
           ) : (
             <div className="text-center text-xs text-slate-500">
               <FileText className="mx-auto mb-2 h-8 w-8 text-slate-400" />

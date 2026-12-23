@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import { motion } from 'framer-motion';
 import { ImageSlider } from '@/components/ui/image-slider';
 import { useCompanySettings } from '@/lib/company-settings';
+import { clearPermissionsCache } from '@/lib/permissions';
 import { useI18n } from '@/lib/i18n';
 import { LocaleCode } from '@fly-foreign/shared';
 import { ArrowRight, Eye, EyeOff, Lock, Mail } from 'lucide-react';
@@ -23,6 +24,23 @@ export default function LoginPage() {
   const [isError, setIsError] = React.useState(false);
 
   const images = ['/assets/login-bg.jpg', '/assets/register-bg.jpg'];
+
+  // If visitor already has a valid session cookie, send them straight to their dashboard
+  React.useEffect(() => {
+    let active = true;
+    const apiBase =
+      process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+    fetch(`${apiBase}/rbac/me`, { credentials: 'include' })
+      .then((res) => {
+        if (active && res.ok) {
+          router.replace('/');
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -44,10 +62,9 @@ export default function LoginPage() {
         setStatusMsg(json.message ?? 'Invalid email or password.');
         return;
       }
+      clearPermissionsCache();
       setStatusMsg(`Welcome, ${json.user.username}! Redirecting...`);
-      setTimeout(() => {
-        router.push('/');
-      }, 450);
+      router.replace('/');
     } catch {
       setIsError(true);
       setStatusMsg('Unable to reach server. Please try again.');

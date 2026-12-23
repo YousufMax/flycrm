@@ -44,6 +44,9 @@ describe('OnboardingService', () => {
       findFirst: jest.fn().mockResolvedValue(null),
       create: jest.fn(),
     },
+    roleAssignmentHistory: {
+      create: jest.fn(),
+    },
     notificationMessage: {
       create: jest.fn(),
     },

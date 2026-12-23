@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { PermissionAction } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
 import { EmployeeWorkspaceDashboard } from '@/components/EmployeeWorkspaceDashboard';
@@ -106,12 +107,20 @@ function formatLabel(val: string): string {
 }
 
 export default function ManagementDashboardPage() {
+  const router = useRouter();
   const { t } = useI18n();
   const { ctx, loading: permsLoading, canAny } = usePermissions();
+
+  useEffect(() => {
+    if (!permsLoading && !ctx) {
+      router.replace('/login');
+    }
+  }, [permsLoading, ctx, router]);
+
   const canViewExecMetrics =
-    permsLoading || !ctx
-      ? true
-      : ctx.isOwnership || canAny(['reports', 'finance', 'accounting'], PermissionAction.VIEW);
+    !permsLoading &&
+    !!ctx &&
+    (ctx.isOwnership || canAny(['reports', 'finance', 'accounting'], PermissionAction.VIEW));
   const canAddClient =
     permsLoading || !ctx ? true : canAny(['crm', 'customers'], PermissionAction.CREATE);
   const canViewExpenses =
@@ -316,7 +325,15 @@ export default function ManagementDashboardPage() {
     URL.revokeObjectURL(url);
   };
 
-  if (!permsLoading && ctx && !canViewExecMetrics) {
+  if (permsLoading || !ctx) {
+    return (
+      <div className="flex min-h-[100dvh] items-center justify-center bg-slate-50">
+        <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-200 border-t-[#E2136E]" />
+      </div>
+    );
+  }
+
+  if (!canViewExecMetrics) {
     return (
       <AppShell title="Staff Workspace">
         <EmployeeWorkspaceDashboard
@@ -384,26 +401,28 @@ export default function ManagementDashboardPage() {
               </option>
             ))}
           </select>
-          <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] font-semibold text-slate-500 sm:flex-initial">
-            <span className="shrink-0">{t.dash.from}</span>
-            <input
-              type="date"
-              value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
-              className="min-w-0 flex-1 bg-transparent text-xs font-medium text-slate-700 outline-none sm:flex-initial"
-              title="Filter From Date"
-            />
-          </label>
-          <label className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] font-semibold text-slate-500 sm:flex-initial">
-            <span className="shrink-0">{t.dash.to}</span>
-            <input
-              type="date"
-              value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
-              className="min-w-0 flex-1 bg-transparent text-xs font-medium text-slate-700 outline-none sm:flex-initial"
-              title="Filter To Date"
-            />
-          </label>
+          <div className="grid w-full grid-cols-1 gap-2 sm:flex sm:w-auto sm:items-center">
+            <label className="flex h-9 w-full min-w-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] font-semibold text-slate-500 sm:h-8 sm:w-auto">
+              <span className="w-9 shrink-0 sm:w-auto">{t.dash.from}</span>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="min-w-0 flex-1 bg-transparent text-xs font-medium text-slate-700 outline-none sm:flex-initial"
+                title="Filter From Date"
+              />
+            </label>
+            <label className="flex h-9 w-full min-w-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50/70 px-2.5 text-[11px] font-semibold text-slate-500 sm:h-8 sm:w-auto">
+              <span className="w-9 shrink-0 sm:w-auto">{t.dash.to}</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="min-w-0 flex-1 bg-transparent text-xs font-medium text-slate-700 outline-none sm:flex-initial"
+                title="Filter To Date"
+              />
+            </label>
+          </div>
           {(branchId !== 'ALL' || dateFrom || dateTo) && (
             <button
               type="button"

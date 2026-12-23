@@ -189,7 +189,7 @@ export class DocumentsService {
       );
     }
 
-    const isAdmin = ADMIN_CATEGORIES.has(user.category);
+    const isAdmin = Boolean(user.isOwnership) || ADMIN_CATEGORIES.has(user.category);
     if (!isAdmin) {
       const ownProfile = await this.prisma.employeeProfile.findFirst({
         where: { tenantId, userId: user.userId },

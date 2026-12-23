@@ -64,8 +64,49 @@ interface ContractTypeItem {
   claimCycleDays: number;
 }
 
+interface RbacRoleOption {
+  id: string;
+  code: string;
+  name: string;
+  category: string;
+  isActive?: boolean;
+  isOwnership?: boolean;
+  _count?: { userAssignments?: number };
+}
+
+interface EmployeeRoleAssignment {
+  assignmentId: string;
+  roleId: string;
+  roleCode: string;
+  roleName: string;
+  roleCategory: string;
+  isOwnership?: boolean;
+  isSystem?: boolean;
+  isActive: boolean;
+  branchId?: string | null;
+  companyId?: string | null;
+  assignedById?: string | null;
+  assignedByLabel?: string | null;
+  expiresAt?: string | null;
+  reason?: string | null;
+  createdAt: string;
+  permissions?: Array<{ resource: string; action: string; scope: string }>;
+}
+
+interface EmployeeRoleHistoryItem {
+  id: string;
+  action: string;
+  roleCode: string;
+  roleName: string;
+  performedByLabel?: string | null;
+  reason?: string | null;
+  expiresAt?: string | null;
+  createdAt: string;
+}
+
 interface EmployeeListItem {
   id: string;
+  userId?: string;
   personalPhotoId?: string | null;
   employeeCode: string;
   fullName: string;
@@ -74,8 +115,10 @@ interface EmployeeListItem {
   nationality?: string;
   educationLevel?: string;
   category: string;
+  departmentName?: string | null;
   jobCategory?: string;
   position?: string;
+  roles?: Array<{ id: string; code: string; name: string; category: string }>;
   branchId: string;
   branch?: BranchItem | null;
   reportingManagerId?: string | null;
@@ -137,6 +180,8 @@ interface FullEmployeeProfile extends EmployeeListItem {
     };
   } | null;
   roles?: Array<{ id: string; code: string; name: string; category: string }>;
+  roleAssignments?: EmployeeRoleAssignment[];
+  roleHistory?: EmployeeRoleHistoryItem[];
   documents?: Array<{
     id: string;
     documentType: string;
@@ -185,7 +230,82 @@ interface OnboardingAppItem {
   nomineeName: string;
   nomineeWhatsappNumber?: string;
   nomineeVerificationStatus: string;
+  documentCount?: number;
+  personalPhotoId?: string | null;
+  branch?: { id: string; code: string; name: string; city?: string } | null;
   createdAt: string;
+}
+
+interface OnboardingDocumentItem {
+  id: string;
+  documentType: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  reviewStatus?: string;
+  createdAt: string;
+}
+
+interface FullOnboardingApplication extends OnboardingAppItem {
+  firstName: string;
+  lastName: string;
+  dateOfBirth: string;
+  gender: string;
+  mobileCountryCode?: string;
+  whatsappSameAsMobile?: boolean;
+  whatsappNumber?: string | null;
+  presentAddress: string;
+  permanentSameAsPresent?: boolean;
+  permanentAddress: string;
+  nationality: string;
+  nidOrPassport: string;
+  educationLevel: string;
+  departmentName?: string | null;
+  designationTitle?: string | null;
+  reportingManager?: string | null;
+  employmentLevel: string;
+  employmentType: string;
+  joiningDate: string;
+  probationMonths: number;
+  agentLocation?: string | null;
+  commissionCategory?: string | null;
+  basicSalary: string;
+  currency: string;
+  hasReference?: boolean;
+  referenceName?: string | null;
+  referenceContact?: string | null;
+  referenceRelationship?: string | null;
+  referenceNotes?: string | null;
+  nomineeRelation?: string | null;
+  nomineeNid: string;
+  nomineeContact: string;
+  nomineeAddress?: string | null;
+  nomineeWhatsappCountryCode?: string | null;
+  nomineeOtherInfo?: string | null;
+  nomineeVerificationNotes?: string | null;
+  emergencyContacts?: Array<{
+    name?: string;
+    relationship?: string;
+    phone?: string;
+    whatsapp?: string;
+    address?: string;
+  }>;
+  bankDetails?: {
+    bankName?: string;
+    bankBranch?: string;
+    accountHolderName?: string;
+    accountNumber?: string;
+    routingNumber?: string;
+    accountType?: string;
+  } | null;
+  legalConsentAccepted?: boolean;
+  legalConsentAt?: string | null;
+  employeeSignedAt?: string | null;
+  correctionNotes?: string | null;
+  rejectionReason?: string | null;
+  approvedAt?: string | null;
+  contractType?: ContractTypeItem | null;
+  documents: OnboardingDocumentItem[];
 }
 
 const inputCls =
@@ -213,6 +333,7 @@ export default function EmployeeDirectoryPage() {
   const [approvalFilter, setApprovalFilter] = useState<'pending' | 'all'>('pending');
   const [branches, setBranches] = useState<BranchItem[]>([]);
   const [contractTypes, setContractTypes] = useState<ContractTypeItem[]>([]);
+  const [availableRoles, setAvailableRoles] = useState<RbacRoleOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [authError, setAuthError] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
@@ -222,16 +343,22 @@ export default function EmployeeDirectoryPage() {
   const [search, setSearch] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
   const [levelFilter, setLevelFilter] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE' | 'EXPIRING' | 'NOMINEE_PENDING'>('ALL');
   const [sortBy, setSortBy] = useState<'newest' | 'name' | 'salary'>('newest');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkBranchId, setBulkBranchId] = useState('');
 
+  // Role assignment UI inside Manager View Profile
+  const [assignRoleId, setAssignRoleId] = useState('');
+  const [assignRoleReason, setAssignRoleReason] = useState('');
+  const [expandedRoleId, setExpandedRoleId] = useState<string | null>(null);
+
   // Profile Modal State
   const [selectedProfile, setSelectedProfile] = useState<FullEmployeeProfile | null>(null);
   const [profileLoading, setProfileLoading] = useState(false);
   const [profileTab, setProfileTab] = useState<
-    'overview' | 'contract' | 'compensation' | 'nominee' | 'documents' | 'manage'
+    'overview' | 'contract' | 'compensation' | 'nominee' | 'documents' | 'roles' | 'manage'
   >('overview');
   const [lightboxDoc, setLightboxDoc] = useState<{
     id: string;
@@ -239,6 +366,14 @@ export default function EmployeeDirectoryPage() {
     fileName: string;
     fileSizeBytes: number;
   } | null>(null);
+
+  // Pending Onboarding Application Review Modal State
+  const [selectedOnboarding, setSelectedOnboarding] = useState<FullOnboardingApplication | null>(null);
+  const [onboardingLoading, setOnboardingLoading] = useState(false);
+  const [onboardingTab, setOnboardingTab] = useState<
+    'personal' | 'employment' | 'nominee' | 'documents'
+  >('personal');
+  const [onboardingError, setOnboardingError] = useState<string | null>(null);
 
   // Edit Profile State
   const [editMode, setEditMode] = useState(false);
@@ -280,11 +415,12 @@ export default function EmployeeDirectoryPage() {
     setLoading(true);
     setAuthError(null);
     try {
-      const [empRes, brRes, ctRes, obRes] = await Promise.all([
+      const [empRes, brRes, ctRes, obRes, rolesRes] = await Promise.all([
         fetch(`${API_BASE}/employees`, { credentials: 'include' }),
         fetch(`${API_BASE}/organization/branches/public`),
         fetch(`${API_BASE}/employees/contract-types`, { credentials: 'include' }),
         fetch(`${API_BASE}/onboarding`, { credentials: 'include' }).catch(() => null),
+        fetch(`${API_BASE}/rbac/roles`, { credentials: 'include' }).catch(() => null),
       ]);
       if (empRes.status === 401 || empRes.status === 403) {
         setAuthError('Please sign in to view the Employee Directory.');
@@ -297,6 +433,10 @@ export default function EmployeeDirectoryPage() {
       if (obRes && obRes.ok) {
         const obData = await obRes.json();
         setOnboardingApps(Array.isArray(obData) ? obData : []);
+      }
+      if (rolesRes && rolesRes.ok) {
+        const rData = await rolesRes.json();
+        setAvailableRoles(Array.isArray(rData) ? rData : []);
       }
     } catch {
       setBanner({ type: 'err', text: 'Unable to reach API server.' });
@@ -362,6 +502,31 @@ export default function EmployeeDirectoryPage() {
     }
   };
 
+  const openOnboardingReview = async (id: string, preserveTab = false) => {
+    setOnboardingLoading(true);
+    setOnboardingError(null);
+    if (!preserveTab) {
+      setOnboardingTab('personal');
+    }
+    try {
+      const res = await fetch(`${API_BASE}/onboarding/${id}`, { credentials: 'include' });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setOnboardingError(
+          typeof json.message === 'string'
+            ? json.message
+            : 'Unable to load application details. You may not have permission.',
+        );
+        return;
+      }
+      setSelectedOnboarding(json as FullOnboardingApplication);
+    } catch {
+      setOnboardingError('Unable to reach API server.');
+    } finally {
+      setOnboardingLoading(false);
+    }
+  };
+
   const apiAction = async (
     url: string,
     method: 'POST' | 'PATCH' | 'DELETE',
@@ -388,23 +553,42 @@ export default function EmployeeDirectoryPage() {
     await loadDirectory();
     if (closeModal) {
       setSelectedProfile(null);
+      setSelectedOnboarding(null);
     } else if (selectedProfile) {
       await openProfile(selectedProfile.id);
+    } else if (selectedOnboarding) {
+      await openOnboardingReview(selectedOnboarding.id, true);
     }
     return true;
   };
+
+  const roleCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const emp of employees) {
+      const seen = new Set<string>();
+      for (const r of emp.roles ?? []) {
+        if (!seen.has(r.code)) {
+          seen.add(r.code);
+          counts.set(r.code, (counts.get(r.code) ?? 0) + 1);
+        }
+      }
+    }
+    return counts;
+  }, [employees]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = employees.filter((e) => {
       if (branchFilter && e.branchId !== branchFilter) return false;
       if (levelFilter && e.employmentLevel !== levelFilter) return false;
+      if (roleFilter && !(e.roles ?? []).some((r) => r.code === roleFilter)) return false;
       if (statusFilter === 'ACTIVE' && !e.isActive) return false;
       if (statusFilter === 'INACTIVE' && e.isActive) return false;
       if (statusFilter === 'EXPIRING' && !e.expiringSoon) return false;
       if (statusFilter === 'NOMINEE_PENDING' && e.nomineeVerificationStatus !== 'PENDING') return false;
       if (q) {
-        const hay = `${e.fullName} ${e.employeeCode} ${e.email ?? ''} ${e.mobileNumber ?? ''} ${e.jobCategory ?? ''} ${e.position ?? ''}`.toLowerCase();
+        const roleText = (e.roles ?? []).map((r) => `${r.name} ${r.code}`).join(' ');
+        const hay = `${e.fullName} ${e.employeeCode} ${e.email ?? ''} ${e.mobileNumber ?? ''} ${e.jobCategory ?? ''} ${e.position ?? ''} ${e.departmentName ?? ''} ${roleText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -417,7 +601,7 @@ export default function EmployeeDirectoryPage() {
       return [...list].sort((a, b) => Number(b.basicSalary) - Number(a.basicSalary));
     }
     return list;
-  }, [employees, search, branchFilter, levelFilter, statusFilter, sortBy]);
+  }, [employees, search, branchFilter, levelFilter, roleFilter, statusFilter, sortBy]);
 
   const stats = useMemo(() => {
     const total = employees.length;
@@ -726,15 +910,29 @@ export default function EmployeeDirectoryPage() {
                 return (
                   <div
                     key={app.id}
-                    className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-slate-300 sm:flex-row sm:items-center sm:px-5"
+                    className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm transition hover:border-[#E2136E]/40 sm:flex-row sm:items-center sm:px-5"
                   >
-                    <div className="flex min-w-0 items-start gap-3.5">
-                      <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[#E2136E]/10 text-xs font-extrabold text-[#E2136E]">
-                        {getInitials(app.fullName)}
+                    <button
+                      type="button"
+                      onClick={() => openOnboardingReview(app.id)}
+                      className="flex min-w-0 flex-1 items-start gap-3.5 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E2136E] rounded-xl"
+                      title="Click to inspect full application & documents"
+                    >
+                      <div className="h-11 w-11 shrink-0 overflow-hidden rounded-2xl bg-[#E2136E]/10">
+                        <AuthDocumentImage
+                          docId={app.personalPhotoId}
+                          alt={app.fullName}
+                          className="h-full w-full object-cover"
+                          fallback={
+                            <div className="flex h-full w-full items-center justify-center text-xs font-extrabold text-[#E2136E]">
+                              {getInitials(app.fullName)}
+                            </div>
+                          }
+                        />
                       </div>
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="truncate text-sm font-bold text-slate-900">
+                          <h3 className="truncate text-sm font-bold text-slate-900 underline-offset-2 hover:text-[#E2136E] hover:underline">
                             {app.fullName}
                           </h3>
                           {app.generatedEmployeeId && (
@@ -747,6 +945,12 @@ export default function EmployeeDirectoryPage() {
                           >
                             {app.status.replace(/_/g, ' ')}
                           </span>
+                          {typeof app.documentCount === 'number' && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                              <FileText className="h-3 w-3" />
+                              {app.documentCount} {app.documentCount === 1 ? 'doc' : 'docs'}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
@@ -780,9 +984,17 @@ export default function EmployeeDirectoryPage() {
                           </span>
                         </div>
                       </div>
-                    </div>
+                    </button>
 
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openOnboardingReview(app.id)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 transition hover:border-[#E2136E]/40 hover:bg-[#E2136E]/5 hover:text-[#E2136E]"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        View Details
+                      </button>
                       {!nomineeVerified && (
                         <button
                           type="button"
@@ -870,16 +1082,16 @@ export default function EmployeeDirectoryPage() {
 
         {/* Mobile-Responsive Search, Filter & Sort Bar */}
         <div className="grid gap-2.5 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:grid-cols-2 lg:grid-cols-12">
-          <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 sm:col-span-2 lg:col-span-4">
+          <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3 py-2 sm:col-span-2 lg:col-span-3">
             <Search className="h-4 w-4 shrink-0 text-slate-400" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search name, ID, email, phone, position..."
+              placeholder="Search name, ID, position, dept, role..."
               className="w-full bg-transparent text-xs text-slate-900 outline-none placeholder:text-slate-400"
             />
           </div>
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)} className={selectCls}>
               <option value="">All Branches</option>
               {branches.map((b) => (
@@ -887,6 +1099,23 @@ export default function EmployeeDirectoryPage() {
                   {b.name}
                 </option>
               ))}
+            </select>
+          </div>
+          <div className="lg:col-span-3">
+            <select
+              aria-label="Filter by RBAC Role"
+              value={roleFilter}
+              onChange={(e) => setRoleFilter(e.target.value)}
+              className={selectCls}
+            >
+              <option value="">All Roles ({employees.length})</option>
+              {availableRoles
+                .filter((r) => r.isActive !== false)
+                .map((r) => (
+                  <option key={r.id} value={r.code}>
+                    {r.name} ({roleCounts.get(r.code) ?? 0})
+                  </option>
+                ))}
             </select>
           </div>
           <div className="lg:col-span-2">
@@ -898,15 +1127,15 @@ export default function EmployeeDirectoryPage() {
               <option value="CUSTOM">Custom</option>
             </select>
           </div>
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
               className={selectCls}
             >
-              <option value="newest">Sort: Newest First</option>
+              <option value="newest">Sort: Newest</option>
               <option value="name">Sort: Name (A–Z)</option>
-              <option value="salary">Sort: Salary (High–Low)</option>
+              <option value="salary">Sort: Salary</option>
             </select>
           </div>
         </div>
@@ -1136,6 +1365,7 @@ export default function EmployeeDirectoryPage() {
                           { id: 'compensation', label: 'Salary & Claims' },
                           { id: 'nominee', label: 'Nominee & Bank' },
                           { id: 'documents', label: `Documents (${selectedProfile.documents?.length ?? 0})` },
+                          { id: 'roles', label: `Roles & Access (${selectedProfile.roleAssignments?.length ?? selectedProfile.roles?.length ?? 0})` },
                           { id: 'manage', label: 'Status & Delete' },
                         ].map((t) => (
                           <button
@@ -1671,6 +1901,245 @@ export default function EmployeeDirectoryPage() {
                         </div>
                       )}
 
+                      {profileTab === 'roles' && (
+                        <div className="space-y-5">
+                          {/* Job Position vs System Access Role Clarity Banner */}
+                          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs">
+                            <div className="space-y-0.5">
+                              <p className="font-bold text-slate-900">
+                                Position: <span className="text-[#E2136E]">{selectedProfile.position || 'Not set'}</span>
+                                {selectedProfile.departmentName ? (
+                                  <span className="ml-2 font-medium text-slate-600">
+                                    • Dept: {selectedProfile.departmentName}
+                                  </span>
+                                ) : null}
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                Job Position defines title; RBAC Roles below control backend-enforced system permissions.
+                              </p>
+                            </div>
+                            <Link
+                              href="/roles-permissions"
+                              className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E]/40 hover:text-[#E2136E]"
+                            >
+                              <Shield className="h-3.5 w-3.5" />
+                              Manage Global Roles
+                            </Link>
+                          </div>
+
+                          {/* Assign Existing Role */}
+                          {availableRoles.length > 0 && selectedProfile.userId && (
+                            <div className="rounded-2xl border border-slate-200 bg-white p-4">
+                              <h4 className="mb-3 flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                                <Plus className="h-4 w-4 text-[#E2136E]" />
+                                Assign RBAC Role
+                              </h4>
+                              <div className="grid gap-2.5 sm:grid-cols-12">
+                                <div className="sm:col-span-5">
+                                  <select
+                                    aria-label="Select Role to Assign"
+                                    value={assignRoleId}
+                                    onChange={(e) => setAssignRoleId(e.target.value)}
+                                    className={selectCls}
+                                  >
+                                    <option value="">Select active role...</option>
+                                    {availableRoles
+                                      .filter(
+                                        (r) =>
+                                          r.isActive !== false &&
+                                          !(selectedProfile.roleAssignments ?? []).some(
+                                            (a) => a.roleId === r.id && a.isActive,
+                                          ),
+                                      )
+                                      .map((r) => (
+                                        <option key={r.id} value={r.id}>
+                                          {r.name} ({r.code})
+                                        </option>
+                                      ))}
+                                  </select>
+                                </div>
+                                <div className="sm:col-span-4">
+                                  <Input
+                                    value={assignRoleReason}
+                                    onChange={(e) => setAssignRoleReason(e.target.value)}
+                                    placeholder="Reason (optional)"
+                                    className={inputCls}
+                                  />
+                                </div>
+                                <div className="sm:col-span-3">
+                                  <button
+                                    type="button"
+                                    disabled={!assignRoleId}
+                                    onClick={async () => {
+                                      if (!assignRoleId || !selectedProfile.userId) return;
+                                      const ok = await apiAction(
+                                        '/rbac/assignments',
+                                        'POST',
+                                        {
+                                          userId: selectedProfile.userId,
+                                          roleId: assignRoleId,
+                                          branchId: selectedProfile.branchId,
+                                          reason: assignRoleReason.trim() || 'Assigned via Manager View Profile',
+                                        },
+                                        'Role assigned successfully.',
+                                      );
+                                      if (ok) {
+                                        setAssignRoleId('');
+                                        setAssignRoleReason('');
+                                      }
+                                    }}
+                                    className={`${primaryBtnCls} w-full`}
+                                  >
+                                    <Shield className="h-3.5 w-3.5" />
+                                    Assign Role
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Currently Assigned Roles & Permissions */}
+                          <div className="space-y-3">
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                              Assigned Roles ({selectedProfile.roleAssignments?.length ?? 0})
+                            </h4>
+                            {!selectedProfile.roleAssignments || selectedProfile.roleAssignments.length === 0 ? (
+                              <div className="rounded-2xl border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500">
+                                No active RBAC roles assigned.
+                              </div>
+                            ) : (
+                              selectedProfile.roleAssignments.map((ra) => {
+                                const isExpanded = expandedRoleId === ra.assignmentId;
+                                return (
+                                  <div
+                                    key={ra.assignmentId}
+                                    className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+                                  >
+                                    <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+                                      <div className="min-w-0 space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                          <span className="text-xs font-bold text-slate-900">
+                                            {ra.roleName}
+                                          </span>
+                                          <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
+                                            {ra.roleCode}
+                                          </span>
+                                          {ra.isOwnership && (
+                                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                              Ownership
+                                            </span>
+                                          )}
+                                          <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700">
+                                            {ra.permissions?.length ?? 0} perms
+                                          </span>
+                                        </div>
+                                        <p className="text-[11px] text-slate-500">
+                                          Assigned {new Date(ra.createdAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}
+                                          {ra.assignedByLabel ? ` by ${ra.assignedByLabel}` : ''}
+                                          {ra.reason ? ` • "${ra.reason}"` : ''}
+                                        </p>
+                                      </div>
+                                      <div className="flex items-center gap-2">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setExpandedRoleId(isExpanded ? null : ra.assignmentId)
+                                          }
+                                          className="inline-flex h-8 items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
+                                        >
+                                          <Eye className="h-3.5 w-3.5" />
+                                          {isExpanded ? 'Hide Perms' : 'View Perms'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            if (
+                                              !window.confirm(
+                                                `Remove role "${ra.roleName}" from ${selectedProfile.fullName}? (This will not delete the employee or global role.)`,
+                                              )
+                                            ) {
+                                              return;
+                                            }
+                                            apiAction(
+                                              `/rbac/assignments/${ra.assignmentId}?reason=${encodeURIComponent('Removed via Manager View Profile')}`,
+                                              'DELETE',
+                                              undefined,
+                                              `Role "${ra.roleName}" removed.`,
+                                            );
+                                          }}
+                                          className="inline-flex h-8 items-center gap-1 rounded-xl border border-rose-200 bg-white px-2.5 text-[11px] font-semibold text-rose-600 hover:bg-rose-50"
+                                        >
+                                          <Trash2 className="h-3.5 w-3.5" />
+                                          Remove
+                                        </button>
+                                      </div>
+                                    </div>
+                                    {isExpanded && (
+                                      <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3">
+                                        {ra.permissions && ra.permissions.length > 0 ? (
+                                          <div className="flex flex-wrap gap-1.5">
+                                            {ra.permissions.map((perm, idx) => (
+                                              <span
+                                                key={`${perm.resource}-${perm.action}-${idx}`}
+                                                className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[10px] font-medium text-slate-700"
+                                              >
+                                                {perm.resource}:{perm.action} ({perm.scope})
+                                              </span>
+                                            ))}
+                                          </div>
+                                        ) : (
+                                          <p className="text-[11px] text-slate-500">
+                                            No enabled permissions configured for this role.
+                                          </p>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })
+                            )}
+                          </div>
+
+                          {/* Role Assignment History */}
+                          {selectedProfile.roleHistory && selectedProfile.roleHistory.length > 0 && (
+                            <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4">
+                              <h4 className="mb-2.5 text-xs font-bold uppercase tracking-wider text-slate-600">
+                                Role Assignment History
+                              </h4>
+                              <div className="space-y-1.5">
+                                {selectedProfile.roleHistory.map((h) => (
+                                  <div
+                                    key={h.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white px-3 py-2 text-[11px] text-slate-700"
+                                  >
+                                    <span>
+                                      <strong
+                                        className={
+                                          h.action === 'REVOKED'
+                                            ? 'text-rose-600'
+                                            : 'text-emerald-700'
+                                        }
+                                      >
+                                        {h.action}
+                                      </strong>{' '}
+                                      <strong>{h.roleName}</strong>{' '}
+                                      <span className="font-mono text-[10px] text-slate-400">
+                                        ({h.roleCode})
+                                      </span>
+                                      {h.performedByLabel ? ` by ${h.performedByLabel}` : ''}
+                                      {h.reason ? ` — ${h.reason}` : ''}
+                                    </span>
+                                    <span className="text-[10px] text-slate-400">
+                                      {new Date(h.createdAt).toLocaleString('en-GB')}
+                                    </span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {profileTab === 'manage' && (
                         <div className="space-y-4">
                           <div className="rounded-2xl border border-slate-200 p-4">
@@ -1758,6 +2227,543 @@ export default function EmployeeDirectoryPage() {
                           </div>
                         </div>
                       )}
+                    </div>
+                  </>
+                )
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Pending Employee / Onboarding Application Review Modal */}
+        {(selectedOnboarding || onboardingLoading || onboardingError) && (
+          <div
+            role="dialog"
+            aria-modal="true"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 backdrop-blur-sm sm:p-6"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setSelectedOnboarding(null);
+                setOnboardingError(null);
+              }
+            }}
+          >
+            <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl">
+              {onboardingLoading && !selectedOnboarding ? (
+                <div className="flex flex-col items-center justify-center gap-3 py-20 text-xs font-semibold text-slate-500">
+                  <RefreshCw className="h-6 w-6 animate-spin text-[#E2136E]" />
+                  Loading full application & documents...
+                </div>
+              ) : onboardingError && !selectedOnboarding ? (
+                <div className="p-8 text-center">
+                  <ShieldAlert className="mx-auto h-10 w-10 text-rose-500" />
+                  <h3 className="mt-3 text-sm font-bold text-slate-900">Access Error</h3>
+                  <p className="mt-1 text-xs text-slate-500">{onboardingError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setOnboardingError(null)}
+                    className={`${secondaryBtnCls} mt-5`}
+                  >
+                    Close
+                  </button>
+                </div>
+              ) : (
+                selectedOnboarding && (
+                  <>
+                    {/* Header */}
+                    <div className="flex items-start justify-between gap-4 border-b border-slate-200 bg-gradient-to-r from-slate-50 to-white px-5 py-4 sm:px-6">
+                      <div className="flex min-w-0 items-center gap-3.5">
+                        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-slate-200 bg-[#E2136E]/10 shadow-sm">
+                          <AuthDocumentImage
+                            docId={selectedOnboarding.personalPhotoId}
+                            alt={selectedOnboarding.fullName}
+                            className="h-full w-full object-cover"
+                            fallback={
+                              <div className="flex h-full w-full items-center justify-center text-base font-extrabold text-[#E2136E]">
+                                {getInitials(selectedOnboarding.fullName)}
+                              </div>
+                            }
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h2 className="truncate text-base font-bold text-slate-900 sm:text-lg">
+                              {selectedOnboarding.fullName}
+                            </h2>
+                            {selectedOnboarding.generatedEmployeeId && (
+                              <span className="rounded-md bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-700">
+                                {selectedOnboarding.generatedEmployeeId}
+                              </span>
+                            )}
+                            <span
+                              className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${
+                                selectedOnboarding.status === 'APPROVED'
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                  : selectedOnboarding.status === 'REJECTED'
+                                    ? 'border-rose-200 bg-rose-50 text-rose-700'
+                                    : 'border-amber-200 bg-amber-50 text-amber-800'
+                              }`}
+                            >
+                              {selectedOnboarding.status.replace(/_/g, ' ')}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-xs text-slate-500">
+                            {selectedOnboarding.position ||
+                              selectedOnboarding.jobCategory ||
+                              selectedOnboarding.employeeCategory.replace(/_/g, ' ')}{' '}
+                            • Submitted{' '}
+                            {new Date(selectedOnboarding.createdAt).toLocaleDateString('en-GB', {
+                              day: '2-digit',
+                              month: 'short',
+                              year: 'numeric',
+                            })}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOnboarding(null)}
+                        aria-label="Close review modal"
+                        className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                      >
+                        <X className="h-5 w-5" />
+                      </button>
+                    </div>
+
+                    {/* Tabs */}
+                    <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-200 bg-slate-50/70 px-5 py-2.5 sm:px-6">
+                      {[
+                        { id: 'personal', label: 'Personal & Contact' },
+                        { id: 'employment', label: 'Job, Bank & Emergency' },
+                        { id: 'nominee', label: 'Nominee' },
+                        {
+                          id: 'documents',
+                          label: `Documents (${selectedOnboarding.documents?.length ?? 0})`,
+                        },
+                      ].map((t) => (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() =>
+                            setOnboardingTab(
+                              t.id as 'personal' | 'employment' | 'nominee' | 'documents',
+                            )
+                          }
+                          className={`shrink-0 rounded-xl px-3.5 py-2 text-xs font-semibold transition ${
+                            onboardingTab === t.id
+                              ? 'bg-[#E2136E] text-white shadow-sm'
+                              : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Body */}
+                    <div className="flex-1 overflow-y-auto p-5 sm:p-6">
+                      {onboardingTab === 'personal' && (
+                        <div className="space-y-5">
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <InfoRow icon={Users} label="Full Name" value={selectedOnboarding.fullName} />
+                            <InfoRow
+                              icon={Calendar}
+                              label="Date of Birth"
+                              value={
+                                selectedOnboarding.dateOfBirth
+                                  ? new Date(selectedOnboarding.dateOfBirth).toLocaleDateString('en-GB', {
+                                      day: '2-digit',
+                                      month: 'short',
+                                      year: 'numeric',
+                                    })
+                                  : null
+                              }
+                            />
+                            <InfoRow icon={Users} label="Gender" value={selectedOnboarding.gender} />
+                            <InfoRow icon={Globe} label="Nationality" value={selectedOnboarding.nationality} />
+                            <InfoRow icon={CreditCard} label="NID / Passport Number" value={selectedOnboarding.nidOrPassport} />
+                            <InfoRow icon={GraduationCap} label="Education Level" value={selectedOnboarding.educationLevel} />
+                            <InfoRow icon={Mail} label="Email Address" value={selectedOnboarding.email} />
+                            <InfoRow icon={Phone} label="Mobile Number" value={selectedOnboarding.mobileNumber} />
+                            <InfoRow
+                              icon={Phone}
+                              label="WhatsApp Number"
+                              value={
+                                selectedOnboarding.whatsappNumber ||
+                                (selectedOnboarding.whatsappSameAsMobile ? selectedOnboarding.mobileNumber : null)
+                              }
+                            />
+                            <InfoRow
+                              icon={FileCheck2}
+                              label="Legal & NDA Consent"
+                              value={
+                                selectedOnboarding.legalConsentAccepted
+                                  ? `Accepted${
+                                      selectedOnboarding.legalConsentAt
+                                        ? ` on ${new Date(selectedOnboarding.legalConsentAt).toLocaleString('en-GB')}`
+                                        : ''
+                                    }`
+                                  : 'Not accepted'
+                              }
+                            />
+                            <InfoRow icon={MapPin} label="Present Address" value={selectedOnboarding.presentAddress} full />
+                            <InfoRow icon={MapPin} label="Permanent Address" value={selectedOnboarding.permanentAddress} full />
+                          </div>
+
+                          {selectedOnboarding.hasReference && (
+                            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                              <h4 className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-600">
+                                Reference Information
+                              </h4>
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                <InfoRow icon={Users} label="Reference Name" value={selectedOnboarding.referenceName} />
+                                <InfoRow icon={Phone} label="Reference Contact" value={selectedOnboarding.referenceContact} />
+                                <InfoRow icon={BadgeCheck} label="Relationship" value={selectedOnboarding.referenceRelationship} />
+                                <InfoRow icon={FileText} label="Notes" value={selectedOnboarding.referenceNotes} />
+                              </div>
+                            </div>
+                          )}
+
+                          {(selectedOnboarding.rejectionReason || selectedOnboarding.correctionNotes) && (
+                            <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs text-rose-800">
+                              <p className="font-bold">Review Notes</p>
+                              <p className="mt-1">
+                                {selectedOnboarding.rejectionReason || selectedOnboarding.correctionNotes}
+                              </p>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {onboardingTab === 'employment' && (
+                        <div className="space-y-5">
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <InfoRow
+                              icon={Briefcase}
+                              label="Category"
+                              value={selectedOnboarding.employeeCategory.replace(/_/g, ' ')}
+                            />
+                            <InfoRow
+                              icon={Building2}
+                              label="Branch"
+                              value={
+                                selectedOnboarding.branch
+                                  ? `${selectedOnboarding.branch.name} (${selectedOnboarding.branch.code})`
+                                  : null
+                              }
+                            />
+                            <InfoRow icon={Briefcase} label="Department" value={selectedOnboarding.departmentName} />
+                            <InfoRow
+                              icon={Briefcase}
+                              label="Position / Job Category"
+                              value={
+                                [selectedOnboarding.position, selectedOnboarding.jobCategory]
+                                  .filter(Boolean)
+                                  .join(' • ') || null
+                              }
+                            />
+                            <InfoRow icon={Users} label="Reporting Manager" value={selectedOnboarding.reportingManager} />
+                            <InfoRow
+                              icon={CalendarClock}
+                              label="Level & Type"
+                              value={`${selectedOnboarding.employmentLevel.replace(/_/g, ' ')} • ${selectedOnboarding.employmentType.replace(/_/g, ' ')}`}
+                            />
+                            <InfoRow
+                              icon={Calendar}
+                              label="Joining Date"
+                              value={
+                                selectedOnboarding.joiningDate
+                                  ? new Date(selectedOnboarding.joiningDate).toLocaleDateString('en-GB', {
+                                      day: '2-digit',
+                                      month: 'short',
+                                      year: 'numeric',
+                                    })
+                                  : null
+                              }
+                            />
+                            <InfoRow
+                              icon={CalendarClock}
+                              label="Contract / Probation"
+                              value={
+                                selectedOnboarding.contractType
+                                  ? `${selectedOnboarding.contractType.name} (${selectedOnboarding.probationMonths} months)`
+                                  : `${selectedOnboarding.probationMonths} months`
+                              }
+                            />
+                            <InfoRow
+                              icon={CreditCard}
+                              label="Basic Salary"
+                              value={`${Number(selectedOnboarding.basicSalary || 0).toLocaleString()} ${selectedOnboarding.currency}`}
+                            />
+                            {(selectedOnboarding.agentLocation || selectedOnboarding.commissionCategory) && (
+                              <InfoRow
+                                icon={MapPin}
+                                label="Agent Location / Commission"
+                                value={
+                                  [selectedOnboarding.agentLocation, selectedOnboarding.commissionCategory]
+                                    .filter(Boolean)
+                                    .join(' • ') || null
+                                }
+                              />
+                            )}
+                          </div>
+
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                            <h4 className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-600">
+                              Bank Information
+                            </h4>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                              <InfoRow icon={Landmark} label="Bank Name" value={selectedOnboarding.bankDetails?.bankName} />
+                              <InfoRow icon={Building2} label="Branch Name" value={selectedOnboarding.bankDetails?.bankBranch} />
+                              <InfoRow icon={Users} label="Account Holder" value={selectedOnboarding.bankDetails?.accountHolderName} />
+                              <InfoRow icon={CreditCard} label="Account Number" value={selectedOnboarding.bankDetails?.accountNumber} />
+                              <InfoRow icon={CreditCard} label="Routing Number" value={selectedOnboarding.bankDetails?.routingNumber} />
+                              <InfoRow icon={Briefcase} label="Account Type" value={selectedOnboarding.bankDetails?.accountType} />
+                            </div>
+                          </div>
+
+                          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                            <h4 className="mb-3 text-xs font-bold uppercase tracking-wider text-slate-600">
+                              Emergency Contacts ({selectedOnboarding.emergencyContacts?.length ?? 0})
+                            </h4>
+                            {Array.isArray(selectedOnboarding.emergencyContacts) &&
+                            selectedOnboarding.emergencyContacts.length > 0 ? (
+                              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                {selectedOnboarding.emergencyContacts.map((ec, i) => (
+                                  <div
+                                    key={i}
+                                    className="rounded-2xl border border-slate-200 bg-white p-3.5 text-xs"
+                                  >
+                                    <p className="font-bold text-slate-900">
+                                      {ec.name || 'Unnamed Contact'}
+                                      {ec.relationship ? (
+                                        <span className="ml-2 rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                          {ec.relationship}
+                                        </span>
+                                      ) : null}
+                                    </p>
+                                    <p className="mt-1 text-slate-600">Phone: {ec.phone || 'Not provided'}</p>
+                                    {ec.whatsapp && <p className="text-slate-600">WhatsApp: {ec.whatsapp}</p>}
+                                    {ec.address && <p className="mt-0.5 text-slate-500">{ec.address}</p>}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="text-xs text-slate-500">No emergency contacts provided.</p>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {onboardingTab === 'nominee' && (
+                        <div className="space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3">
+                            <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                              <Shield className="h-4 w-4 text-[#E2136E]" />
+                              Nominee Verification Status:
+                              <span
+                                className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                                  selectedOnboarding.nomineeVerificationStatus === 'VERIFIED'
+                                    ? 'bg-emerald-100 text-emerald-700'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {selectedOnboarding.nomineeVerificationStatus}
+                              </span>
+                            </div>
+                            {selectedOnboarding.nomineeVerificationStatus !== 'VERIFIED' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  apiAction(
+                                    `/onboarding/${selectedOnboarding.id}/nominee-verification`,
+                                    'PATCH',
+                                    { status: 'VERIFIED' },
+                                    'Nominee verified.',
+                                  )
+                                }
+                                className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                              >
+                                <BadgeCheck className="h-3.5 w-3.5" />
+                                Verify Nominee
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <InfoRow icon={Users} label="Nominee Name" value={selectedOnboarding.nomineeName} />
+                            <InfoRow icon={BadgeCheck} label="Relation" value={selectedOnboarding.nomineeRelation} />
+                            <InfoRow icon={CreditCard} label="Nominee NID / Passport" value={selectedOnboarding.nomineeNid} />
+                            <InfoRow icon={Phone} label="Nominee Contact" value={selectedOnboarding.nomineeContact} />
+                            <InfoRow icon={Phone} label="Nominee WhatsApp" value={selectedOnboarding.nomineeWhatsappNumber} />
+                            <InfoRow icon={FileText} label="Verification Notes" value={selectedOnboarding.nomineeVerificationNotes} />
+                            <InfoRow icon={MapPin} label="Nominee Address" value={selectedOnboarding.nomineeAddress} full />
+                            <InfoRow icon={FileText} label="Other Information" value={selectedOnboarding.nomineeOtherInfo} full />
+                          </div>
+                        </div>
+                      )}
+
+                      {onboardingTab === 'documents' && (
+                        <div>
+                          {!selectedOnboarding.documents || selectedOnboarding.documents.length === 0 ? (
+                            <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 py-14 text-center">
+                              <FileText className="mx-auto h-8 w-8 text-slate-300" />
+                              <p className="mt-2 text-xs font-semibold text-slate-500">
+                                No documents uploaded for this application.
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                              {selectedOnboarding.documents.map((doc) => {
+                                const isImage =
+                                  doc.mimeType?.startsWith('image/') ||
+                                  /\.(png|jpe?g|webp|gif)$/i.test(doc.fileName);
+                                const sizeKb = (doc.fileSizeBytes / 1024).toFixed(1);
+                                return (
+                                  <div
+                                    key={doc.id}
+                                    className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setLightboxDoc({
+                                          id: doc.id,
+                                          documentType: doc.documentType,
+                                          fileName: doc.fileName,
+                                          fileSizeBytes: doc.fileSizeBytes,
+                                        })
+                                      }
+                                      className="relative flex h-36 w-full items-center justify-center overflow-hidden bg-slate-100 transition hover:opacity-90"
+                                      title="Click to preview"
+                                    >
+                                      {isImage ? (
+                                        <AuthDocumentImage
+                                          docId={doc.id}
+                                          alt={doc.fileName}
+                                          className="h-full w-full object-cover"
+                                          fallback={<FileText className="h-8 w-8 text-slate-400" />}
+                                        />
+                                      ) : (
+                                        <div className="flex flex-col items-center gap-1.5 text-slate-500">
+                                          <FileText className="h-9 w-9 text-[#E2136E]" />
+                                          <span className="text-[10px] font-bold uppercase tracking-wider">
+                                            PDF Document
+                                          </span>
+                                        </div>
+                                      )}
+                                    </button>
+                                    <div className="flex flex-1 flex-col justify-between gap-2 p-3">
+                                      <div className="min-w-0">
+                                        <p className="truncate text-xs font-bold text-slate-900">
+                                          {formatDocLabel(doc.documentType)}
+                                        </p>
+                                        <p className="truncate text-[10.5px] text-slate-500">
+                                          {doc.fileName} • {sizeKb} KB
+                                        </p>
+                                      </div>
+                                      <div className="flex items-center gap-2 pt-1">
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setLightboxDoc({
+                                              id: doc.id,
+                                              documentType: doc.documentType,
+                                              fileName: doc.fileName,
+                                              fileSizeBytes: doc.fileSizeBytes,
+                                            })
+                                          }
+                                          className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-xl border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 hover:border-[#E2136E]/40 hover:text-[#E2136E]"
+                                        >
+                                          <Eye className="h-3.5 w-3.5" />
+                                          View
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => openAuthenticatedDocument(doc.id, doc.fileName, true)}
+                                          className="inline-flex h-8 items-center justify-center gap-1 rounded-xl bg-slate-900 px-3 text-xs font-semibold text-white hover:bg-slate-800"
+                                          title="Download"
+                                        >
+                                          <Download className="h-3.5 w-3.5" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Footer Actions */}
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 bg-slate-50 px-5 py-3.5 sm:px-6">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedOnboarding(null)}
+                        className={secondaryBtnCls}
+                      >
+                        Close
+                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {selectedOnboarding.nomineeVerificationStatus !== 'VERIFIED' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              apiAction(
+                                `/onboarding/${selectedOnboarding.id}/nominee-verification`,
+                                'PATCH',
+                                { status: 'VERIFIED' },
+                                'Nominee verified.',
+                              )
+                            }
+                            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:border-emerald-300 hover:bg-emerald-50 hover:text-emerald-700"
+                          >
+                            <BadgeCheck className="h-3.5 w-3.5" />
+                            Verify Nominee
+                          </button>
+                        )}
+                        {(selectedOnboarding.status === 'SUBMITTED' ||
+                          selectedOnboarding.status === 'UNDER_REVIEW') && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!window.confirm(`Reject ${selectedOnboarding.fullName}'s application?`))
+                                  return;
+                                apiAction(
+                                  `/onboarding/${selectedOnboarding.id}/status`,
+                                  'PATCH',
+                                  { status: 'REJECTED', notes: 'Rejected by Admin' },
+                                  `${selectedOnboarding.fullName}'s application rejected.`,
+                                  true,
+                                );
+                              }}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-4 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                            >
+                              <XCircle className="h-3.5 w-3.5" />
+                              Reject
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                apiAction(
+                                  `/onboarding/${selectedOnboarding.id}/status`,
+                                  'PATCH',
+                                  { status: 'APPROVED' },
+                                  `${selectedOnboarding.fullName} approved & added to Directory.`,
+                                  true,
+                                )
+                              }
+                              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-semibold text-white shadow-sm hover:bg-emerald-700"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Approve
+                            </button>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </>
                 )

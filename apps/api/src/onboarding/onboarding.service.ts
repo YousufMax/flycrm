@@ -17,6 +17,7 @@ import { Prisma } from '@prisma/client';
 import * as fs from 'fs';
 import * as path from 'path';
 import { AuditService } from '../audit/audit.service';
+import { RESTRICTED_PUBLIC_ROLE_CODES } from '../rbac/rbac-management.service';
 import { hashSecret } from '../auth/password.util';
 import { DOCUMENTS_UPLOAD_ROOT } from '../documents/documents.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -418,12 +419,33 @@ export class OnboardingService {
             },
           });
 
-          // Ensure default EMPLOYEE role exists and is assigned to the new user
-          let empRole = await tx.role.findFirst({
-            where: { tenantId: existing.tenantId, code: 'EMPLOYEE' },
-          });
-          if (!empRole) {
-            empRole = await tx.role.create({
+          // Match the applicant's selected job position to a safe, non-privileged active RBAC role;
+          // fall back to default EMPLOYEE role if no safe match exists.
+          const posRaw = (existing.position ?? '').trim();
+          const posCode = posRaw.toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_|_$/g, '');
+          let matchedRole = posRaw
+            ? await tx.role.findFirst({
+                where: {
+                  tenantId: existing.tenantId,
+                  isActive: true,
+                  isOwnership: false,
+                  isEmergencyRecovery: false,
+                  code: { notIn: Array.from(RESTRICTED_PUBLIC_ROLE_CODES) },
+                  OR: [
+                    ...(posCode ? [{ code: posCode }] : []),
+                    { name: { equals: posRaw, mode: 'insensitive' } },
+                  ],
+                },
+              })
+            : null;
+
+          if (!matchedRole) {
+            matchedRole = await tx.role.findFirst({
+              where: { tenantId: existing.tenantId, code: 'EMPLOYEE' },
+            });
+          }
+          if (!matchedRole) {
+            matchedRole = await tx.role.create({
               data: {
                 tenantId: existing.tenantId,
                 code: 'EMPLOYEE',
@@ -433,22 +455,42 @@ export class OnboardingService {
             });
             await tx.rolePermission.createMany({
               data: [
-                { roleId: empRole.id, resource: 'documents', action: PermissionAction.VIEW, scope: 'OWN' },
-                { roleId: empRole.id, resource: 'onboarding', action: PermissionAction.VIEW, scope: 'OWN' },
+                { roleId: matchedRole.id, resource: 'documents', action: PermissionAction.VIEW, scope: 'OWN' },
+                { roleId: matchedRole.id, resource: 'onboarding', action: PermissionAction.VIEW, scope: 'OWN' },
               ],
               skipDuplicates: true,
             });
           }
           const existingAssignment = await tx.userRoleAssignment.findFirst({
-            where: { userId: existing.userId, roleId: empRole.id },
+            where: { userId: existing.userId, roleId: matchedRole.id, isActive: true },
           });
           if (!existingAssignment) {
             await tx.userRoleAssignment.create({
               data: {
                 userId: existing.userId,
-                roleId: empRole.id,
+                roleId: matchedRole.id,
                 companyId: existing.companyId,
                 branchId: existing.branchId,
+                assignedById: actorId,
+                reason:
+                  matchedRole.code !== 'EMPLOYEE'
+                    ? `Matched from onboarding position: ${posRaw}`
+                    : 'Default role assigned upon onboarding approval',
+              },
+            });
+            await tx.roleAssignmentHistory.create({
+              data: {
+                tenantId: existing.tenantId,
+                userId: existing.userId,
+                roleId: matchedRole.id,
+                action: 'ASSIGNED',
+                companyId: existing.companyId,
+                branchId: existing.branchId,
+                performedById: actorId,
+                reason:
+                  matchedRole.code !== 'EMPLOYEE'
+                    ? `Matched from onboarding position: ${posRaw}`
+                    : 'Default role assigned upon onboarding approval',
               },
             });
           }
@@ -662,12 +704,100 @@ export class OnboardingService {
   }
 
   async listApplications(tenantId: string, companyId?: string) {
-    return this.prisma.employeeOnboarding.findMany({
+    const apps = await this.prisma.employeeOnboarding.findMany({
       where: {
         tenantId,
         ...(companyId ? { companyId } : {}),
       },
+      include: {
+        branch: { select: { id: true, code: true, name: true, city: true } },
+      },
       orderBy: { createdAt: 'desc' },
     });
+
+    if (apps.length === 0) return [];
+
+    const appIds = apps.map((a) => a.id);
+    const docs = await this.prisma.documentRecord.findMany({
+      where: {
+        tenantId,
+        ownerType: 'ONBOARDING',
+        ownerId: { in: appIds },
+        isTrashed: false,
+      },
+      select: {
+        id: true,
+        ownerId: true,
+        documentType: true,
+      },
+    });
+
+    const docsByOwner = new Map<string, Array<{ id: string; documentType: string }>>();
+    for (const d of docs) {
+      const list = docsByOwner.get(d.ownerId) ?? [];
+      list.push({ id: d.id, documentType: d.documentType });
+      docsByOwner.set(d.ownerId, list);
+    }
+
+    return apps.map((app) => {
+      const ownerDocs = docsByOwner.get(app.id) ?? [];
+      const photo = ownerDocs.find((d) => d.documentType === 'PERSONAL_PHOTO');
+      return {
+        ...app,
+        documentCount: ownerDocs.length,
+        personalPhotoId: photo?.id ?? null,
+      };
+    });
+  }
+
+  async getApplicationById(tenantId: string, id: string) {
+    const app = await this.prisma.employeeOnboarding.findFirst({
+      where: { id, tenantId },
+      include: {
+        branch: { select: { id: true, code: true, name: true, city: true, address: true } },
+      },
+    });
+
+    if (!app) {
+      throw new NotFoundException('Onboarding application not found');
+    }
+
+    const [documents, contractType] = await Promise.all([
+      this.prisma.documentRecord.findMany({
+        where: {
+          tenantId,
+          ownerType: 'ONBOARDING',
+          ownerId: app.id,
+          isTrashed: false,
+        },
+        select: {
+          id: true,
+          documentType: true,
+          fileName: true,
+          mimeType: true,
+          fileSizeBytes: true,
+          reviewStatus: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'asc' },
+      }),
+      app.contractTypeId
+        ? this.prisma.contractType.findFirst({
+            where: { id: app.contractTypeId, tenantId },
+            select: { id: true, code: true, name: true, defaultMonths: true, claimCycleDays: true },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    const photo = documents.find((d) => d.documentType === 'PERSONAL_PHOTO');
+
+    return {
+      ...app,
+      basicSalary: app.basicSalary.toString(),
+      contractType,
+      documents,
+      documentCount: documents.length,
+      personalPhotoId: photo?.id ?? null,
+    };
   }
 }
