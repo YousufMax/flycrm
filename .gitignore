@@ -20,3 +20,16 @@ tests/e2e/lighthouse-login.json
 backups/
 *.sql
 stitch-screenshots/
+
+# AI agent skills, rules & internal plugins (keep local only, never push to GitHub)
+.agents/
+.agent/
+.cursor/
+.claude/
+
+# Temporary audit/deployment report notes
+CRM_*REPORT*.md
+CRM_*AUDIT*.md
+CRM_CLIENT_DELIVERY_CHECKLIST.md
+FORGOT_PASSWORD_FINAL_REPORT.md
+FLYMIVA_*.md
