@@ -140,6 +140,19 @@ function AppShellInner({
     router.push('/login');
   };
 
+  const [navLoading, setNavLoading] = useState(false);
+  useEffect(() => {
+    setNavLoading(false);
+  }, [pathname, currentCat]);
+
+  const startNav = (href: string) => {
+    const targetPath = href.split('?')[0];
+    if (targetPath !== pathname || href.includes('?')) {
+      setNavLoading(true);
+    }
+    setDrawerOpen(false);
+  };
+
   const defaultServiceItems: Array<{
     href: string;
     label: string;
@@ -338,7 +351,7 @@ function AppShellInner({
         <div className={cn('shrink-0 px-3 pt-3 pb-1', !isDrawer && collapsed && 'px-2')}>
           <Link
             href="/crm/new"
-            onClick={() => setDrawerOpen(false)}
+            onClick={() => startNav('/crm/new')}
             title={!isDrawer && collapsed ? 'New Customer & Application' : undefined}
             className={cn(
               'btn-zoom flex h-9 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-[#E2136E] to-[#c8105f] text-xs font-semibold text-white shadow-sm shadow-[#E2136E]/25 transition hover:brightness-105',
@@ -396,7 +409,7 @@ function AppShellInner({
                         <Link
                           href={item.href}
                           prefetch={true}
-                          onClick={() => setDrawerOpen(false)}
+                          onClick={() => startNav(item.href)}
                           title={!isDrawer && collapsed ? item.label : undefined}
                           className={cn(
                             'group relative flex h-9 items-center gap-2.5 rounded-xl text-[13px] transition-colors duration-150 active:scale-[0.985]',
@@ -580,6 +593,14 @@ function AppShellInner({
 
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-[#f8fafc] text-slate-900">
+      {navLoading && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed left-0 right-0 top-0 z-[200] h-[2.5px] overflow-hidden bg-[#E2136E]/15"
+        >
+          <div className="h-full w-2/3 animate-pulse bg-gradient-to-r from-[#E2136E] via-pink-400 to-[#E2136E]" />
+        </div>
+      )}
       <aside
         className={cn(
           'hidden h-full shrink-0 flex-col border-r border-slate-200/80 bg-[#FBFBFD]/95 backdrop-blur-xl transition-[width] duration-200 lg:flex',
