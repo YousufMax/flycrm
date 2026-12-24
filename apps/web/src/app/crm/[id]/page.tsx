@@ -11,6 +11,8 @@ import { downloadCustomerStatementPdf } from '@/lib/customer-statement-pdf';
 import { downloadCorporateInvoicePdf } from '@/lib/invoice-pdf';
 import { downloadPaymentLedgerPdf } from '@/lib/payment-ledger-pdf';
 import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
+import { ProfessionSelect } from '@/components/crm/ProfessionSelect';
+import { SearchableNationalitySelect } from '@/components/ui/country-phone-input';
 import {
   CustodyPhotoPreview,
   CustodyStatusBadge,
@@ -193,8 +195,11 @@ interface CustomerProfile {
   gender?: string | null;
   dateOfBirth?: string | null;
   nationality?: string | null;
+  profession?: string | null;
   country?: string | null;
   city?: string | null;
+  districtState?: string | null;
+  postalZipCode?: string | null;
   countryCode?: string | null;
   phone: string;
   whatsappSameAsMobile?: boolean;
@@ -267,6 +272,7 @@ export default function CustomerProfilePage() {
   const [editGender, setEditGender] = useState('');
   const [editDob, setEditDob] = useState('');
   const [editNationality, setEditNationality] = useState('');
+  const [editProfession, setEditProfession] = useState('');
   const [editPassport, setEditPassport] = useState('');
   const [editCountry, setEditCountry] = useState('');
   const [editPhone, setEditPhone] = useState('');
@@ -276,6 +282,8 @@ export default function CustomerProfilePage() {
   const [editWaNumber, setEditWaNumber] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editCity, setEditCity] = useState('');
+  const [editDistrictState, setEditDistrictState] = useState('');
+  const [editPostalZipCode, setEditPostalZipCode] = useState('');
   const [editPresentAddr, setEditPresentAddr] = useState('');
   const [editPermAddr, setEditPermAddr] = useState('');
   const [editEmergencyName, setEditEmergencyName] = useState('');
@@ -558,15 +566,18 @@ export default function CustomerProfilePage() {
         setEditGender(p.gender ?? '');
         setEditDob(p.dateOfBirth ? p.dateOfBirth.slice(0, 10) : '');
         setEditNationality(p.nationality ?? '');
+        setEditProfession(p.profession ?? '');
         setEditPassport(p.passportNumber ?? '');
         setEditCountry(p.country ?? '');
-        setEditPhone(p.phone ?? '');
+        setEditPhone((p.phone ?? '').replace(/\D/g, ''));
         setEditCountryCode(p.countryCode ?? '+880');
         setEditWaSame(p.whatsappSameAsMobile ?? true);
         setEditWaCountryCode(p.whatsappCountryCode ?? p.countryCode ?? '+880');
-        setEditWaNumber(p.whatsappNumber ?? '');
+        setEditWaNumber((p.whatsappNumber ?? '').replace(/\D/g, ''));
         setEditEmail(p.email ?? '');
         setEditCity(p.city ?? '');
+        setEditDistrictState(p.districtState ?? '');
+        setEditPostalZipCode(p.postalZipCode ?? '');
         setEditPresentAddr(p.presentAddress ?? '');
         setEditPermAddr(p.permanentAddress ?? '');
         setEditEmergencyName(p.emergencyContactName ?? '');
@@ -731,16 +742,21 @@ export default function CustomerProfilePage() {
         fullName: `${editFirstName} ${editLastName}`.trim() || undefined,
         gender: editGender || undefined,
         dateOfBirth: editDob || null,
-        nationality: editNationality || undefined,
+        nationality: editNationality.trim() || undefined,
+        profession: editProfession.trim() || undefined,
         passportNumber: editPassport || undefined,
         country: editCountry || undefined,
         countryCode: editCountryCode || '+880',
-        phone: editPhone,
+        phone: editPhone.replace(/\D/g, ''),
         whatsappSameAsMobile: editWaSame,
         whatsappCountryCode: editWaSame ? editCountryCode || '+880' : editWaCountryCode || '+880',
-        whatsappNumber: editWaSame ? editPhone : editWaNumber || undefined,
+        whatsappNumber: editWaSame
+          ? editPhone.replace(/\D/g, '')
+          : editWaNumber.replace(/\D/g, '') || undefined,
         email: editEmail || undefined,
         city: editCity || undefined,
+        districtState: editDistrictState.trim() || undefined,
+        postalZipCode: editPostalZipCode.trim() || undefined,
         presentAddress: editPresentAddr || undefined,
         permanentAddress: editPermAddr || undefined,
         emergencyContactName: editEmergencyName || undefined,
@@ -1204,65 +1220,147 @@ export default function CustomerProfilePage() {
           </div>
 
           <div className="space-y-4 lg:col-span-2">
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-                <div className="text-[11px] font-semibold text-slate-500">Total Billed</div>
-                <div className="mt-1 text-xl font-extrabold tabular-nums text-slate-900">
-                  {fin.totalInvoiced.toLocaleString()}
-                </div>
+            {/* Separate Section 1: Client Information */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs">
+              <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                  Client Information
+                </h3>
+                <span className="font-mono text-[11px] font-semibold text-slate-400">
+                  {profile.customerCode}
+                </span>
               </div>
-              <div className="rounded-2xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-sm">
-                <div className="text-[11px] font-semibold text-emerald-700">Confirmed Paid</div>
-                <div className="mt-1 text-xl font-extrabold tabular-nums text-emerald-800">
-                  {fin.totalPaid.toLocaleString()}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                <div>
+                  <span className="text-slate-400 block text-[10.5px]">Full Name</span>
+                  <strong className="text-slate-900">
+                    {profile.title ? `${profile.title} ` : ''}{profile.fullName}
+                  </strong>
                 </div>
-              </div>
-              <div className="rounded-2xl border border-rose-200 bg-rose-50/40 p-4 shadow-sm">
-                <div className="text-[11px] font-semibold text-rose-700">Outstanding Due</div>
-                <div className="mt-1 text-xl font-extrabold tabular-nums text-rose-800">
-                  {fin.outstandingDue.toLocaleString()}
+                <div>
+                  <span className="text-slate-400 block text-[10.5px]">Phone</span>
+                  <strong className="text-slate-900 tabular-nums">
+                    {profile.countryCode} {profile.phone.replace(/\D/g, '')}
+                  </strong>
                 </div>
-              </div>
-              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-                <div className="text-[11px] font-semibold text-slate-500">Applications</div>
-                <div className="mt-1 text-xl font-extrabold tabular-nums text-[#E2136E]">
-                  {profile.serviceCases.length}
+                <div>
+                  <span className="text-slate-400 block text-[10.5px]">WhatsApp</span>
+                  <strong className="text-slate-900 tabular-nums">
+                    {profile.whatsappCountryCode ?? profile.countryCode}{' '}
+                    {(profile.whatsappNumber ?? profile.phone).replace(/\D/g, '')}
+                  </strong>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10.5px]">Email</span>
+                  <strong className="text-slate-900">{profile.email || '—'}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10.5px]">Profession</span>
+                  <strong className="text-slate-900">{profile.profession || '—'}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10.5px]">Nationality</span>
+                  <strong className="text-slate-900">{profile.nationality || '—'}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-400 block text-[10.5px]">Passport Number</span>
+                  <strong className="font-mono text-slate-900">{profile.passportNumber || '—'}</strong>
+                </div>
+                <div className="sm:col-span-2">
+                  <span className="text-slate-400 block text-[10.5px]">Address</span>
+                  <strong className="text-slate-900">
+                    {[
+                      profile.presentAddress,
+                      profile.city,
+                      profile.districtState,
+                      profile.postalZipCode,
+                      profile.country,
+                    ]
+                      .filter(Boolean)
+                      .join(', ') || '—'}
+                  </strong>
                 </div>
               </div>
             </div>
 
-            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs">
-              <h3 className="mb-3 font-extrabold text-slate-900">Recent Applications</h3>
-              <div className="space-y-2">
-                {profile.serviceCases.slice(0, 5).map((sc) => (
-                  <div
-                    key={sc.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/60 px-3.5 py-2.5"
-                  >
-                    <div>
-                      <span className="font-mono font-bold text-[#E2136E]">{sc.caseCode}</span>{' '}
-                      • <strong>{sc.category.replace(/_/g, ' ')}</strong>{' '}
-                      {sc.destination ? `(${sc.destination})` : ''}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <CustodyStatusBadge
-                        custody={
-                          (
-                            sc as unknown as {
-                              passportCustody?: PassportCustodySummary[];
-                            }
-                          ).passportCustody?.[0]
-                        }
-                        compact
-                      />
-                      <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-700 border border-slate-200">
-                        {sc.status}
-                      </span>
-                    </div>
+            {/* Separate Section 2: Service Information (Service, Price, Payment, Due, Status) */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs space-y-4">
+              <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-slate-700">
+                  Service Information
+                </h3>
+                <span className="rounded-full bg-pink-50 px-2.5 py-0.5 text-[10.5px] font-bold text-[#E2136E]">
+                  {profile.serviceCases.length} Service{profile.serviceCases.length === 1 ? '' : 's'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="text-[10.5px] font-semibold text-slate-500">Service Price</div>
+                  <div className="mt-0.5 text-lg font-extrabold tabular-nums text-slate-900">
+                    {fin.totalInvoiced.toLocaleString()}
                   </div>
-                ))}
+                </div>
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-3">
+                  <div className="text-[10.5px] font-semibold text-emerald-700">Payment</div>
+                  <div className="mt-0.5 text-lg font-extrabold tabular-nums text-emerald-800">
+                    {fin.totalPaid.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
+                  <div className="text-[10.5px] font-semibold text-rose-700">Due</div>
+                  <div className="mt-0.5 text-lg font-extrabold tabular-nums text-rose-800">
+                    {fin.outstandingDue.toLocaleString()}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+                  <div className="text-[10.5px] font-semibold text-slate-500">Latest Status</div>
+                  <div className="mt-0.5 truncate text-xs font-extrabold text-[#E2136E]">
+                    {profile.serviceCases[0]?.status ?? 'No Service'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {profile.serviceCases.slice(0, 5).map((sc) => {
+                  const scPrice = Number(sc.sellingPrice || 0);
+                  const scPaid = Number(sc.advancePayment || 0);
+                  const scDue = Math.max(0, scPrice - scPaid);
+                  return (
+                    <div
+                      key={sc.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-100 bg-slate-50/60 px-3.5 py-2.5"
+                    >
+                      <div>
+                        <span className="font-mono font-bold text-[#E2136E]">{sc.caseCode}</span>{' '}
+                        • <strong>{sc.category.replace(/_/g, ' ')}</strong>{' '}
+                        {sc.destination ? `(${sc.destination})` : ''}
+                        <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+                          Price: <strong className="text-slate-800">{scPrice.toLocaleString()}</strong> •
+                          Paid: <strong className="text-emerald-700">{scPaid.toLocaleString()}</strong> •
+                          Due: <strong className="text-rose-700">{scDue.toLocaleString()}</strong>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <CustodyStatusBadge
+                          custody={
+                            (
+                              sc as unknown as {
+                                passportCustody?: PassportCustodySummary[];
+                              }
+                            ).passportCustody?.[0]
+                          }
+                          compact
+                        />
+                        <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-700 border border-slate-200">
+                          {sc.status}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
                 {profile.serviceCases.length === 0 && (
-                  <p className="text-slate-400">No applications yet.</p>
+                  <p className="text-slate-400">No services added yet.</p>
                 )}
               </div>
             </div>
@@ -1360,12 +1458,26 @@ export default function CustomerProfilePage() {
               </div>
               <div>
                 <label className="mb-1 block font-semibold text-slate-500">Nationality</label>
-                <input
+                {canEdit ? (
+                  <SearchableNationalitySelect
+                    value={editNationality}
+                    onChange={setEditNationality}
+                  />
+                ) : (
+                  <input
+                    disabled
+                    value={editNationality || '—'}
+                    className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  />
+                )}
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Profession / Occupation</label>
+                <ProfessionSelect
                   disabled={!canEdit}
-                  value={editNationality}
-                  onChange={(e) => setEditNationality(e.target.value)}
-                  placeholder="e.g. Bangladeshi"
-                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                  value={editProfession}
+                  onChange={setEditProfession}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 disabled:bg-slate-50"
                 />
               </div>
               <div>
@@ -1399,9 +1511,12 @@ export default function CustomerProfilePage() {
                   />
                   <input
                     disabled={!canEdit}
-                    value={editPhone}
+                    type="tel"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={editPhone.replace(/\D/g, '')}
                     placeholder="Enter phone number"
-                    onChange={(e) => setEditPhone(e.target.value)}
+                    onChange={(e) => setEditPhone(e.target.value.replace(/\D/g, ''))}
                     className="h-9 flex-1 rounded-xl border border-slate-200 px-3"
                   />
                 </div>
@@ -1431,8 +1546,11 @@ export default function CustomerProfilePage() {
                   />
                   <input
                     disabled={!canEdit || editWaSame}
-                    value={editWaSame ? editPhone : editWaNumber}
-                    onChange={(e) => setEditWaNumber(e.target.value)}
+                    type="tel"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
+                    value={(editWaSame ? editPhone : editWaNumber).replace(/\D/g, '')}
+                    onChange={(e) => setEditWaNumber(e.target.value.replace(/\D/g, ''))}
                     className="h-9 flex-1 rounded-xl border border-slate-200 px-3 disabled:bg-slate-50"
                     placeholder="WhatsApp number"
                   />
@@ -1459,12 +1577,32 @@ export default function CustomerProfilePage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block font-semibold text-slate-500">City / District</label>
+                <label className="mb-1 block font-semibold text-slate-500">City</label>
                 <input
                   disabled={!canEdit}
                   value={editCity}
                   placeholder="e.g. Dhaka, Jessore"
                   onChange={(e) => setEditCity(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">District / State</label>
+                <input
+                  disabled={!canEdit}
+                  value={editDistrictState}
+                  placeholder="e.g. Dhaka Division"
+                  onChange={(e) => setEditDistrictState(e.target.value)}
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block font-semibold text-slate-500">Postal / ZIP Code</label>
+                <input
+                  disabled={!canEdit}
+                  value={editPostalZipCode}
+                  placeholder="e.g. 1207"
+                  onChange={(e) => setEditPostalZipCode(e.target.value)}
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
                 />
               </div>
@@ -1793,6 +1931,54 @@ export default function CustomerProfilePage() {
                   {sc.category.replace(/_/g, ' ')} {sc.destination ? `• ${sc.destination}` : ''} •
                   Selling: <strong>{Number(sc.sellingPrice || 0).toLocaleString()}</strong>
                 </div>
+                {(() => {
+                  const at = (
+                    sc as unknown as {
+                      details?: {
+                        airTicket?: {
+                          fromCountry?: string;
+                          toCountry?: string;
+                          ticketType?: string;
+                          departureDate?: string | null;
+                          returnDate?: string | null;
+                          flightInfo?: string | null;
+                          snapshotPrice?: number;
+                        };
+                      };
+                    }
+                  ).details?.airTicket;
+                  if (!at) return null;
+                  return (
+                    <div className="mt-1.5 flex flex-wrap gap-1.5">
+                      <span className="rounded-md border border-pink-200 bg-pink-50 px-2 py-0.5 text-[10px] font-bold text-[#E2136E]">
+                        {at.fromCountry} → {at.toCountry}
+                      </span>
+                      <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                        {at.ticketType === 'RETURN' ? 'Return Ticket' : 'One-Way / Single Ticket'}
+                      </span>
+                      {at.departureDate && (
+                        <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                          Dep: {at.departureDate}
+                        </span>
+                      )}
+                      {at.ticketType === 'RETURN' && at.returnDate && (
+                        <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                          Ret: {at.returnDate}
+                        </span>
+                      )}
+                      {typeof at.snapshotPrice === 'number' && (
+                        <span className="rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                          Ticket Price: {at.snapshotPrice.toLocaleString('en-US')}
+                        </span>
+                      )}
+                      {at.flightInfo && (
+                        <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                          Flight: {at.flightInfo}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
                 {(() => {
                   const cf = (sc as unknown as { details?: { customFields?: Record<string, string> } }).details?.customFields;
                   const entries = cf ? Object.entries(cf).filter(([, v]) => Boolean(v)) : [];
@@ -2239,10 +2425,10 @@ export default function CustomerProfilePage() {
                           customerCode: profile.customerCode,
                           barcodeCode: profile.barcodeCode ?? inv.invoiceNumber,
                           customerName: `${profile.title ? `${profile.title} ` : ''}${profile.fullName}`,
-                          customerPhone: `${profile.countryCode ?? ''} ${profile.phone}`.trim(),
-                          customerWhatsapp: profile.whatsappNumber ?? profile.phone,
+                          customerPhone: `${profile.countryCode ?? ''} ${profile.phone.replace(/\D/g, '')}`.trim(),
+                          customerWhatsapp: (profile.whatsappNumber ?? profile.phone).replace(/\D/g, ''),
                           customerAddress:
-                            [profile.presentAddress, profile.city, profile.country]
+                            [profile.presentAddress, profile.city, profile.districtState, profile.postalZipCode, profile.country]
                               .filter(Boolean)
                               .join(', ') || '—',
                           orderCode: inv.orderCode,
@@ -2294,9 +2480,9 @@ export default function CustomerProfilePage() {
                     customerCode: profile.customerCode,
                     barcodeCode: profile.barcodeCode ?? profile.customerCode,
                     customerName: `${profile.title ? `${profile.title} ` : ''}${profile.fullName}`,
-                    customerPhone: `${profile.countryCode ?? ''} ${profile.phone}`.trim(),
+                    customerPhone: `${profile.countryCode ?? ''} ${profile.phone.replace(/\D/g, '')}`.trim(),
                     customerAddress:
-                      [profile.presentAddress, profile.city, profile.country]
+                      [profile.presentAddress, profile.city, profile.districtState, profile.postalZipCode, profile.country]
                         .filter(Boolean)
                         .join(', ') || '—',
                     branchName: profile.branchName || 'Head Office',
@@ -3296,10 +3482,10 @@ export default function CustomerProfilePage() {
                     customerCode: profile.customerCode,
                     barcodeCode: profile.barcodeCode ?? profile.customerCode,
                     customerName: `${profile.title ? `${profile.title} ` : ''}${profile.fullName}`,
-                    customerPhone: `${profile.countryCode ?? ''} ${profile.phone}`.trim(),
-                    customerWhatsapp: profile.whatsappNumber ?? profile.phone,
+                    customerPhone: `${profile.countryCode ?? ''} ${profile.phone.replace(/\D/g, '')}`.trim(),
+                    customerWhatsapp: (profile.whatsappNumber ?? profile.phone).replace(/\D/g, ''),
                     customerEmail: profile.email,
-                    customerAddress: [profile.presentAddress, profile.city, profile.country].filter(Boolean).join(', ') || '—',
+                    customerAddress: [profile.presentAddress, profile.city, profile.districtState, profile.postalZipCode, profile.country].filter(Boolean).join(', ') || '—',
                     branchName: profile.branchName || 'Head Office',
                     branchCode: profile.branchCode || 'HQ',
                     branchAddress: profile.branchAddress || company.address || '',
@@ -3402,9 +3588,9 @@ export default function CustomerProfilePage() {
                         {profile.title} {profile.fullName}
                       </div>
                       <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-600">
-                        <div>Phone: <span className="font-semibold text-slate-800">{profile.countryCode} {profile.phone}</span></div>
-                        <div>WhatsApp: <span className="font-semibold text-slate-800">{profile.whatsappNumber ?? profile.phone}</span></div>
-                        <div>Address: {[profile.presentAddress, profile.city, profile.country].filter(Boolean).join(', ') || '—'}</div>
+                        <div>Phone: <span className="font-semibold text-slate-800">{profile.countryCode} {profile.phone.replace(/\D/g, '')}</span></div>
+                        <div>WhatsApp: <span className="font-semibold text-slate-800">{(profile.whatsappNumber ?? profile.phone).replace(/\D/g, '')}</span></div>
+                        <div>Address: {[profile.presentAddress, profile.city, profile.districtState, profile.postalZipCode, profile.country].filter(Boolean).join(', ') || '—'}</div>
                       </div>
                     </div>
                     <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4">
@@ -3486,7 +3672,7 @@ export default function CustomerProfilePage() {
               <div>
                 <span className="text-slate-500">Phone:</span>{' '}
                 <strong>
-                  {profile.countryCode} {profile.phone}
+                  {profile.countryCode} {profile.phone.replace(/\D/g, '')}
                 </strong>
               </div>
               <div>

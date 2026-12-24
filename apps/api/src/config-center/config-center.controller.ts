@@ -8,6 +8,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   Req,
   UploadedFile,
   UseGuards,
@@ -408,6 +409,86 @@ export class ConfigCenterController {
       req.user.tenantId,
       req.user.userId,
       body,
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Air Ticket Route-Based Pricing
+  // ---------------------------------------------------------------------------
+  @Get('air-ticket-routes')
+  listAirTicketRoutes(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Query('search') search?: string,
+    @Query('status') status?: string,
+  ) {
+    return this.configService.listAirTicketRoutes(req.user.tenantId, { search, status });
+  }
+
+  @Get('air-ticket-routes/lookup')
+  lookupAirTicketPrice(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Query('fromCountry') fromCountry: string,
+    @Query('toCountry') toCountry: string,
+    @Query('ticketType') ticketType?: string,
+  ) {
+    return this.configService.lookupAirTicketPrice(req.user.tenantId, {
+      fromCountry,
+      toCountry,
+      ticketType,
+    });
+  }
+
+  @Post('air-ticket-routes')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  createAirTicketRoute(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Body()
+    body: {
+      fromCountry: string;
+      toCountry: string;
+      oneWayPrice: number | string;
+      returnPrice: number | string;
+    },
+  ) {
+    return this.configService.createAirTicketRoute(
+      req.user.tenantId,
+      req.user.userId,
+      body,
+    );
+  }
+
+  @Patch('air-ticket-routes/:id')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  updateAirTicketRoute(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body()
+    body: {
+      oneWayPrice?: number | string;
+      returnPrice?: number | string;
+      isActive?: boolean;
+    },
+  ) {
+    return this.configService.updateAirTicketRoute(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body,
+    );
+  }
+
+  @Patch('air-ticket-routes/:id/toggle')
+  @RequirePermission('organization', PermissionAction.MANAGE)
+  toggleAirTicketRoute(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { isActive: boolean },
+  ) {
+    return this.configService.updateAirTicketRoute(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      { isActive: Boolean(body.isActive) },
     );
   }
 }

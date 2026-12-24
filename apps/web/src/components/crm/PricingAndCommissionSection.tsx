@@ -68,10 +68,12 @@ export function PricingAndCommissionSection({
   value,
   onChange,
   employees,
+  lockRegularPrice = false,
 }: {
   value: PricingCommissionValue;
   onChange: (next: PricingCommissionValue) => void;
   employees: EmployeeSelectOption[];
+  lockRegularPrice?: boolean;
 }) {
   const selling = Number(value.sellingPrice) || 0;
   const advance = Number(value.advancePayment) || 0;
@@ -149,10 +151,14 @@ export function PricingAndCommissionSection({
           <input
             type="number"
             min="0"
-            placeholder="e.g. 15000"
+            readOnly={lockRegularPrice}
+            placeholder={lockRegularPrice ? 'Auto from Ticket Price' : 'e.g. 15000'}
             value={value.regularPrice === '0' ? '' : value.regularPrice}
-            onChange={(e) => updatePrice({ regularPrice: e.target.value })}
-            className={priceInputCls}
+            onChange={(e) => {
+              if (lockRegularPrice) return;
+              updatePrice({ regularPrice: e.target.value });
+            }}
+            className={`${priceInputCls} ${lockRegularPrice ? 'bg-slate-100 font-bold text-slate-700 cursor-not-allowed' : ''}`}
           />
         </div>
         <div>
@@ -175,10 +181,14 @@ export function PricingAndCommissionSection({
           <input
             type="number"
             min="0"
-            placeholder="Auto / Custom"
+            readOnly={lockRegularPrice}
+            placeholder={lockRegularPrice ? 'Auto from Ticket Price' : 'Auto / Custom'}
             value={value.sellingPrice === '0' ? '' : value.sellingPrice}
-            onChange={(e) => updatePrice({ sellingPrice: e.target.value })}
-            className={`${priceInputCls} font-bold`}
+            onChange={(e) => {
+              if (lockRegularPrice) return;
+              updatePrice({ sellingPrice: e.target.value });
+            }}
+            className={`${priceInputCls} font-bold ${lockRegularPrice ? 'bg-slate-100 text-emerald-800 cursor-not-allowed' : ''}`}
           />
         </div>
         <div>

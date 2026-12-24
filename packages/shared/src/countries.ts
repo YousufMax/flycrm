@@ -293,10 +293,7 @@ export function formatNationalPhone(rawDigits: string, countryCode: string): str
   if (country.code === 'BD' && digits.startsWith('0') && digits.length > 10) {
     digits = digits.slice(1);
   }
-  digits = digits.slice(0, country.maxDigits);
-  if (digits.length <= 4) return digits;
-  if (digits.length <= 7) return `${digits.slice(0, 4)}-${digits.slice(4)}`;
-  return `${digits.slice(0, 4)}-${digits.slice(4, 7)}-${digits.slice(7)}`;
+  return digits.slice(0, country.maxDigits);
 }
 
 export function validatePhoneForCountry(

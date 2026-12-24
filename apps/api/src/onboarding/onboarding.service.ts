@@ -582,9 +582,13 @@ export class OnboardingService {
       await tx.payrollItem.create({
         data: { payrollRunId: run.id, ...payload },
       });
+      const agg = await tx.payrollItem.aggregate({
+        where: { payrollRunId: run.id },
+        _sum: { netPayable: true },
+      });
       await tx.payrollRun.update({
         where: { id: run.id },
-        data: { totalNetPay: run.totalNetPay.add(payload.netPayable) },
+        data: { totalNetPay: agg._sum.netPayable ?? new Prisma.Decimal(0) },
       });
     }
   }

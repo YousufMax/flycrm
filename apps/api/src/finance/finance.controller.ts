@@ -1457,6 +1457,7 @@ export class FinanceController {
       referenceNo?: string;
       remarks?: string;
       paidDate?: string;
+      payoutAmount?: string | number;
     },
   ) {
     const item = await this.prisma.payrollItem.findFirst({
@@ -1471,52 +1472,150 @@ export class FinanceController {
         'Please approve the payroll run before paying salaries.',
       );
     }
+
+    let requestedAmount: Prisma.Decimal | null = null;
+    if (
+      body.payoutAmount !== undefined &&
+      body.payoutAmount !== null &&
+      String(body.payoutAmount).trim() !== ''
+    ) {
+      const raw = String(body.payoutAmount).trim();
+      const num = Number(raw);
+      if (!Number.isFinite(num) || num <= 0) {
+        throw new BadRequestException(
+          'Salary payout amount must be a valid number greater than zero.',
+        );
+      }
+      requestedAmount = new Prisma.Decimal(num.toFixed(2));
+      if (requestedAmount.lte(0)) {
+        throw new BadRequestException(
+          'Salary payout amount must be at least 0.01.',
+        );
+      }
+    }
+
     const method = (body.paymentMethod || 'BANK_TRANSFER').trim().toUpperCase();
     const paidAtIso =
       body.paidDate && /^\d{4}-\d{2}-\d{2}$/.test(body.paidDate.trim())
         ? `${body.paidDate.trim()}T12:00:00.000Z`
         : new Date().toISOString();
 
-    const { updated, wasFirstPayout, nextSnap } = await this.prisma.$transaction(async (tx) => {
-      const freshItem = await tx.payrollItem.findUnique({
-        where: { id: item.id },
-        include: { payrollRun: true },
+    const { updated, wasFirstPayout, nextSnap, paidNetAmount, originalNetAmount, updatedRunTotal } =
+      await this.prisma.$transaction(async (tx) => {
+        const freshItem = await tx.payrollItem.findUnique({
+          where: { id: item.id },
+          include: { payrollRun: true },
+        });
+        if (!freshItem) throw new NotFoundException('Payroll item not found');
+        const freshSnap = (freshItem.policySnapshot ?? {}) as Record<string, unknown>;
+        const firstTime = freshSnap.payoutStatus !== 'PAID';
+        if (!firstTime) {
+          return {
+            updated: freshItem,
+            wasFirstPayout: false,
+            nextSnap: freshSnap,
+            paidNetAmount: freshItem.netPayable,
+            originalNetAmount: freshItem.netPayable,
+            updatedRunTotal: freshItem.payrollRun.totalNetPay,
+          };
+        }
+
+        const originalNet = freshItem.netPayable;
+        const effectiveNet = requestedAmount ?? originalNet;
+        const delta = effectiveNet.sub(originalNet);
+        const wasAdjusted = !delta.isZero();
+
+        let nextPerformanceAllowance = freshItem.performanceAllowance;
+        let nextAdvanceDeduction = freshItem.advanceDeduction;
+        let nextCustomBonus = new Prisma.Decimal(Number(freshSnap.customBonus ?? 0) || 0);
+        let nextCustomBonusTitle =
+          typeof freshSnap.customBonusTitle === 'string' && freshSnap.customBonusTitle.trim()
+            ? freshSnap.customBonusTitle
+            : null;
+        let nextCustomDeduction = new Prisma.Decimal(Number(freshSnap.customDeduction ?? 0) || 0);
+        let nextCustomDeductionTitle =
+          typeof freshSnap.customDeductionTitle === 'string' && freshSnap.customDeductionTitle.trim()
+            ? freshSnap.customDeductionTitle
+            : null;
+
+        if (delta.gt(0)) {
+          nextPerformanceAllowance = nextPerformanceAllowance.add(delta);
+          nextCustomBonus = nextCustomBonus.add(delta);
+          nextCustomBonusTitle = nextCustomBonusTitle
+            ? `${nextCustomBonusTitle} + Payout Adjustment`
+            : 'Payout Adjustment';
+        } else if (delta.lt(0)) {
+          const absDelta = delta.abs();
+          nextAdvanceDeduction = nextAdvanceDeduction.add(absDelta);
+          nextCustomDeduction = nextCustomDeduction.add(absDelta);
+          nextCustomDeductionTitle = nextCustomDeductionTitle
+            ? `${nextCustomDeductionTitle} + Payout Adjustment`
+            : 'Payout Adjustment';
+        }
+
+        const nextSnap = {
+          ...freshSnap,
+          salaryForMonth: freshItem.payrollRun.periodMonth,
+          payoutStatus: 'PAID',
+          paymentMethod: method,
+          referenceNo:
+            (body.referenceNo || '').trim() ||
+            `SAL-${freshItem.payrollRun.periodMonth}-${randomBytes(3).toString('hex').toUpperCase()}`,
+          remarks: (body.remarks || '').trim() || null,
+          paidAt: freshSnap.paidAt ?? paidAtIso,
+          paidBy: req.user.username || req.user.userId,
+          paidAmount: effectiveNet.toFixed(2),
+          ...(wasAdjusted
+            ? {
+                originalNetPayable: originalNet.toFixed(2),
+                amountAdjusted: true,
+                customBonus: nextCustomBonus.toFixed(2),
+                customBonusTitle: nextCustomBonusTitle,
+                customDeduction: nextCustomDeduction.toFixed(2),
+                customDeductionTitle: nextCustomDeductionTitle,
+              }
+            : {}),
+        };
+
+        const saved = await tx.payrollItem.update({
+          where: { id: freshItem.id },
+          data: {
+            performanceAllowance: nextPerformanceAllowance,
+            advanceDeduction: nextAdvanceDeduction,
+            netPayable: effectiveNet,
+            policySnapshot: nextSnap as unknown as Prisma.InputJsonValue,
+          },
+          include: { payrollRun: true },
+        });
+
+        const agg = await tx.payrollItem.aggregate({
+          where: { payrollRunId: freshItem.payrollRunId },
+          _sum: { netPayable: true },
+        });
+        const newRunTotal = agg._sum.netPayable ?? effectiveNet;
+
+        const updatedRun = await tx.payrollRun.update({
+          where: { id: freshItem.payrollRunId },
+          data: { totalNetPay: newRunTotal },
+        });
+
+        return {
+          updated: { ...saved, payrollRun: updatedRun },
+          wasFirstPayout: firstTime,
+          nextSnap,
+          paidNetAmount: effectiveNet,
+          originalNetAmount: originalNet,
+          updatedRunTotal: newRunTotal,
+        };
       });
-      if (!freshItem) throw new NotFoundException('Payroll item not found');
-      const freshSnap = (freshItem.policySnapshot ?? {}) as Record<string, unknown>;
-      const firstTime = freshSnap.payoutStatus !== 'PAID';
-      if (!firstTime) {
-        return { updated: freshItem, wasFirstPayout: false, nextSnap: freshSnap };
-      }
-      const nextSnap = {
-        ...freshSnap,
-        salaryForMonth: freshItem.payrollRun.periodMonth,
-        payoutStatus: 'PAID',
-        paymentMethod: method,
-        referenceNo:
-          (body.referenceNo || '').trim() ||
-          `SAL-${freshItem.payrollRun.periodMonth}-${randomBytes(3).toString('hex').toUpperCase()}`,
-        remarks: (body.remarks || '').trim() || null,
-        paidAt: freshSnap.paidAt ?? paidAtIso,
-        paidBy: req.user.username || req.user.userId,
-      };
-      const saved = await tx.payrollItem.update({
-        where: { id: freshItem.id },
-        data: {
-          policySnapshot: nextSnap as unknown as Prisma.InputJsonValue,
-        },
-        include: { payrollRun: true },
-      });
-      return { updated: saved, wasFirstPayout: firstTime, nextSnap };
-    });
 
     const emp = await this.prisma.employeeProfile.findUnique({
       where: { id: item.employeeId },
       select: { id: true, fullName: true, employeeCode: true, position: true, branchId: true },
     });
 
-    // Auto-post balanced Double-Entry GL Expense for first-time payout
-    const netAmt = Number(item.netPayable ?? 0);
+    // Auto-post balanced Double-Entry GL Expense for first-time payout using actual paid amount
+    const netAmt = Number(paidNetAmount ?? 0);
     if (wasFirstPayout && netAmt > 0) {
       const companyId = item.payrollRun.companyId;
       const cashCode = `1010-${method.replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'CASH'}`;
@@ -1547,7 +1646,7 @@ export class FinanceController {
       await this.financeService.postJournalEntry(req.user.tenantId, req.user.userId, {
         companyId,
         entryDate: paidAtIso.slice(0, 10),
-        description: `[EXPENSE] Staff Salary Payout (For ${item.payrollRun.periodMonth}) — ${emp?.fullName ?? 'Employee'} [${method}]`,
+        description: `[EXPENSE] Staff Salary Payout (For ${item.payrollRun.periodMonth}) — ${emp?.fullName ?? 'Employee'} [${method}]${!paidNetAmount.equals(originalNetAmount) ? ` (Adjusted from ${originalNetAmount.toFixed(2)})` : ''}`,
         lines: [
           { accountId: salAcc.id, debit: netAmt.toFixed(2), credit: '0' },
           { accountId: cashAcc.id, debit: '0', credit: netAmt.toFixed(2) },
@@ -1564,7 +1663,9 @@ export class FinanceController {
       afterJson: {
         employee: emp?.fullName ?? item.employeeId,
         periodMonth: item.payrollRun.periodMonth,
+        originalNetPayable: Number(originalNetAmount),
         netPayable: netAmt,
+        updatedRunTotalNetPay: Number(updatedRunTotal),
         paymentMethod: method,
         referenceNo: nextSnap.referenceNo,
       },

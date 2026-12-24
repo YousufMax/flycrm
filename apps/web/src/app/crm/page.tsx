@@ -269,7 +269,7 @@ export default function CrmPage() {
     const rows = items.map((c) => [
       c.customerCode,
       c.fullName,
-      `${c.countryCode ?? ''} ${c.phone}`.trim(),
+      `${c.countryCode ?? ''} ${c.phone.replace(/\D/g, '')}`.trim(),
       c.country ?? '',
       c.customerType,
       String(c._count?.serviceCases ?? 0),
@@ -332,9 +332,9 @@ export default function CrmPage() {
     setEditingCustomer(c);
     setEditFirstName(c.firstName ?? c.fullName.split(' ')[0] ?? '');
     setEditLastName(c.lastName ?? c.fullName.split(' ').slice(1).join(' ') ?? '');
-    setEditPhone(c.phone);
+    setEditPhone(c.phone.replace(/\D/g, ''));
     setEditWhatsappSame(c.whatsappSameAsMobile !== false);
-    setEditWhatsapp(c.whatsappNumber ?? c.phone);
+    setEditWhatsapp((c.whatsappNumber ?? c.phone).replace(/\D/g, ''));
     setEditEmail(c.email ?? '');
     setEditCity(c.city ?? '');
     setEditType(c.customerType);
@@ -355,9 +355,11 @@ export default function CrmPage() {
           firstName: editFirstName.trim(),
           lastName: editLastName.trim(),
           fullName,
-          phone: editPhone.trim(),
+          phone: editPhone.replace(/\D/g, ''),
           whatsappSameAsMobile: editWhatsappSame,
-          whatsappNumber: editWhatsappSame ? editPhone.trim() : editWhatsapp.trim(),
+          whatsappNumber: editWhatsappSame
+            ? editPhone.replace(/\D/g, '')
+            : editWhatsapp.replace(/\D/g, ''),
           email: editEmail.trim() || undefined,
           city: editCity.trim() || undefined,
         }),
@@ -904,7 +906,7 @@ export default function CrmPage() {
                       </td>
                       <td className="px-2 py-2.5 whitespace-nowrap tabular-nums">
                         <div className="font-medium text-slate-800">
-                          {c.countryCode} {c.phone}
+                          {c.countryCode} {c.phone.replace(/\D/g, '')}
                         </div>
                       </td>
                       {visibleCols.country && (
@@ -1083,7 +1085,7 @@ export default function CrmPage() {
               {c.fullName}
             </div>
             <div className="text-xs text-slate-500">
-              {c.countryCode} {c.phone} • {c._count?.applicants ?? 0} Applicants
+              {c.countryCode} {c.phone.replace(/\D/g, '')} • {c._count?.applicants ?? 0} Applicants
             </div>
             <div className="mt-3 flex items-center gap-2">
               <Link
@@ -1179,8 +1181,11 @@ export default function CrmPage() {
                 className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
               />
               <input
-                value={editPhone}
-                onChange={(e) => setEditPhone(e.target.value)}
+                type="tel"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                value={editPhone.replace(/\D/g, '')}
+                onChange={(e) => setEditPhone(e.target.value.replace(/\D/g, ''))}
                 placeholder="Phone"
                 className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
               />
@@ -1216,8 +1221,11 @@ export default function CrmPage() {
               </label>
               {!editWhatsappSame && (
                 <input
-                  value={editWhatsapp}
-                  onChange={(e) => setEditWhatsapp(e.target.value)}
+                  type="tel"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  value={editWhatsapp.replace(/\D/g, '')}
+                  onChange={(e) => setEditWhatsapp(e.target.value.replace(/\D/g, ''))}
                   placeholder="WhatsApp Number"
                   className="h-9 flex-1 rounded-xl border border-slate-200 px-3 text-xs"
                 />

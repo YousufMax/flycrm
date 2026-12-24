@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
@@ -16,7 +17,11 @@ import {
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { PermissionAction } from '@fly-foreign/shared';
 import { Prisma } from '@prisma/client';
+import { randomBytes } from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import { Request, Response } from 'express';
+import { DOCUMENTS_UPLOAD_ROOT } from '../documents/documents.service';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
@@ -247,8 +252,11 @@ export class OperationsController {
       gender?: string;
       dateOfBirth?: string | null;
       nationality?: string;
+      profession?: string;
       country?: string;
       city?: string;
+      districtState?: string;
+      postalZipCode?: string;
       countryCode?: string;
       phone?: string;
       whatsappSameAsMobile?: boolean;
@@ -305,8 +313,11 @@ export class OperationsController {
       gender?: string;
       dateOfBirth?: string;
       nationality?: string;
+      profession?: string;
       country?: string;
       city?: string;
+      districtState?: string;
+      postalZipCode?: string;
       countryCode?: string;
       phone: string;
       whatsappSameAsMobile?: boolean;
@@ -335,6 +346,14 @@ export class OperationsController {
       supplierCost?: string;
       commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
       commissionValue?: string;
+      airTicket?: {
+        fromCountry: string;
+        toCountry: string;
+        ticketType: 'ONE_WAY' | 'RETURN';
+        departureDate?: string;
+        returnDate?: string;
+        flightInfo?: string;
+      };
       applicants?: Array<{
         title?: string;
         firstName?: string;
@@ -448,15 +467,278 @@ export class OperationsController {
       });
       ownIds = [scope.ownUserIdOnly, ...(emp ? [emp.id] : [])];
     }
-    return this.prisma.lead.findMany({
+    const [leads, leadDocs] = await Promise.all([
+      this.prisma.lead.findMany({
+        where: {
+          tenantId: req.user.tenantId,
+          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+          ...(ownIds ? { assignedToId: { in: ownIds } } : {}),
+        },
+        include: {
+          customer: {
+            select: {
+              id: true,
+              customerCode: true,
+              fullName: true,
+              photoUrl: true,
+            },
+          },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
+      }),
+      this.prisma.documentRecord.findMany({
+        where: {
+          tenantId: req.user.tenantId,
+          ownerType: 'LEAD',
+          isTrashed: false,
+          isCurrentVersion: true,
+        },
+        select: {
+          id: true,
+          ownerId: true,
+          documentType: true,
+          fileName: true,
+          mimeType: true,
+          fileSizeBytes: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      }),
+    ]);
+
+    const converterIds = Array.from(
+      new Set(leads.map((l) => l.convertedById).filter((x): x is string => Boolean(x))),
+    );
+    const [converters, converterProfiles] = converterIds.length
+      ? await Promise.all([
+          this.prisma.user.findMany({
+            where: { id: { in: converterIds } },
+            select: {
+              id: true,
+              username: true,
+              email: true,
+            },
+          }),
+          this.prisma.employeeProfile.findMany({
+            where: { userId: { in: converterIds } },
+            select: { userId: true, fullName: true },
+          }),
+        ])
+      : [[], []];
+    const profileNameMap = new Map(
+      converterProfiles.filter((p) => p.userId).map((p) => [p.userId!, p.fullName]),
+    );
+    const converterMap = new Map(
+      converters.map((u) => [
+        u.id,
+        profileNameMap.get(u.id) || u.username || u.email,
+      ]),
+    );
+
+    const docMap = new Map<string, typeof leadDocs>();
+    for (const d of leadDocs) {
+      const arr = docMap.get(d.ownerId) ?? [];
+      arr.push(d);
+      docMap.set(d.ownerId, arr);
+    }
+
+    return leads.map((l) => ({
+      ...l,
+      convertedByName: l.convertedById ? converterMap.get(l.convertedById) ?? null : null,
+      documents: docMap.get(l.id) ?? [],
+    }));
+  }
+
+  @Get('leads/:id')
+  @RequirePermission('crm', PermissionAction.VIEW)
+  async getLeadById(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    const lead = await this.prisma.lead.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      include: {
+        customer: {
+          select: { id: true, customerCode: true, fullName: true, photoUrl: true },
+        },
+      },
+    });
+    if (!lead) throw new NotFoundException('Lead not found');
+    const docs = await this.prisma.documentRecord.findMany({
       where: {
         tenantId: req.user.tenantId,
-        ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-        ...(ownIds ? { assignedToId: { in: ownIds } } : {}),
+        ownerType: 'LEAD',
+        ownerId: lead.id,
+        isTrashed: false,
+        isCurrentVersion: true,
+      },
+      select: {
+        id: true,
+        documentType: true,
+        fileName: true,
+        mimeType: true,
+        fileSizeBytes: true,
+        createdAt: true,
       },
       orderBy: { createdAt: 'desc' },
-      take: 100,
     });
+    return { ...lead, documents: docs };
+  }
+
+  @Post('leads/:id/photo')
+  @RequirePermission('crm', PermissionAction.CREATE)
+  async uploadLeadPhoto(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { dataUrl: string },
+  ) {
+    const lead = await this.prisma.lead.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+    });
+    if (!lead) throw new NotFoundException('Lead not found');
+    const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i.exec(
+      String(body.dataUrl || '').trim(),
+    );
+    if (!match) {
+      throw new BadRequestException('Invalid image format. Use PNG, JPG, or WEBP.');
+    }
+    const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+    const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 4 * 1024 * 1024) {
+      throw new BadRequestException('Lead photo must be smaller than 4 MB.');
+    }
+    const dir = path.join(process.cwd(), 'uploads', 'lead-photos');
+    fs.mkdirSync(dir, { recursive: true });
+    const fileName = `lead_${lead.id}_${Date.now()}.${ext}`;
+    const fullPath = path.join(dir, fileName);
+    fs.writeFileSync(fullPath, buffer);
+    const photoUrl = `/api/v1/operations/leads/${lead.id}/photo`;
+    await this.prisma.lead.update({
+      where: { id: lead.id },
+      data: {
+        photoUrl,
+        photoStorageKey: fileName,
+        photoMimeType: mimeType,
+        photoUpdatedAt: new Date(),
+      },
+    });
+    return { ok: true, photoUrl };
+  }
+
+  @Get('leads/:id/photo')
+  @RequirePermission('crm', PermissionAction.VIEW)
+  async getLeadPhoto(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Res() res: Response,
+  ) {
+    const lead = await this.prisma.lead.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      select: { photoStorageKey: true, photoMimeType: true },
+    });
+    if (!lead?.photoStorageKey) {
+      throw new NotFoundException('Lead photo not found');
+    }
+    const safeName = path.basename(lead.photoStorageKey);
+    const filePath = path.join(process.cwd(), 'uploads', 'lead-photos', safeName);
+    if (!fs.existsSync(filePath)) {
+      throw new NotFoundException('Lead photo file missing');
+    }
+    res.setHeader('Content-Type', lead.photoMimeType || 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    return res.sendFile(filePath);
+  }
+
+  @Post('leads/:id/documents')
+  @RequirePermission('crm', PermissionAction.CREATE)
+  async uploadLeadDocument(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Body() body: { documentName: string; fileName: string; dataUrl: string },
+  ) {
+    const lead = await this.prisma.lead.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+    });
+    if (!lead) throw new NotFoundException('Lead not found');
+    const docName = String(body.documentName || '').trim();
+    if (!docName) {
+      throw new BadRequestException('Document name is required.');
+    }
+    const match = /^data:([^;]+);base64,(.+)$/.exec(String(body.dataUrl || '').trim());
+    if (!match) {
+      throw new BadRequestException('Invalid file data.');
+    }
+    const mimeType = match[1];
+    const buffer = Buffer.from(match[2], 'base64');
+    if (buffer.length > 5 * 1024 * 1024) {
+      throw new BadRequestException('File size must be under 5 MB.');
+    }
+    fs.mkdirSync(DOCUMENTS_UPLOAD_ROOT, { recursive: true });
+    const safeFile = String(body.fileName || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+    const storageKey = `${Date.now()}_${randomBytes(3).toString('hex')}_${safeFile}`;
+    fs.writeFileSync(path.join(DOCUMENTS_UPLOAD_ROOT, storageKey), buffer);
+
+    return this.prisma.documentRecord.create({
+      data: {
+        tenantId: req.user.tenantId,
+        companyId: lead.companyId,
+        ownerType: 'LEAD',
+        ownerId: lead.id,
+        documentType: docName.slice(0, 180),
+        fileName: safeFile.slice(0, 240),
+        mimeType,
+        fileSizeBytes: buffer.length,
+        storageKey,
+        uploadedById: req.user.userId,
+      },
+      select: {
+        id: true,
+        documentType: true,
+        fileName: true,
+        mimeType: true,
+        fileSizeBytes: true,
+        createdAt: true,
+      },
+    });
+  }
+
+  @Get('leads/:id/documents/:docId/file')
+  @RequirePermission('crm', PermissionAction.VIEW)
+  async getLeadDocumentFile(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+    @Param('docId') docId: string,
+    @Res() res: Response,
+  ) {
+    const doc = await this.prisma.documentRecord.findFirst({
+      where: {
+        id: docId,
+        tenantId: req.user.tenantId,
+        ownerType: 'LEAD',
+        ownerId: id,
+        isTrashed: false,
+      },
+      select: { fileName: true, mimeType: true, storageKey: true },
+    });
+    if (!doc) {
+      throw new NotFoundException('Lead document not found');
+    }
+    const safeKey = path.basename(doc.storageKey);
+    const fullPath = path.join(DOCUMENTS_UPLOAD_ROOT, safeKey);
+    if (!fs.existsSync(fullPath)) {
+      throw new NotFoundException('Document file missing on disk');
+    }
+    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${doc.fileName.replace(/["\r\n]/g, '')}"`,
+    );
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+    return res.sendFile(fullPath);
   }
 
   @Post('leads')
@@ -470,7 +752,10 @@ export class OperationsController {
       source: string;
       fullName: string;
       phone: string;
+      whatsappNumber?: string;
       email?: string;
+      profession?: string;
+      nationality?: string;
       serviceInterest: string;
       stage?: string;
       followUpAt?: string;
@@ -488,6 +773,10 @@ export class OperationsController {
       companyId = companyId ?? branch.companyId;
       branchId = branchId ?? branch.id;
     }
+    const cleanPhone = (body.phone ?? '').replace(/\D/g, '') || body.phone.trim();
+    const cleanWhatsapp = body.whatsappNumber
+      ? body.whatsappNumber.replace(/\D/g, '') || undefined
+      : undefined;
     return this.prisma.lead.create({
       data: {
         tenantId: req.user.tenantId,
@@ -495,8 +784,14 @@ export class OperationsController {
         branchId,
         source: body.source || 'WALK_IN',
         fullName: body.fullName.trim(),
-        phone: body.phone.trim(),
+        phone: cleanPhone,
+        whatsappNumber: cleanWhatsapp,
         email: body.email?.trim() || undefined,
+        profession:
+          body.profession?.trim() && body.profession.trim() !== '__CUSTOM__'
+            ? body.profession.trim()
+            : undefined,
+        nationality: body.nationality?.trim() || undefined,
         serviceInterest: body.serviceInterest || 'TOURIST_VISA',
         stage: body.stage || 'NEW',
         followUpAt: body.followUpAt ? new Date(body.followUpAt) : undefined,
@@ -515,6 +810,9 @@ export class OperationsController {
       stage?: string;
       source?: string;
       serviceInterest?: string;
+      whatsappNumber?: string | null;
+      profession?: string | null;
+      nationality?: string | null;
       followUpAt?: string | null;
       lostReason?: string | null;
       customerId?: string;
@@ -524,19 +822,77 @@ export class OperationsController {
       where: { id, tenantId: req.user.tenantId },
     });
     if (!existing) throw new Error('Lead not found');
-    return this.prisma.lead.update({
+    const updatedLead = await this.prisma.lead.update({
       where: { id: existing.id },
       data: {
         ...(body.stage ? { stage: body.stage } : {}),
         ...(body.source ? { source: body.source } : {}),
         ...(body.serviceInterest ? { serviceInterest: body.serviceInterest } : {}),
+        ...(body.whatsappNumber !== undefined
+          ? { whatsappNumber: body.whatsappNumber ? body.whatsappNumber.replace(/\D/g, '') || null : null }
+          : {}),
+        ...(body.profession !== undefined
+          ? {
+              profession:
+                body.profession?.trim() && body.profession.trim() !== '__CUSTOM__'
+                  ? body.profession.trim()
+                  : null,
+            }
+          : {}),
+        ...(body.nationality !== undefined ? { nationality: body.nationality?.trim() || null } : {}),
         ...(body.followUpAt !== undefined
           ? { followUpAt: body.followUpAt ? new Date(body.followUpAt) : null }
           : {}),
         ...(body.lostReason !== undefined ? { lostReason: body.lostReason } : {}),
-        ...(body.customerId ? { customerId: body.customerId } : {}),
+        ...(body.customerId
+          ? {
+              customerId: body.customerId,
+              stage: 'WON',
+              convertedAt: existing.convertedAt ?? new Date(),
+              convertedById: existing.convertedById ?? req.user.userId,
+            }
+          : {}),
       },
     });
+
+    // On Lead -> Client conversion, automatically transfer all Lead custom documents
+    // and copy Lead photo into Customer if the Customer does not already have one.
+    if (body.customerId) {
+      await this.prisma.documentRecord.updateMany({
+        where: {
+          tenantId: req.user.tenantId,
+          ownerType: 'LEAD',
+          ownerId: existing.id,
+        },
+        data: {
+          ownerType: 'CUSTOMER',
+          ownerId: body.customerId,
+        },
+      });
+      if (existing.photoStorageKey) {
+        const cust = await this.prisma.customer.findFirst({
+          where: { id: body.customerId, tenantId: req.user.tenantId },
+          select: { id: true, photoStorageKey: true },
+        });
+        if (cust && !cust.photoStorageKey) {
+          const srcPath = path.join(
+            process.cwd(),
+            'uploads',
+            'lead-photos',
+            path.basename(existing.photoStorageKey),
+          );
+          if (fs.existsSync(srcPath)) {
+            const buffer = fs.readFileSync(srcPath);
+            const dataUrl = `data:${existing.photoMimeType || 'image/jpeg'};base64,${buffer.toString('base64')}`;
+            await this.opsService
+              .uploadCustomerPhoto(req.user.tenantId, req.user.userId, cust.id, dataUrl)
+              .catch(() => {});
+          }
+        }
+      }
+    }
+
+    return updatedLead;
   }
 
   @Delete('leads/:id')
@@ -558,7 +914,16 @@ export class OperationsController {
     if (!existing) {
       return { ok: true, id };
     }
+    const leadDocs = await this.prisma.documentRecord.findMany({
+      where: { tenantId: req.user.tenantId, ownerType: 'LEAD', ownerId: existing.id },
+      select: { id: true, storageKey: true },
+    });
     await this.prisma.$transaction(async (tx) => {
+      if (leadDocs.length > 0) {
+        await tx.documentRecord.deleteMany({
+          where: { tenantId: req.user.tenantId, ownerType: 'LEAD', ownerId: existing.id },
+        });
+      }
       await tx.lead.delete({ where: { id: existing.id } });
       await tx.auditLog.create({
         data: {

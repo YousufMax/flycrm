@@ -3,17 +3,24 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { SlaTimerBadge } from './SlaTimerBadge';
+import { CustomerPhotoCapture } from './CustomerPhotoCapture';
+import { ProfessionSelect } from './ProfessionSelect';
+import { SearchableNationalitySelect } from '@/components/ui/country-phone-input';
 import { buildWhatsAppUrl } from '@/lib/whatsapp';
 import {
   ArrowRight,
   CalendarClock,
   CheckCircle2,
+  Download,
+  Eye,
+  FileText,
   MessageCircle,
   Pencil,
   Phone,
   Plus,
   Search,
   Trash2,
+  Upload,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -21,18 +28,111 @@ import {
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
+export interface LeadDocItem {
+  id: string;
+  documentType: string;
+  fileName: string;
+  mimeType: string;
+  fileSizeBytes: number;
+  createdAt: string;
+}
+
 export interface LeadRow {
   id: string;
   source: string;
   fullName: string;
   phone: string;
+  whatsappNumber?: string | null;
   email?: string | null;
+  profession?: string | null;
+  nationality?: string | null;
   serviceInterest: string;
   stage: string;
   followUpAt?: string | null;
   lostReason?: string | null;
+  photoUrl?: string | null;
   customerId?: string | null;
+  customer?: {
+    id: string;
+    customerCode: string;
+    fullName: string;
+    photoUrl?: string | null;
+  } | null;
+  convertedAt?: string | null;
+  convertedById?: string | null;
+  convertedByName?: string | null;
+  documents?: LeadDocItem[];
   createdAt: string;
+}
+
+interface PendingLeadFile {
+  id: string;
+  documentName: string;
+  fileName: string;
+  dataUrl: string;
+}
+
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function LeadAvatar({
+  lead,
+  sizeClass = 'h-9 w-9 text-[11px]',
+}: {
+  lead: LeadRow;
+  sizeClass?: string;
+}) {
+  const [src, setSrc] = useState<string | null>(null);
+  const rawUrl = lead.photoUrl || lead.customer?.photoUrl || null;
+  useEffect(() => {
+    if (!rawUrl) {
+      setSrc(null);
+      return;
+    }
+    let active = true;
+    let objUrl: string | null = null;
+    const apiOrigin = API_BASE.replace(/\/api\/v1\/?$/, '');
+    const fullUrl = rawUrl.startsWith('http') ? rawUrl : `${apiOrigin}${rawUrl}`;
+    fetch(fullUrl, { credentials: 'include' })
+      .then((r) => (r.ok ? r.blob() : null))
+      .then((b) => {
+        if (!active || !b) return;
+        objUrl = URL.createObjectURL(b);
+        setSrc(objUrl);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+    };
+  }, [rawUrl]);
+
+  const initials = (lead.fullName || 'L')
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((p) => p[0]?.toUpperCase() ?? '')
+    .join('');
+
+  if (src) {
+    return (
+      <img
+        src={src}
+        alt={lead.fullName}
+        className={`${sizeClass} shrink-0 rounded-full border border-slate-200 object-cover`}
+      />
+    );
+  }
+  return (
+    <div
+      className={`flex ${sizeClass} shrink-0 items-center justify-center rounded-full border border-pink-100 bg-pink-50 font-bold text-[#E2136E]`}
+    >
+      {initials || 'L'}
+    </div>
+  );
 }
 
 const PRESET_SOURCES = [
@@ -94,11 +194,53 @@ export function LeadsPipelinePanel({
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('ALL');
   const [showAdd, setShowAdd] = useState(false);
+  const [selectedLead, setSelectedLead] = useState<LeadRow | null>(null);
+  const [docBusyId, setDocBusyId] = useState<string | null>(null);
+
+  const openLeadDocument = async (
+    leadId: string,
+    doc: LeadDocItem,
+    mode: 'view' | 'download',
+  ) => {
+    setDocBusyId(doc.id);
+    setLeadError(null);
+    try {
+      const res = await fetch(
+        `${API_BASE}/operations/leads/${leadId}/documents/${doc.id}/file`,
+        { credentials: 'include' },
+      );
+      if (!res.ok) {
+        setLeadError('Unable to open this file. Please try again.');
+        return;
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      if (mode === 'view') {
+        window.open(objUrl, '_blank', 'noopener,noreferrer');
+      } else {
+        const a = document.createElement('a');
+        a.href = objUrl;
+        a.download = doc.fileName || doc.documentType || 'document';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }
+      window.setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
+    } catch {
+      setLeadError('Network error while loading file.');
+    } finally {
+      setDocBusyId(null);
+    }
+  };
 
   // Add Lead Form State with Custom Options
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
+  const [whatsappSame, setWhatsappSame] = useState(true);
+  const [whatsappNumber, setWhatsappNumber] = useState('');
   const [email, setEmail] = useState('');
+  const [profession, setProfession] = useState('');
+  const [nationality, setNationality] = useState('');
   const [source, setSource] = useState('Walk-In');
   const [customSource, setCustomSource] = useState('');
   const [service, setService] = useState('Tourist Visa');
@@ -106,7 +248,36 @@ export function LeadsPipelinePanel({
   const [stage, setStage] = useState('NEW');
   const [customStage, setCustomStage] = useState('');
   const [followUpAt, setFollowUpAt] = useState('');
+  const [leadPhotoDataUrl, setLeadPhotoDataUrl] = useState<string | null>(null);
+  const [customDocName, setCustomDocName] = useState('');
+  const [pendingFiles, setPendingFiles] = useState<PendingLeadFile[]>([]);
   const [saving, setSaving] = useState(false);
+
+  const handleCustomFilePick = (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      setLeadError('File must be smaller than 5 MB.');
+      return;
+    }
+    const label = customDocName.trim() || file.name.replace(/\.[^.]+$/, '') || 'Custom Document';
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setPendingFiles((prev) => [
+          ...prev,
+          {
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            documentName: label,
+            fileName: file.name,
+            dataUrl: reader.result as string,
+          },
+        ]);
+        setCustomDocName('');
+        setLeadError(null);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   // Inline custom stage editor per row
   const [customStageRowId, setCustomStageRowId] = useState<string | null>(null);
@@ -241,21 +412,12 @@ export function LeadsPipelinePanel({
         return;
       }
       setEditLead(null);
+      setSelectedLead(null);
       await loadLeads();
     } finally {
       setSavingEdit(false);
     }
   };
-
-  const stageCounts = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const s of PRESET_STAGES) map[s] = 0;
-    for (const l of leads) {
-      const key = (l.stage || 'NEW').toUpperCase();
-      map[key] = (map[key] ?? 0) + 1;
-    }
-    return map;
-  }, [leads]);
 
   const allStages = useMemo(() => {
     const extra = Array.from(
@@ -268,18 +430,37 @@ export function LeadsPipelinePanel({
     return [...PRESET_STAGES, ...extra];
   }, [leads]);
 
+  const conversionStats = useMemo(() => {
+    const converted = leads.filter((l) => Boolean(l.customerId));
+    const active = leads.filter(
+      (l) => !l.customerId && l.stage.toUpperCase() !== 'LOST',
+    );
+    return {
+      total: leads.length,
+      active: active.length,
+      converted: converted.length,
+    };
+  }, [leads]);
+
   const filteredLeads = useMemo(() => {
     const q = search.trim().toLowerCase();
     return leads.filter((l) => {
       const matchStage =
-        stageFilter === 'ALL' ||
-        l.stage.toUpperCase() === stageFilter.toUpperCase();
+        stageFilter === 'ALL'
+          ? true
+          : stageFilter === 'ACTIVE'
+            ? !l.customerId && l.stage.toUpperCase() !== 'LOST'
+            : stageFilter === 'CONVERTED'
+              ? Boolean(l.customerId)
+              : l.stage.toUpperCase() === stageFilter.toUpperCase();
       const matchQuery =
         !q ||
         l.fullName.toLowerCase().includes(q) ||
         l.phone.toLowerCase().includes(q) ||
         l.source.toLowerCase().includes(q) ||
-        l.serviceInterest.toLowerCase().includes(q);
+        l.serviceInterest.toLowerCase().includes(q) ||
+        (l.customer?.fullName ?? '').toLowerCase().includes(q) ||
+        (l.customer?.customerCode ?? '').toLowerCase().includes(q);
       return matchStage && matchQuery;
     });
   }, [leads, search, stageFilter]);
@@ -304,8 +485,15 @@ export function LeadsPipelinePanel({
         credentials: 'include',
         body: JSON.stringify({
           fullName: fullName.trim(),
-          phone: phone.trim(),
+          phone: phone.replace(/\D/g, '') || phone.trim(),
+          whatsappNumber:
+            (whatsappSame ? phone : whatsappNumber).replace(/\D/g, '') || undefined,
           email: email.trim() || undefined,
+          profession:
+            profession.trim() && profession.trim() !== '__CUSTOM__'
+              ? profession.trim()
+              : undefined,
+          nationality: nationality.trim() || undefined,
           source: resolvedSource,
           serviceInterest: resolvedService,
           stage: resolvedStage,
@@ -313,14 +501,44 @@ export function LeadsPipelinePanel({
         }),
       });
       if (res.ok) {
-        onNotice(`Lead "${fullName.trim()}" added to pipeline.`);
+        const createdLead: LeadRow = await res.json();
+        if (createdLead?.id && leadPhotoDataUrl) {
+          await fetch(`${API_BASE}/operations/leads/${createdLead.id}/photo`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ dataUrl: leadPhotoDataUrl }),
+          }).catch(() => {});
+        }
+        if (createdLead?.id && pendingFiles.length > 0) {
+          for (const pf of pendingFiles) {
+            await fetch(`${API_BASE}/operations/leads/${createdLead.id}/documents`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              credentials: 'include',
+              body: JSON.stringify({
+                documentName: pf.documentName,
+                fileName: pf.fileName,
+                dataUrl: pf.dataUrl,
+              }),
+            }).catch(() => {});
+          }
+        }
+        onNotice(`Lead "${fullName.trim()}" added.`);
         setFullName('');
         setPhone('');
+        setWhatsappSame(true);
+        setWhatsappNumber('');
         setEmail('');
+        setProfession('');
+        setNationality('');
         setCustomSource('');
         setCustomService('');
         setCustomStage('');
         setFollowUpAt('');
+        setLeadPhotoDataUrl(null);
+        setCustomDocName('');
+        setPendingFiles([]);
         setShowAdd(false);
         await loadLeads();
       }
@@ -355,16 +573,15 @@ export function LeadsPipelinePanel({
   };
 
   const convertToCustomer = async (lead: LeadRow) => {
-    await fetch(`${API_BASE}/operations/leads/${lead.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ stage: 'WON' }),
-    });
     const params = new URLSearchParams({
+      leadId: lead.id,
       leadName: lead.fullName,
-      leadPhone: lead.phone,
+      leadPhone: (lead.phone ?? '').replace(/\D/g, ''),
+      leadWhatsapp: (lead.whatsappNumber ?? '').replace(/\D/g, ''),
       leadEmail: lead.email ?? '',
+      leadProfession: lead.profession ?? '',
+      leadNationality: lead.nationality ?? '',
+      leadService: lead.serviceInterest ?? '',
     });
     router.push(`/crm/new?${params.toString()}`);
   };
@@ -377,6 +594,7 @@ export function LeadsPipelinePanel({
       credentials: 'include',
     });
     if (res.ok) {
+      if (selectedLead?.id === lead.id) setSelectedLead(null);
       onNotice(`Lead "${lead.fullName}" deleted.`);
       await loadLeads();
     } else {
@@ -387,51 +605,84 @@ export function LeadsPipelinePanel({
 
   return (
     <div className="space-y-4">
-      {/* Stage Funnel Pill Strip */}
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 lg:grid-cols-7">
+      {/* Apple-Level Minimal 3-Card Summary Strip */}
+      <div className="grid grid-cols-3 gap-3">
         <button
           type="button"
           onClick={() => setStageFilter('ALL')}
-          className={`rounded-2xl border p-3.5 text-left transition-all ${
+          className={`rounded-2xl border p-4 text-left transition-all ${
             stageFilter === 'ALL'
-              ? 'border-[#E2136E] bg-pink-50/70 shadow-sm'
+              ? 'border-[#E2136E] bg-pink-50/60 shadow-sm'
               : 'border-slate-200 bg-white hover:border-slate-300'
           }`}
         >
           <div className="text-[11px] font-semibold text-slate-500">All Leads</div>
           <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
-            {leads.length}
+            {conversionStats.total}
           </div>
         </button>
-        {PRESET_STAGES.map((st) => (
-          <button
-            key={st}
-            type="button"
-            onClick={() => setStageFilter(st)}
-            className={`rounded-2xl border p-3.5 text-left transition-all ${
-              stageFilter === st
-                ? 'border-[#E2136E] bg-pink-50/70 shadow-sm'
-                : 'border-slate-200 bg-white hover:border-slate-300'
-            }`}
-          >
-            <div className="text-[11px] font-semibold text-slate-500">{st}</div>
-            <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
-              {stageCounts[st] ?? 0}
-            </div>
-          </button>
-        ))}
+
+        <button
+          type="button"
+          onClick={() => setStageFilter('ACTIVE')}
+          className={`rounded-2xl border p-4 text-left transition-all ${
+            stageFilter === 'ACTIVE'
+              ? 'border-sky-500 bg-sky-50/70 shadow-sm'
+              : 'border-slate-200 bg-white hover:border-slate-300'
+          }`}
+        >
+          <div className="text-[11px] font-semibold text-slate-500">Active</div>
+          <div className="mt-1 text-2xl font-extrabold tabular-nums text-sky-700">
+            {conversionStats.active}
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setStageFilter('CONVERTED')}
+          className={`rounded-2xl border p-4 text-left transition-all ${
+            stageFilter === 'CONVERTED'
+              ? 'border-emerald-500 bg-emerald-50/70 shadow-sm'
+              : 'border-slate-200 bg-white hover:border-slate-300'
+          }`}
+        >
+          <div className="text-[11px] font-semibold text-slate-500">Converted</div>
+          <div className="mt-1 text-2xl font-extrabold tabular-nums text-emerald-700">
+            {conversionStats.converted}
+          </div>
+        </button>
       </div>
 
       {/* Action Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
-        <div className="relative min-w-[240px] flex-1 max-w-md">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search lead name, phone, source, or service..."
-            className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs outline-none focus:border-[#E2136E] focus:bg-white"
-          />
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-3.5 shadow-sm">
+        <div className="flex min-w-[240px] flex-1 flex-wrap items-center gap-2.5">
+          <div className="relative min-w-[190px] flex-1 max-w-md">
+            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search name, phone, or service..."
+              className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs outline-none focus:border-[#E2136E] focus:bg-white"
+            />
+          </div>
+
+          <select
+            value={
+              stageFilter === 'ALL' || stageFilter === 'ACTIVE' || stageFilter === 'CONVERTED'
+                ? 'ALL'
+                : stageFilter
+            }
+            onChange={(e) => setStageFilter(e.target.value)}
+            aria-label="Filter by status"
+            className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-semibold text-slate-700 outline-none focus:border-[#E2136E] focus:bg-white"
+          >
+            <option value="ALL">All Status</option>
+            {allStages.map((s) => (
+              <option key={s} value={s}>
+                {s}
+              </option>
+            ))}
+          </select>
         </div>
 
         {canCreate && (
@@ -441,10 +692,19 @@ export function LeadsPipelinePanel({
             className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f]"
           >
             <Plus className="h-3.5 w-3.5" />
-            {showAdd ? 'Close Lead Form' : 'Add New Lead / Inquiry'}
+            {showAdd ? 'Close Lead Form' : 'Add New Lead'}
           </button>
         )}
       </div>
+
+      {leadError && !editLead && !selectedLead && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700">
+          <span>{leadError}</span>
+          <button type="button" onClick={() => setLeadError(null)}>
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Add New Lead Form with Custom Options */}
       {showAdd && (
@@ -452,14 +712,92 @@ export function LeadsPipelinePanel({
           onSubmit={submitNewLead}
           className="space-y-3 rounded-2xl border border-[#E2136E]/25 bg-white p-5 shadow-sm text-xs"
         >
-          <div className="flex items-center gap-2 text-sm font-extrabold text-slate-900">
-            New Inquiry
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-sm font-extrabold text-slate-900">
+              Add New Lead
+            </div>
+            <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[10.5px] font-semibold text-slate-500">
+              Lead Mode — No Pricing or Invoice
+            </span>
+          </div>
+
+          {/* Lead Photo (Camera + Upload) & ONLY Custom File Upload */}
+          <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4 lg:grid-cols-2">
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                Lead Photo (Upload / Camera)
+              </div>
+              <CustomerPhotoCapture
+                currentPhotoUrl={leadPhotoDataUrl}
+                onPhotoChange={setLeadPhotoDataUrl}
+                canEdit
+                size="md"
+              />
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                Custom File Upload
+              </div>
+              <div className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  value={customDocName}
+                  onChange={(e) => setCustomDocName(e.target.value)}
+                  placeholder="Document name (e.g. Passport, Visiting Card)"
+                  className="h-9 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-xs outline-none focus:border-[#E2136E]"
+                />
+                <label className="inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-[#E2136E]/30 bg-pink-50 px-3.5 text-xs font-bold text-[#E2136E] hover:bg-pink-100">
+                  <Upload className="h-3.5 w-3.5" />
+                  Add File
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf,.doc,.docx"
+                    className="hidden"
+                    onChange={(e) => {
+                      handleCustomFilePick(e.target.files?.[0]);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+              {pendingFiles.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  {pendingFiles.map((pf) => (
+                    <div
+                      key={pf.id}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-[11px]"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <FileText className="h-3.5 w-3.5 shrink-0 text-[#E2136E]" />
+                        <strong className="truncate text-slate-800">
+                          {pf.documentName}
+                        </strong>
+                        <span className="truncate text-slate-400">
+                          ({pf.fileName})
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingFiles((prev) =>
+                            prev.filter((x) => x.id !== pf.id),
+                          )
+                        }
+                        className="text-slate-400 hover:text-rose-600"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1 block font-semibold text-slate-600">
-                Client Name *
+                Full Name *
               </label>
               <input
                 required
@@ -471,14 +809,45 @@ export function LeadsPipelinePanel({
             </div>
             <div>
               <label className="mb-1 block font-semibold text-slate-600">
-                Phone / WhatsApp *
+                Mobile Number *
               </label>
               <input
                 required
+                type="tel"
+                inputMode="numeric"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+88017..."
+                onChange={(e) => setPhone(e.target.value.replace(/\D/g, ''))}
+                placeholder="Digits only (e.g. 1623363623)"
                 className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
+              />
+            </div>
+            <div>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <label className="font-semibold text-slate-600">
+                  WhatsApp Number
+                </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[10.5px] font-semibold text-slate-600">
+                  <input
+                    type="checkbox"
+                    checked={whatsappSame}
+                    onChange={(e) => {
+                      const next = e.target.checked;
+                      setWhatsappSame(next);
+                      if (next) setWhatsappNumber(phone);
+                    }}
+                    className="h-3.5 w-3.5 accent-[#E2136E]"
+                  />
+                  Same as Mobile
+                </label>
+              </div>
+              <input
+                type="tel"
+                inputMode="numeric"
+                disabled={whatsappSame}
+                value={whatsappSame ? phone : whatsappNumber}
+                onChange={(e) => setWhatsappNumber(e.target.value.replace(/\D/g, ''))}
+                placeholder={whatsappSame ? 'Same as mobile number' : 'Digits only'}
+                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 disabled:bg-slate-100 disabled:text-slate-500"
               />
             </div>
             <div>
@@ -491,6 +860,25 @@ export function LeadsPipelinePanel({
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="client@email.com"
                 className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-600">
+                Profession / Occupation
+              </label>
+              <ProfessionSelect
+                value={profession}
+                onChange={setProfession}
+                className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-medium"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block font-semibold text-slate-600">
+                Nationality
+              </label>
+              <SearchableNationalitySelect
+                value={nationality}
+                onChange={setNationality}
               />
             </div>
           </div>
@@ -610,16 +998,14 @@ export function LeadsPipelinePanel({
         </form>
       )}
 
-      {/* Leads Pipeline Table */}
+      {/* Compact Apple-Level Leads Table */}
       <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
         <table className="w-full text-left text-xs">
           <thead className="border-b border-slate-200 bg-slate-50 text-slate-500">
             <tr>
-              <th className="px-4 py-3 font-semibold">Name</th>
-              <th className="px-4 py-3 font-semibold">Contact</th>
-              <th className="px-4 py-3 font-semibold">Source</th>
-              <th className="px-4 py-3 font-semibold">Service Interest</th>
-              <th className="px-4 py-3 font-semibold">Follow-Up</th>
+              <th className="px-4 py-3 font-semibold">Lead</th>
+              <th className="px-4 py-3 font-semibold">Phone</th>
+              <th className="px-4 py-3 font-semibold">Service</th>
               <th className="px-4 py-3 font-semibold">Stage</th>
               <th className="px-4 py-3 text-right font-semibold">Actions</th>
             </tr>
@@ -627,62 +1013,72 @@ export function LeadsPipelinePanel({
           <tbody className="divide-y divide-slate-100">
             {loading ? (
               <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
-                  Loading inquiries...
+                <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                  Loading leads...
                 </td>
               </tr>
             ) : filteredLeads.length === 0 ? (
               <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
-                  No leads found. Click &ldquo;Add New Lead / Inquiry&rdquo; to add a new inquiry.
+                <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                  No leads found. Click &ldquo;Add New Lead&rdquo; to add one.
                 </td>
               </tr>
             ) : (
               filteredLeads.map((lead) => {
-                const waUrl = buildWhatsAppUrl(lead.phone);
+                const waUrl = buildWhatsAppUrl(lead.whatsappNumber || lead.phone);
+                const docCount = lead.documents?.length ?? 0;
                 return (
-                  <tr key={lead.id} className="hover:bg-slate-50/70">
+                  <tr key={lead.id} className="transition-colors hover:bg-slate-50/80">
                     <td className="px-4 py-3">
-                      <div className="font-bold text-slate-900">{lead.fullName}</div>
-                      <div className="text-[10.5px] text-slate-400">
-                        Added {new Date(lead.createdAt).toLocaleDateString('en-GB')}
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLeadError(null);
+                          setSelectedLead(lead);
+                        }}
+                        className="group flex items-center gap-3 text-left focus:outline-none"
+                      >
+                        <LeadAvatar lead={lead} />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-bold text-slate-900 group-hover:text-[#E2136E] group-hover:underline">
+                              {lead.fullName}
+                            </span>
+                            {docCount > 0 && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                <FileText className="h-2.5 w-2.5" />
+                                {docCount}
+                              </span>
+                            )}
+                            {lead.customerId && (
+                              <span className="rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-bold text-emerald-700">
+                                Converted
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10.5px] text-slate-400">
+                            Click to view details
+                            {docCount > 0 ? ` • ${docCount} file${docCount > 1 ? 's' : ''}` : ''}
+                          </div>
+                        </div>
+                      </button>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="inline-flex items-center gap-1 font-medium text-slate-800 tabular-nums">
+                      <div className="inline-flex items-center gap-1 font-medium tabular-nums text-slate-800">
                         <Phone className="h-3 w-3 text-slate-400" />
                         {lead.phone}
                       </div>
                       {lead.email && (
-                        <div className="text-[10.5px] text-slate-500">{lead.email}</div>
+                        <div className="max-w-[180px] truncate text-[10.5px] text-slate-500">
+                          {lead.email}
+                        </div>
                       )}
                     </td>
-                    <td className="px-4 py-3">
-                      <span className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700">
-                        {lead.source}
-                      </span>
-                    </td>
                     <td className="px-4 py-3 font-semibold text-slate-800">
-                      {lead.serviceInterest}
-                    </td>
-                    <td className="px-4 py-3 text-slate-600">
-                      <SlaTimerBadge
-                        deadlineIso={lead.followUpAt}
-                        status={lead.stage}
-                        label={lead.fullName}
-                        canEdit={canEdit}
-                        onSaveDeadline={async (nextIso) => {
-                          const res = await fetch(`${API_BASE}/operations/leads/${lead.id}`, {
-                            method: 'PATCH',
-                            credentials: 'include',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ followUpAt: nextIso }),
-                          });
-                          if (res.ok) {
-                            await loadLeads();
-                          }
-                        }}
-                      />
+                      <div>{lead.serviceInterest}</div>
+                      <div className="text-[10.5px] font-normal text-slate-400">
+                        {lead.source}
+                      </div>
                     </td>
                     <td className="px-4 py-3">
                       {customStageRowId === lead.id ? (
@@ -691,7 +1087,7 @@ export function LeadsPipelinePanel({
                             value={customStageRowVal}
                             onChange={(e) => setCustomStageRowVal(e.target.value)}
                             placeholder="Custom stage..."
-                            className="h-7 w-28 rounded-lg border border-[#E2136E] px-2 text-[11px]"
+                            className="h-7 w-24 rounded-lg border border-[#E2136E] px-2 text-[11px]"
                           />
                           <button
                             type="button"
@@ -712,7 +1108,7 @@ export function LeadsPipelinePanel({
                               {s}
                             </option>
                           ))}
-                          <option value="__CUSTOM__">+ Custom Stage...</option>
+                          <option value="__CUSTOM__">+ Custom...</option>
                         </select>
                       ) : (
                         <span
@@ -729,37 +1125,50 @@ export function LeadsPipelinePanel({
                             href={waUrl}
                             target="_blank"
                             rel="noreferrer"
+                            title="WhatsApp"
+                            aria-label="WhatsApp"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                        {lead.customerId ? (
+                          <button
+                            type="button"
+                            onClick={() => router.push(`/crm/${lead.customerId}`)}
                             className="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-semibold text-emerald-700 hover:bg-emerald-100"
                           >
-                            <MessageCircle className="h-3 w-3" />
-                            WhatsApp
-                          </a>
+                            View Client
+                            <ArrowRight className="h-3 w-3" />
+                          </button>
+                        ) : (
+                          canCreate && (
+                            <button
+                              type="button"
+                              onClick={() => convertToCustomer(lead)}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#E2136E] px-2.5 text-[11px] font-semibold text-white hover:bg-[#c8105f]"
+                            >
+                              <UserPlus className="h-3 w-3" />
+                              Convert
+                            </button>
+                          )
                         )}
                         {canEdit && (
                           <button
                             type="button"
                             onClick={() => openEditLeadModal(lead)}
+                            title="Edit lead"
                             aria-label="Edit lead"
-                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                            className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E] hover:text-[#E2136E]"
                           >
-                            <Pencil className="h-3 w-3" /> Edit
-                          </button>
-                        )}
-                        {canCreate && (
-                          <button
-                            type="button"
-                            onClick={() => convertToCustomer(lead)}
-                            className="inline-flex h-7 items-center gap-1 rounded-lg bg-[#E2136E] px-2.5 text-[11px] font-semibold text-white hover:bg-[#c8105f]"
-                          >
-                            <UserPlus className="h-3 w-3" />
-                            Convert
-                            <ArrowRight className="h-3 w-3" />
+                            <Pencil className="h-3.5 w-3.5" />
                           </button>
                         )}
                         {canDelete && (
                           <button
                             type="button"
                             onClick={() => removeLead(lead)}
+                            title="Delete lead"
                             aria-label="Delete lead"
                             className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600"
                           >
@@ -775,6 +1184,318 @@ export function LeadsPipelinePanel({
           </tbody>
         </table>
       </div>
+
+      {/* Apple-Style Lead Details Modal */}
+      {selectedLead && (
+        <div
+          onClick={() => setSelectedLead(null)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setSelectedLead(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-[2px]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-2xl"
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-4 border-b border-slate-100 bg-slate-50/70 px-6 py-5">
+              <div className="flex items-center gap-4">
+                <LeadAvatar lead={selectedLead} sizeClass="h-16 w-16 text-lg" />
+                <div>
+                  <h3 className="text-lg font-extrabold tracking-tight text-slate-900">
+                    {selectedLead.fullName}
+                  </h3>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${stageBadgeClass(selectedLead.stage)}`}
+                    >
+                      {selectedLead.stage}
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Added {new Date(selectedLead.createdAt).toLocaleDateString('en-GB')}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setSelectedLead(null)}
+                className="rounded-full p-1.5 text-slate-400 transition hover:bg-slate-200/70 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5 text-xs">
+              {selectedLead.customerId && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-emerald-800">
+                  <div className="font-semibold">
+                    Converted →{' '}
+                    <strong>
+                      {selectedLead.customer?.customerCode ?? 'Client'}
+                      {selectedLead.customer?.fullName
+                        ? ` (${selectedLead.customer.fullName})`
+                        : ''}
+                    </strong>
+                    {selectedLead.convertedByName
+                      ? ` • by ${selectedLead.convertedByName}`
+                      : ''}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedLead(null);
+                      router.push(`/crm/${selectedLead.customerId}`);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700"
+                  >
+                    Open Profile
+                    <ArrowRight className="h-3 w-3" />
+                  </button>
+                </div>
+              )}
+
+              {/* Info Grid */}
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                    Mobile Number
+                  </div>
+                  <div className="mt-0.5 font-bold tabular-nums text-slate-900">
+                    {selectedLead.phone || '—'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                    WhatsApp
+                  </div>
+                  <div className="mt-0.5 font-bold tabular-nums text-slate-900">
+                    {selectedLead.whatsappNumber || selectedLead.phone || '—'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                    Email
+                  </div>
+                  <div className="mt-0.5 truncate font-semibold text-slate-800">
+                    {selectedLead.email || '—'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                    Profession
+                  </div>
+                  <div className="mt-0.5 font-semibold text-slate-800">
+                    {selectedLead.profession || '—'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                    Nationality
+                  </div>
+                  <div className="mt-0.5 font-semibold text-slate-800">
+                    {selectedLead.nationality || '—'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                    Lead Source
+                  </div>
+                  <div className="mt-0.5 font-semibold text-slate-800">
+                    {selectedLead.source || '—'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                    Service Interest
+                  </div>
+                  <div className="mt-0.5 font-bold text-slate-900">
+                    {selectedLead.serviceInterest || '—'}
+                  </div>
+                </div>
+                <div className="rounded-2xl border border-slate-100 bg-slate-50/70 p-3">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                    Follow-Up Date
+                  </div>
+                  <div className="mt-1">
+                    <SlaTimerBadge
+                      deadlineIso={selectedLead.followUpAt}
+                      status={selectedLead.stage}
+                      label={selectedLead.fullName}
+                      canEdit={canEdit}
+                      onSaveDeadline={async (nextIso) => {
+                        const res = await fetch(
+                          `${API_BASE}/operations/leads/${selectedLead.id}`,
+                          {
+                            method: 'PATCH',
+                            credentials: 'include',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ followUpAt: nextIso }),
+                          },
+                        );
+                        if (res.ok) {
+                          setSelectedLead((prev) =>
+                            prev ? { ...prev, followUpAt: nextIso } : null,
+                          );
+                          await loadLeads();
+                        }
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {selectedLead.lostReason && (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5">
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wide text-slate-400">
+                    Notes
+                  </div>
+                  <div className="mt-1 whitespace-pre-wrap text-slate-700">
+                    {selectedLead.lostReason}
+                  </div>
+                </div>
+              )}
+
+              {/* Uploaded Custom Files */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Uploaded Custom Files ({selectedLead.documents?.length ?? 0})
+                  </div>
+                </div>
+                {(selectedLead.documents?.length ?? 0) === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/60 px-4 py-5 text-center text-slate-400">
+                    No files uploaded for this lead.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {selectedLead.documents!.map((doc) => (
+                      <div
+                        key={doc.id}
+                        className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-pink-50 text-[#E2136E]">
+                            <FileText className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="truncate font-bold text-slate-900">
+                              {doc.documentType}
+                            </div>
+                            <div className="truncate text-[10.5px] text-slate-500">
+                              {doc.fileName}
+                              {doc.fileSizeBytes
+                                ? ` • ${formatFileSize(doc.fileSizeBytes)}`
+                                : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={docBusyId === doc.id}
+                            onClick={() => openLeadDocument(selectedLead.id, doc, 'view')}
+                            className="inline-flex h-8 items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E] disabled:opacity-50"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            View
+                          </button>
+                          <button
+                            type="button"
+                            disabled={docBusyId === doc.id}
+                            onClick={() =>
+                              openLeadDocument(selectedLead.id, doc, 'download')
+                            }
+                            className="inline-flex h-8 items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-3 text-[11px] font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+                          >
+                            <Download className="h-3.5 w-3.5" />
+                            Download
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {leadError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-[11px] font-semibold text-rose-700">
+                  {leadError}
+                </div>
+              )}
+            </div>
+
+            {/* Footer Actions */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/70 px-6 py-4 text-xs">
+              <button
+                type="button"
+                onClick={() => setSelectedLead(null)}
+                className="h-9 rounded-xl border border-slate-200 bg-white px-4 font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Close
+              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedLead;
+                      setSelectedLead(null);
+                      openEditLeadModal(target);
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    Edit
+                  </button>
+                )}
+                {buildWhatsAppUrl(selectedLead.whatsappNumber || selectedLead.phone) !== '#' && (
+                  <a
+                    href={buildWhatsAppUrl(selectedLead.whatsappNumber || selectedLead.phone)}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-4 font-semibold text-emerald-700 hover:bg-emerald-100"
+                  >
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    WhatsApp
+                  </a>
+                )}
+                {selectedLead.customerId ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedLead(null);
+                      router.push(`/crm/${selectedLead.customerId}`);
+                    }}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-4 font-bold text-white hover:bg-emerald-700"
+                  >
+                    View Client
+                    <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                ) : (
+                  canCreate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedLead(null);
+                        convertToCustomer(selectedLead);
+                      }}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 font-bold text-white hover:bg-[#c8105f]"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" />
+                      Convert to Client
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
+                  )
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Full Edit Lead Modal (with Custom Options) */}
       {editLead && (

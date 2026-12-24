@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AppShell } from '@/components/AppShell';
 import { BackupRecoveryPanel } from '@/components/admin/AdminConfigExtrasTabs';
+import { AirTicketPricePanel } from '@/components/admin/AirTicketPricePanel';
 import { CompanySettingsPanel } from '@/components/admin/CompanySettingsPanel';
 import {
   Building2,
@@ -488,13 +489,23 @@ export default function AdminConfigPage() {
                         </span>
                       </td>
                       <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => toggleCategory(cat)}
-                          className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
-                        >
-                          {cat.isEnabled ? 'Disable' : 'Enable'}
-                        </button>
+                        <div className="inline-flex items-center gap-1.5">
+                          {cat.code === 'AIR_TICKET' && (
+                            <a
+                              href="#air-ticket-pricing"
+                              className="rounded-lg border border-pink-200 bg-pink-50 px-2.5 py-1 text-[11px] font-bold text-[#E2136E] hover:bg-pink-100"
+                            >
+                              Ticket Prices
+                            </a>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => toggleCategory(cat)}
+                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                          >
+                            {cat.isEnabled ? 'Disable' : 'Enable'}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -502,6 +513,21 @@ export default function AdminConfigPage() {
               </tbody>
             </table>
           </div>
+
+          {categories.some((c) => c.code === 'AIR_TICKET') && (
+            <div id="air-ticket-pricing">
+              <AirTicketPricePanel
+                onNotice={(msg) => {
+                  setError(null);
+                  setNotice(msg);
+                }}
+                onError={(msg) => {
+                  setNotice(null);
+                  setError(msg);
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
 

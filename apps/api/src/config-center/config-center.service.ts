@@ -1,4 +1,5 @@
 import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { findCountryByNameOrCode } from '@fly-foreign/shared';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { AuditService } from '../audit/audit.service';
@@ -340,14 +341,17 @@ export class ConfigCenterService {
 
   async listCategories(tenantId: string) {
     await this.ensureSeeded(tenantId);
-    return this.prisma.businessCategory.findMany({
+    const rows = await this.prisma.businessCategory.findMany({
       where: { tenantId },
       include: {
         customFields: { orderBy: { sortOrder: 'asc' } },
         documentTemplates: { orderBy: { sortOrder: 'asc' } },
       },
-      orderBy: { sortOrder: 'asc' },
+      orderBy: [{ name: 'asc' }, { sortOrder: 'asc' }],
     });
+    return rows.sort((a, b) =>
+      a.name.localeCompare(b.name, 'en', { sensitivity: 'base' }),
+    );
   }
 
   async createCategory(
@@ -1345,5 +1349,254 @@ export class ConfigCenterService {
       verifiedCounts,
       verifiedAt: new Date().toISOString(),
     };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Air Ticket Route-Based Automatic Pricing (AIR_TICKET service only)
+  // ---------------------------------------------------------------------------
+  private async getAirTicketCategory(tenantId: string) {
+    const cat = await this.prisma.businessCategory.findFirst({
+      where: { tenantId, code: 'AIR_TICKET' },
+    });
+    if (!cat) {
+      throw new NotFoundException('Air Ticket service category is not configured.');
+    }
+    return cat;
+  }
+
+  private parsePositivePrice(raw: unknown, label: string): Prisma.Decimal {
+    const str = String(raw ?? '').trim().replace(/,/g, '');
+    const num = Number(str);
+    if (!str || !Number.isFinite(num) || num <= 0) {
+      throw new BadRequestException(`${label} must be a valid number greater than zero.`);
+    }
+    const dec = new Prisma.Decimal(num.toFixed(2));
+    if (dec.lte(0)) {
+      throw new BadRequestException(`${label} must be greater than zero.`);
+    }
+    return dec;
+  }
+
+  private formatAirTicketRoute(row: {
+    id: string;
+    serviceCategoryId: string;
+    fromCountryCode: string;
+    fromCountry: string;
+    toCountryCode: string;
+    toCountry: string;
+    oneWayPrice: Prisma.Decimal;
+    returnPrice: Prisma.Decimal;
+    isActive: boolean;
+    createdAt: Date;
+    updatedAt: Date;
+  }) {
+    return {
+      id: row.id,
+      serviceCategoryId: row.serviceCategoryId,
+      fromCountryCode: row.fromCountryCode,
+      fromCountry: row.fromCountry,
+      toCountryCode: row.toCountryCode,
+      toCountry: row.toCountry,
+      oneWayPrice: Number(row.oneWayPrice),
+      returnPrice: Number(row.returnPrice),
+      isActive: row.isActive,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  }
+
+  async listAirTicketRoutes(
+    tenantId: string,
+    filters?: { search?: string; status?: string },
+  ) {
+    const q = (filters?.search ?? '').trim();
+    const st = (filters?.status ?? 'ALL').toUpperCase();
+    const rows = await this.prisma.airTicketRoutePrice.findMany({
+      where: {
+        tenantId,
+        ...(st === 'ACTIVE' ? { isActive: true } : st === 'INACTIVE' ? { isActive: false } : {}),
+        ...(q
+          ? {
+              OR: [
+                { fromCountry: { contains: q, mode: 'insensitive' } },
+                { fromCountryCode: { contains: q, mode: 'insensitive' } },
+                { toCountry: { contains: q, mode: 'insensitive' } },
+                { toCountryCode: { contains: q, mode: 'insensitive' } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ isActive: 'desc' }, { fromCountry: 'asc' }, { toCountry: 'asc' }],
+    });
+    return rows.map((r) => this.formatAirTicketRoute(r));
+  }
+
+  async lookupAirTicketPrice(
+    tenantId: string,
+    params: { fromCountry: string; toCountry: string; ticketType?: string },
+  ) {
+    const fromMeta = findCountryByNameOrCode(params.fromCountry);
+    const toMeta = findCountryByNameOrCode(params.toCountry);
+    if (!fromMeta || !toMeta) {
+      throw new BadRequestException('Please select valid Departure and Arrival countries.');
+    }
+    const ticketType =
+      String(params.ticketType ?? 'ONE_WAY').toUpperCase() === 'RETURN' ? 'RETURN' : 'ONE_WAY';
+
+    const route = await this.prisma.airTicketRoutePrice.findFirst({
+      where: {
+        tenantId,
+        fromCountryCode: fromMeta.code,
+        toCountryCode: toMeta.code,
+        isActive: true,
+      },
+    });
+
+    if (!route) {
+      return {
+        configured: false,
+        fromCountryCode: fromMeta.code,
+        fromCountry: fromMeta.name,
+        toCountryCode: toMeta.code,
+        toCountry: toMeta.name,
+        ticketType,
+        price: null,
+        oneWayPrice: null,
+        returnPrice: null,
+        message: `Price is not configured for ${fromMeta.name} → ${toMeta.name}. Please ask Admin to set it in System Settings → Service Types → Air Ticket.`,
+      };
+    }
+
+    const price = ticketType === 'RETURN' ? Number(route.returnPrice) : Number(route.oneWayPrice);
+    return {
+      configured: true,
+      routeId: route.id,
+      fromCountryCode: route.fromCountryCode,
+      fromCountry: route.fromCountry,
+      toCountryCode: route.toCountryCode,
+      toCountry: route.toCountry,
+      ticketType,
+      price,
+      oneWayPrice: Number(route.oneWayPrice),
+      returnPrice: Number(route.returnPrice),
+    };
+  }
+
+  async createAirTicketRoute(
+    tenantId: string,
+    actorId: string,
+    body: {
+      fromCountry: string;
+      toCountry: string;
+      oneWayPrice: number | string;
+      returnPrice: number | string;
+    },
+  ) {
+    const fromMeta = findCountryByNameOrCode(body.fromCountry);
+    const toMeta = findCountryByNameOrCode(body.toCountry);
+    if (!fromMeta || !toMeta) {
+      throw new BadRequestException('Please select valid Departure and Arrival countries.');
+    }
+    if (fromMeta.code === toMeta.code) {
+      throw new BadRequestException('Departure and Arrival countries cannot be the same.');
+    }
+
+    const oneWayPrice = this.parsePositivePrice(body.oneWayPrice, 'One-Way / Single Ticket price');
+    const returnPrice = this.parsePositivePrice(body.returnPrice, 'Return Ticket price');
+
+    const existing = await this.prisma.airTicketRoutePrice.findUnique({
+      where: {
+        tenantId_fromCountryCode_toCountryCode: {
+          tenantId,
+          fromCountryCode: fromMeta.code,
+          toCountryCode: toMeta.code,
+        },
+      },
+    });
+    if (existing) {
+      throw new ConflictException(
+        existing.isActive
+          ? `An active route already exists for ${fromMeta.name} → ${toMeta.name}. Edit the existing route instead.`
+          : `A deactivated route already exists for ${fromMeta.name} → ${toMeta.name}. Reactivate or edit it instead.`,
+      );
+    }
+
+    const airTicketCat = await this.getAirTicketCategory(tenantId);
+    const created = await this.prisma.airTicketRoutePrice.create({
+      data: {
+        tenantId,
+        serviceCategoryId: airTicketCat.id,
+        fromCountryCode: fromMeta.code,
+        fromCountry: fromMeta.name,
+        toCountryCode: toMeta.code,
+        toCountry: toMeta.name,
+        oneWayPrice,
+        returnPrice,
+        isActive: true,
+        createdById: actorId,
+        updatedById: actorId,
+      },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'AIR_TICKET_ROUTE_CREATED',
+      entityType: 'AirTicketRoutePrice',
+      entityId: created.id,
+      afterJson: this.formatAirTicketRoute(created),
+    });
+
+    return this.formatAirTicketRoute(created);
+  }
+
+  async updateAirTicketRoute(
+    tenantId: string,
+    actorId: string,
+    id: string,
+    body: {
+      oneWayPrice?: number | string;
+      returnPrice?: number | string;
+      isActive?: boolean;
+    },
+  ) {
+    const existing = await this.prisma.airTicketRoutePrice.findFirst({
+      where: { id, tenantId },
+    });
+    if (!existing) {
+      throw new NotFoundException('Air ticket route configuration not found.');
+    }
+
+    const nextOneWay =
+      body.oneWayPrice !== undefined
+        ? this.parsePositivePrice(body.oneWayPrice, 'One-Way / Single Ticket price')
+        : existing.oneWayPrice;
+    const nextReturn =
+      body.returnPrice !== undefined
+        ? this.parsePositivePrice(body.returnPrice, 'Return Ticket price')
+        : existing.returnPrice;
+    const nextActive = body.isActive !== undefined ? Boolean(body.isActive) : existing.isActive;
+
+    const updated = await this.prisma.airTicketRoutePrice.update({
+      where: { id: existing.id },
+      data: {
+        oneWayPrice: nextOneWay,
+        returnPrice: nextReturn,
+        isActive: nextActive,
+        updatedById: actorId,
+      },
+    });
+
+    await this.auditService.log({
+      tenantId,
+      actorId,
+      action: 'AIR_TICKET_ROUTE_UPDATED',
+      entityType: 'AirTicketRoutePrice',
+      entityId: updated.id,
+      beforeJson: this.formatAirTicketRoute(existing),
+      afterJson: this.formatAirTicketRoute(updated),
+    });
+
+    return this.formatAirTicketRoute(updated);
   }
 }

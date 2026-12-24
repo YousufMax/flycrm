@@ -1166,6 +1166,7 @@ export function PayrollGeneratorPanel({
     item: PayrollRunRow['items'][number];
   } | null>(null);
   const [payoutMethod, setPayoutMethod] = useState('BANK_TRANSFER');
+  const [payoutAmount, setPayoutAmount] = useState('');
   const [payoutDate, setPayoutDate] = useState(() =>
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date()),
   );
@@ -1245,6 +1246,12 @@ export function PayrollGeneratorPanel({
   const confirmSalaryPayout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payoutTarget) return;
+    const trimmedAmt = payoutAmount.trim();
+    const parsedAmt = Number(trimmedAmt);
+    if (!trimmedAmt || !Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+      onError('Please enter a valid salary payout amount greater than zero.');
+      return;
+    }
     setPayingOut(true);
     try {
       const res = await fetch(`${API_BASE}/finance/payroll/items/${payoutTarget.item.id}/payout`, {
@@ -1253,6 +1260,7 @@ export function PayrollGeneratorPanel({
         credentials: 'include',
         body: JSON.stringify({
           paymentMethod: payoutMethod,
+          payoutAmount: parsedAmt,
           paidDate: payoutDate || undefined,
           referenceNo: payoutRef.trim() || undefined,
           remarks: payoutRemarks.trim() || undefined,
@@ -1261,7 +1269,7 @@ export function PayrollGeneratorPanel({
       if (res.ok) {
         const updatedItem = await res.json();
         onNotice(
-          `Salary paid to ${payoutTarget.item.employee?.fullName ?? 'Employee'} and recorded.`,
+          `Salary (${parsedAmt.toLocaleString()}) paid to ${payoutTarget.item.employee?.fullName ?? 'Employee'} and updated everywhere.`,
         );
         const paidEntry = {
           periodMonth: payoutTarget.periodMonth,
@@ -1269,6 +1277,7 @@ export function PayrollGeneratorPanel({
           item: { ...payoutTarget.item, ...updatedItem },
         };
         setPayoutTarget(null);
+        setPayoutAmount('');
         setPayoutRef('');
         setPayoutRemarks('');
         setPrintSlipItem(paidEntry);
@@ -1945,13 +1954,14 @@ export function PayrollGeneratorPanel({
                         type="button"
                         disabled={run.status === 'DRAFT'}
                         title={run.status === 'DRAFT' ? 'Approve payroll run first' : 'Pay Salary'}
-                        onClick={() =>
+                        onClick={() => {
+                          setPayoutAmount(String(Number(it.netPayable ?? 0)));
                           setPayoutTarget({
                             periodMonth: run.periodMonth,
                             runStatus: run.status,
                             item: it,
-                          })
-                        }
+                          });
+                        }}
                         className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#E2136E] px-3 text-[11px] font-bold text-white hover:bg-[#c8105f] disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         <Wallet className="h-3 w-3" /> Pay Salary
@@ -2040,13 +2050,14 @@ export function PayrollGeneratorPanel({
                               type="button"
                               disabled={run.status === 'DRAFT'}
                               title={run.status === 'DRAFT' ? 'Approve payroll run first' : 'Pay Salary'}
-                              onClick={() =>
+                              onClick={() => {
+                                setPayoutAmount(String(Number(it.netPayable ?? 0)));
                                 setPayoutTarget({
                                   periodMonth: run.periodMonth,
                                   runStatus: run.status,
                                   item: it,
-                                })
-                              }
+                                });
+                              }}
                               className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-[#E2136E] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[#c8105f] disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               <Wallet className="h-3 w-3" /> Pay Salary
@@ -2093,7 +2104,10 @@ export function PayrollGeneratorPanel({
                   {payoutTarget.item.employee?.fullName} • Salary For:{' '}
                   <strong className="text-slate-800">{payoutTarget.periodMonth}</strong> • Net:{' '}
                   <strong className="text-[#E2136E]">
-                    {Number(payoutTarget.item.netPayable).toLocaleString()}
+                    {(Number(payoutAmount) > 0
+                      ? Number(payoutAmount)
+                      : Number(payoutTarget.item.netPayable)
+                    ).toLocaleString()}
                   </strong>
                 </p>
               </div>
@@ -2102,6 +2116,34 @@ export function PayrollGeneratorPanel({
               </button>
             </div>
             <div className="space-y-2.5">
+              <div>
+                <label className="mb-1 block text-[11px] font-bold text-slate-600">
+                  Salary Amount to Pay (Editable)
+                </label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  required
+                  value={payoutAmount}
+                  onChange={(e) => setPayoutAmount(e.target.value)}
+                  placeholder="Enter exact salary amount"
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-bold tabular-nums text-slate-900 outline-none focus:border-[#E2136E]"
+                />
+                {(() => {
+                  const orig = Number(payoutTarget.item.netPayable ?? 0);
+                  const next = Number(payoutAmount);
+                  if (!Number.isFinite(next) || next <= 0 || next === orig) return null;
+                  const diff = next - orig;
+                  return (
+                    <p className="mt-1 text-[10.5px] font-semibold text-amber-700">
+                      Original: {orig.toLocaleString()} → New: {next.toLocaleString()} (
+                      {diff > 0 ? `+${diff.toLocaleString()}` : diff.toLocaleString()}) • Will
+                      update Total Salary, Ledger, Reports &amp; Payslip PDF.
+                    </p>
+                  );
+                })()}
+              </div>
               <div>
                 <label className="mb-1 block text-[11px] font-bold text-slate-600">
                   Payment Method

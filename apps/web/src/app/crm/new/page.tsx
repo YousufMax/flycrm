@@ -13,8 +13,15 @@ import {
 } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
 import { AddressPairFields } from '@/components/crm/AddressPairFields';
+import {
+  AirTicketServiceFields,
+  EMPTY_AIR_TICKET,
+  type AirTicketDraft,
+  type AirTicketLookupState,
+} from '@/components/crm/AirTicketServiceFields';
 import { ApplicantCountSelector } from '@/components/crm/ApplicantCountSelector';
 import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
+import { ProfessionSelect } from '@/components/crm/ProfessionSelect';
 import {
   CORE_VISA_DOCS,
   DocumentChecklistGrid,
@@ -193,8 +200,13 @@ function NewCustomerInner() {
   const [gender, setGender] = useState('Male');
   const [customGender, setCustomGender] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
-  const [nationality, setNationality] = useState('Bangladeshi');
+  const [nationality, setNationality] = useState('');
+  const [profession, setProfession] = useState('');
   const [passportNumber, setPassportNumber] = useState('');
+  const [convertingLeadId, setConvertingLeadId] = useState<string | null>(null);
+  const [convertingLeadFiles, setConvertingLeadFiles] = useState<
+    Array<{ id: string; documentType: string; fileName: string }>
+  >([]);
   const [mobileCountryIso, setMobileCountryIso] = useState('BD');
   const [phone, setPhone] = useState('');
   const [whatsappSame, setWhatsappSame] = useState(true);
@@ -203,6 +215,8 @@ function NewCustomerInner() {
   const [email, setEmail] = useState('');
   const [country, setCountry] = useState('Bangladesh');
   const [city, setCity] = useState('');
+  const [districtState, setDistrictState] = useState('');
+  const [postalZipCode, setPostalZipCode] = useState('');
   const [presentAddress, setPresentAddress] = useState('');
   const [permanentSameAsPresent, setPermanentSameAsPresent] = useState(false);
   const [permanentAddress, setPermanentAddress] = useState('');
@@ -221,6 +235,13 @@ function NewCustomerInner() {
   const [applicantCount, setApplicantCount] = useState(2);
   const [orderCategory, setOrderCategory] = useState('TOURIST_VISA');
   const [orderDestination, setOrderDestination] = useState('United Arab Emirates');
+  const [airTicket, setAirTicket] = useState<AirTicketDraft>(EMPTY_AIR_TICKET);
+  const [airTicketLookup, setAirTicketLookup] = useState<AirTicketLookupState>({
+    loading: false,
+    configured: false,
+    price: null,
+    message: null,
+  });
   const [employees, setEmployees] = useState<EmployeeSelectOption[]>([]);
   const [pricingCommission, setPricingCommission] =
     useState<PricingCommissionValue>(EMPTY_PRICING_COMMISSION);
@@ -282,6 +303,134 @@ function NewCustomerInner() {
     () => `${firstName.trim()} ${lastName.trim()}`.trim(),
     [firstName, lastName],
   );
+
+  useEffect(() => {
+    const leadId = searchParams?.get('leadId');
+    const full = (searchParams?.get('leadName') ?? '').trim();
+    const leadPhone = (searchParams?.get('leadPhone') ?? '').replace(/\D/g, '');
+    const leadWa = (searchParams?.get('leadWhatsapp') ?? '').replace(/\D/g, '');
+    const leadEmail = (searchParams?.get('leadEmail') ?? '').trim();
+    const leadProf = (searchParams?.get('leadProfession') ?? '').trim();
+    const leadNat = (searchParams?.get('leadNationality') ?? '').trim();
+    const leadService = (searchParams?.get('leadService') ?? '').trim();
+    if (!leadId && !full && !leadPhone) return;
+    if (leadId) setConvertingLeadId(leadId);
+    if (full) {
+      const parts = full.split(/\s+/);
+      setFirstName(parts[0] ?? '');
+      setLastName(parts.slice(1).join(' '));
+    }
+    if (leadPhone) setPhone(leadPhone);
+    if (leadWa && leadWa !== leadPhone) {
+      setWhatsappSame(false);
+      setWhatsappNumber(leadWa);
+    }
+    if (leadEmail) setEmail(leadEmail);
+    if (leadProf) setProfession(leadProf);
+    if (leadNat) setNationality(leadNat);
+    if (leadService) {
+      const normalized = leadService.toUpperCase().replace(/[^A-Z0-9]+/g, '_');
+      setOrderCategory(normalized);
+    }
+
+    if (leadId) {
+      let active = true;
+      fetch(`${API_BASE}/operations/leads/${leadId}`, { credentials: 'include' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(async (lead) => {
+          if (!active || !lead) return;
+          if (!full && lead.fullName) {
+            const parts = String(lead.fullName).trim().split(/\s+/);
+            setFirstName(parts[0] ?? '');
+            setLastName(parts.slice(1).join(' '));
+          }
+          if (!leadPhone && lead.phone) {
+            setPhone(String(lead.phone).replace(/\D/g, ''));
+          }
+          if (lead.whatsappNumber && lead.whatsappNumber !== lead.phone) {
+            setWhatsappSame(false);
+            setWhatsappNumber(String(lead.whatsappNumber).replace(/\D/g, ''));
+          }
+          if (!leadEmail && lead.email) setEmail(String(lead.email));
+          if (!leadProf && lead.profession) setProfession(String(lead.profession));
+          if (!leadNat && lead.nationality) setNationality(String(lead.nationality));
+          if (Array.isArray(lead.documents)) {
+            setConvertingLeadFiles(lead.documents);
+          }
+          if (lead.photoUrl) {
+            const apiOrigin = API_BASE.replace(/\/api\/v1\/?$/, '');
+            const photoRes = await fetch(
+              lead.photoUrl.startsWith('http')
+                ? lead.photoUrl
+                : `${apiOrigin}${lead.photoUrl}`,
+              { credentials: 'include' },
+            );
+            if (photoRes.ok) {
+              const blob = await photoRes.blob();
+              const reader = new FileReader();
+              reader.onload = () => {
+                if (active && typeof reader.result === 'string') {
+                  setPhotoDataUrl(reader.result);
+                }
+              };
+              reader.readAsDataURL(blob);
+            }
+          }
+        })
+        .catch(() => {});
+      return () => {
+        active = false;
+      };
+    }
+  }, [searchParams]);
+
+  const prevOrderCategoryRef = useRef(orderCategory);
+
+  // Keep Air Ticket price automatically synced into Service Pricing below
+  useEffect(() => {
+    const prevCat = prevOrderCategoryRef.current;
+    prevOrderCategoryRef.current = orderCategory;
+    if (orderCategory !== 'AIR_TICKET') {
+      if (prevCat === 'AIR_TICKET') {
+        setPricingCommission((prev) => ({
+          ...prev,
+          regularPrice: '',
+          sellingPrice: '',
+        }));
+      }
+      return;
+    }
+    if (airTicketLookup.configured && airTicketLookup.price !== null) {
+      const unitPrice = airTicketLookup.price;
+      setPricingCommission((prev) => {
+        const disc = Number(prev.discount || 0) || 0;
+        const nextReg = String(unitPrice);
+        const nextSell = String(Math.max(0, unitPrice - disc));
+        if (prev.regularPrice === nextReg && prev.sellingPrice === nextSell) {
+          return prev;
+        }
+        return {
+          ...prev,
+          regularPrice: nextReg,
+          sellingPrice: nextSell,
+        };
+      });
+    } else if (!airTicketLookup.loading) {
+      setPricingCommission((prev) => {
+        if (prev.regularPrice === '' && prev.sellingPrice === '') return prev;
+        return {
+          ...prev,
+          regularPrice: '',
+          sellingPrice: '',
+        };
+      });
+    }
+  }, [
+    orderCategory,
+    airTicketLookup.configured,
+    airTicketLookup.price,
+    airTicketLookup.loading,
+  ]);
 
   const primaryDialCode = findCountryByCode(mobileCountryIso)?.dialCode ?? '+880';
   const whatsappCountryCode = findCountryByCode(whatsappCountryIso)?.dialCode ?? '+880';
@@ -376,7 +525,6 @@ function NewCustomerInner() {
     if (syncedBranchIdRef.current === selectedBranch.id) return;
     syncedBranchIdRef.current = selectedBranch.id;
     setCountry(selectedBranchCountry.name);
-    setNationality(selectedBranchCountry.nationality);
     setMobileCountryIso(selectedBranchCountry.code);
     setEmergencyCountryIso(selectedBranchCountry.code);
     if (whatsappSame) {
@@ -581,8 +729,29 @@ function NewCustomerInner() {
         setError('Please enter a valid primary phone number.');
         return;
       }
-      if (!whatsappSame && !/^[0-9+\-\s]{6,20}$/.test(whatsappNumber.trim())) {
+      if (!whatsappSame && !/^\d{6,20}$/.test(whatsappNumber.replace(/\D/g, ''))) {
         setError('Please enter a valid WhatsApp number.');
+        return;
+      }
+    }
+    if (step === 2 && orderCategory === 'AIR_TICKET') {
+      if (!airTicket.fromCountry || !airTicket.toCountry) {
+        setError('Please select Departure and Arrival countries for Air Ticket.');
+        return;
+      }
+      if (airTicket.fromCountry === airTicket.toCountry) {
+        setError('Departure and Arrival countries cannot be the same.');
+        return;
+      }
+      if (airTicket.ticketType === 'RETURN' && !airTicket.returnDate) {
+        setError('Please select Return Date for Return Ticket.');
+        return;
+      }
+      if (!airTicketLookup.configured || airTicketLookup.price === null || airTicketLookup.price <= 0) {
+        setError(
+          airTicketLookup.message ??
+            `Air Ticket price is not configured for ${airTicket.fromCountry} → ${airTicket.toCountry}.`,
+        );
         return;
       }
     }
@@ -621,6 +790,27 @@ function NewCustomerInner() {
     setError(null);
     setSubmitting(true);
     try {
+      if (orderCategory === 'AIR_TICKET') {
+        if (!airTicket.fromCountry || !airTicket.toCountry) {
+          setError('Please select Departure and Arrival countries for Air Ticket.');
+          setStep(2);
+          return;
+        }
+        if (airTicket.ticketType === 'RETURN' && !airTicket.returnDate) {
+          setError('Please select Return Date for Return Ticket.');
+          setStep(2);
+          return;
+        }
+        if (!airTicketLookup.configured || airTicketLookup.price === null || airTicketLookup.price <= 0) {
+          setError(
+            airTicketLookup.message ??
+              `Air Ticket price is not configured for ${airTicket.fromCountry} → ${airTicket.toCountry}.`,
+          );
+          setStep(2);
+          return;
+        }
+      }
+
       const resolvedPrimaryRel =
         (primaryRelationship === 'Other' || primaryRelationship === '__CUSTOM__') &&
         primaryCustomRel.trim()
@@ -677,14 +867,19 @@ function NewCustomerInner() {
           fullName,
           gender: resolvedGender,
           dateOfBirth: dateOfBirth || undefined,
-          nationality,
+          nationality: nationality.trim() || undefined,
+          profession: profession.trim() || undefined,
           country: country.trim() || undefined,
           city: city.trim() || undefined,
+          districtState: districtState.trim() || undefined,
+          postalZipCode: postalZipCode.trim() || undefined,
           countryCode: primaryDialCode,
-          phone: phone.trim(),
+          phone: phone.replace(/\D/g, ''),
           whatsappSameAsMobile: whatsappSame,
           whatsappCountryCode,
-          whatsappNumber: whatsappSame ? phone.trim() : whatsappNumber.trim(),
+          whatsappNumber: whatsappSame
+            ? phone.replace(/\D/g, '')
+            : whatsappNumber.replace(/\D/g, ''),
           email: email.trim() || undefined,
           passportNumber: passportNumber.trim() || undefined,
           emergencyContactName: emergencyName.trim() || undefined,
@@ -701,10 +896,33 @@ function NewCustomerInner() {
           applicationMode,
           createOrder: true,
           orderCategory,
-          orderDestination: orderDestination.trim() || undefined,
-          regularPrice: pricingCommission.regularPrice || '0',
+          orderDestination:
+            orderCategory === 'AIR_TICKET'
+              ? `${airTicket.fromCountry} → ${airTicket.toCountry}`
+              : orderDestination.trim() || undefined,
+          airTicket:
+            orderCategory === 'AIR_TICKET'
+              ? {
+                  fromCountry: airTicket.fromCountry,
+                  toCountry: airTicket.toCountry,
+                  ticketType: airTicket.ticketType,
+                  departureDate: airTicket.departureDate || undefined,
+                  returnDate:
+                    airTicket.ticketType === 'RETURN'
+                      ? airTicket.returnDate || undefined
+                      : undefined,
+                  flightInfo: airTicket.flightInfo.trim() || undefined,
+                }
+              : undefined,
+          regularPrice:
+            orderCategory === 'AIR_TICKET' && airTicketLookup.price !== null
+              ? String(airTicketLookup.price)
+              : pricingCommission.regularPrice || '0',
           discount: pricingCommission.discount || '0',
-          sellingPrice: pricingCommission.sellingPrice || '0',
+          sellingPrice:
+            orderCategory === 'AIR_TICKET' && airTicketLookup.price !== null
+              ? String(Math.max(0, airTicketLookup.price - Number(pricingCommission.discount || 0)))
+              : pricingCommission.sellingPrice || '0',
           advancePayment: pricingCommission.advancePayment || '0',
           supplierCost: pricingCommission.supplierCost || '0',
           assignedEmployeeId: pricingCommission.assignedEmployeeId || undefined,
@@ -730,6 +948,14 @@ function NewCustomerInner() {
 
       const createdId = data.customer?.id;
       const createdCode = data.customer?.customerCode;
+      if (convertingLeadId && createdId) {
+        await fetch(`${API_BASE}/operations/leads/${convertingLeadId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ stage: 'WON', customerId: createdId }),
+        }).catch(() => {});
+      }
       const orderId = data.order?.id;
       const orderCode = data.order?.orderCode ?? null;
       const createdApplicants: Array<{ id: string }> = data.applicants ?? [];
@@ -1334,8 +1560,28 @@ function NewCustomerInner() {
                 >
                   <div>
                     <h2 className="text-xl font-bold tracking-tight text-slate-900">
-                      Personal &amp; Contact Information
+                      Client Information (Personal &amp; Contact)
                     </h2>
+                    {convertingLeadId && (
+                      <div className="mt-2 space-y-1.5 rounded-xl border border-pink-200 bg-pink-50/60 px-3.5 py-2.5 text-xs">
+                        <div className="font-semibold text-[#E2136E]">
+                          Converting Lead → Client: Personal details &amp; photo auto-filled. Review and continue to Service Information &amp; Pricing.
+                        </div>
+                        {convertingLeadFiles.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-700">
+                            <span className="font-bold">Files to auto-transfer:</span>
+                            {convertingLeadFiles.map((f) => (
+                              <span
+                                key={f.id}
+                                className="rounded-md border border-pink-200 bg-white px-2 py-0.5 font-semibold"
+                              >
+                                {f.documentType} ({f.fileName})
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -1432,6 +1678,14 @@ function NewCustomerInner() {
                       />
                     </div>
                     <div className="space-y-1.5">
+                      <Label className="text-slate-700">Profession / Occupation</Label>
+                      <ProfessionSelect
+                        value={profession}
+                        onChange={setProfession}
+                        className={selectCls}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
                       <Label className="text-slate-700">Passport Number</Label>
                       <Input
                         value={passportNumber}
@@ -1502,11 +1756,29 @@ function NewCustomerInner() {
                       />
                     </div>
                     <div className="space-y-1.5">
-                      <Label className="text-slate-700">City / District</Label>
+                      <Label className="text-slate-700">City</Label>
                       <Input
                         value={city}
                         onChange={(e) => setCity(e.target.value)}
                         placeholder="e.g. Dhaka"
+                        className={inputCls}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">District / State</Label>
+                      <Input
+                        value={districtState}
+                        onChange={(e) => setDistrictState(e.target.value)}
+                        placeholder="e.g. Dhaka Division"
+                        className={inputCls}
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label className="text-slate-700">Postal / ZIP Code</Label>
+                      <Input
+                        value={postalZipCode}
+                        onChange={(e) => setPostalZipCode(e.target.value)}
+                        placeholder="e.g. 1207"
                         className={inputCls}
                       />
                     </div>
@@ -1596,7 +1868,7 @@ function NewCustomerInner() {
                 >
                   <div>
                     <h2 className="text-xl font-bold tracking-tight text-slate-900">
-                      Service Sector, Country &amp; Application Mode
+                      Service Information (Service, Pricing &amp; Payment)
                     </h2>
                   </div>
 
@@ -1670,23 +1942,34 @@ function NewCustomerInner() {
                           ))}
                         </select>
                       </div>
-                      <div className="space-y-1.5">
-                        <Label className="text-slate-700">
-                          Application Country
-                        </Label>
-                        <SearchableCountrySelect
-                          value={orderDestination}
-                          onChange={(name) => setOrderDestination(name)}
-                          placeholder="Select Application Country"
-                        />
-                      </div>
+                      {orderCategory !== 'AIR_TICKET' && (
+                        <div className="space-y-1.5">
+                          <Label className="text-slate-700">
+                            Application Country
+                          </Label>
+                          <SearchableCountrySelect
+                            value={orderDestination}
+                            onChange={(name) => setOrderDestination(name)}
+                            placeholder="Select Application Country"
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
+
+                  {orderCategory === 'AIR_TICKET' && (
+                    <AirTicketServiceFields
+                      value={airTicket}
+                      onChange={setAirTicket}
+                      onLookupChange={setAirTicketLookup}
+                    />
+                  )}
 
                   <PricingAndCommissionSection
                     value={pricingCommission}
                     onChange={setPricingCommission}
                     employees={employees}
+                    lockRegularPrice={orderCategory === 'AIR_TICKET'}
                   />
                 </motion.div>
               )}
@@ -2047,7 +2330,18 @@ function NewCustomerInner() {
                             .replace(/_/g, ' ')
                             .toLowerCase()
                             .replace(/\b\w/g, (ch) => ch.toUpperCase())}{' '}
-                          • {orderDestination}
+                          •{' '}
+                          {orderCategory === 'AIR_TICKET'
+                            ? `${airTicket.fromCountry || '—'} → ${airTicket.toCountry || '—'} (${
+                                airTicket.ticketType === 'RETURN'
+                                  ? 'Return Ticket'
+                                  : 'One-Way / Single Ticket'
+                              }${
+                                airTicketLookup.price !== null
+                                  ? ` • ${airTicketLookup.price.toLocaleString('en-US')}`
+                                  : ''
+                              })`
+                            : orderDestination}
                         </strong>
                       </div>
                       <div>

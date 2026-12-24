@@ -765,8 +765,11 @@ model Customer {
   gender                   String?   @db.VarChar(20)
   dateOfBirth              DateTime? @db.Date
   nationality              String?   @db.VarChar(80)
+  profession               String?   @db.VarChar(100)
   country                  String?   @db.VarChar(100)
   city                     String?   @db.VarChar(100)
+  districtState            String?   @db.VarChar(100)
+  postalZipCode            String?   @db.VarChar(30)
   countryCode              String?   @default("+880") @db.VarChar(10)
   email                    String?   @db.VarChar(200)
   phone                    String    @db.VarChar(40)
@@ -857,12 +860,21 @@ model Lead {
   source         String    @db.VarChar(60) // WEBSITE, WALK_IN, B2B_AGENT, REFERRAL, SOCIAL
   fullName       String    @db.VarChar(200)
   phone          String    @db.VarChar(40)
+  whatsappNumber String?   @db.VarChar(40)
   email          String?   @db.VarChar(200)
+  profession     String?   @db.VarChar(100)
+  nationality    String?   @db.VarChar(80)
   serviceInterest String   @db.VarChar(60)
   stage          String    @default("NEW") @db.VarChar(40) // NEW, CONTACTED, QUALIFIED, PROPOSAL, WON, LOST
   assignedToId   String?   @db.Uuid
   followUpAt     DateTime? @db.Timestamptz()
   lostReason     String?   @db.Text
+  photoUrl        String?   @db.VarChar(500)
+  photoStorageKey String?   @db.VarChar(300)
+  photoMimeType   String?   @db.VarChar(80)
+  photoUpdatedAt  DateTime? @db.Timestamptz()
+  convertedAt     DateTime? @db.Timestamptz()
+  convertedById   String?   @db.Uuid
   createdAt      DateTime  @default(now()) @db.Timestamptz()
   updatedAt      DateTime  @updatedAt @db.Timestamptz()
 
@@ -1017,9 +1029,33 @@ model BusinessCategory {
 
   customFields      CustomFieldDefinition[]
   documentTemplates DocumentTemplate[]
+  airTicketRoutes   AirTicketRoutePrice[]
 
   @@unique([tenantId, code])
   @@index([tenantId, isEnabled, sortOrder])
+}
+
+model AirTicketRoutePrice {
+  id                String   @id @default(uuid()) @db.Uuid
+  tenantId          String   @db.Uuid
+  serviceCategoryId String   @db.Uuid
+  fromCountryCode   String   @db.VarChar(10)
+  fromCountry       String   @db.VarChar(120)
+  toCountryCode     String   @db.VarChar(10)
+  toCountry         String   @db.VarChar(120)
+  oneWayPrice       Decimal  @db.Decimal(19, 2)
+  returnPrice       Decimal  @db.Decimal(19, 2)
+  isActive          Boolean  @default(true)
+  createdById       String?  @db.Uuid
+  updatedById       String?  @db.Uuid
+  createdAt         DateTime @default(now()) @db.Timestamptz()
+  updatedAt         DateTime @updatedAt @db.Timestamptz()
+
+  serviceCategory BusinessCategory @relation(fields: [serviceCategoryId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, fromCountryCode, toCountryCode])
+  @@index([tenantId, isActive])
+  @@index([tenantId, fromCountryCode, toCountryCode, isActive])
 }
 
 model CustomFieldDefinition {

@@ -25,11 +25,19 @@ import {
   validatePhoneForCountry,
 } from '@fly-foreign/shared';
 import { AddressPairFields } from './AddressPairFields';
+import {
+  AirTicketServiceFields,
+  EMPTY_AIR_TICKET,
+  type AirTicketDraft,
+  type AirTicketLookupState,
+} from './AirTicketServiceFields';
 import { ApplicantCountSelector } from './ApplicantCountSelector';
 import { CustomerPhotoCapture } from './CustomerPhotoCapture';
+import { ProfessionSelect } from './ProfessionSelect';
 import {
   CountryPhoneInput,
   SearchableCountrySelect,
+  SearchableNationalitySelect,
 } from '../ui/country-phone-input';
 
 const API_BASE =
@@ -145,7 +153,7 @@ const emptyApplicant = (rel = 'Father'): DraftApplicant => ({
   customRelationship: '',
   gender: 'Male',
   dateOfBirth: '',
-  nationality: 'Bangladeshi',
+  nationality: '',
   passportNumber: '',
   passportExpiry: '',
   countryCode: '+880',
@@ -206,7 +214,8 @@ export function CustomerRegistrationModal({
   const [gender, setGender] = useState('Male');
   const [customGender, setCustomGender] = useState('');
   const [dateOfBirth, setDateOfBirth] = useState('');
-  const [nationality, setNationality] = useState('Bangladeshi');
+  const [nationality, setNationality] = useState('');
+  const [profession, setProfession] = useState('');
   const [passportNumber, setPassportNumber] = useState('');
 
   const [mobileCountryIso, setMobileCountryIso] = useState('BD');
@@ -222,6 +231,8 @@ export function CustomerRegistrationModal({
   const [permanentAddress, setPermanentAddress] = useState('');
   const [country, setCountry] = useState('Bangladesh');
   const [city, setCity] = useState('');
+  const [districtState, setDistrictState] = useState('');
+  const [postalZipCode, setPostalZipCode] = useState('');
 
   const [emergencyName, setEmergencyName] = useState('');
   const [emergencyPerson, setEmergencyPerson] = useState('');
@@ -238,6 +249,13 @@ export function CustomerRegistrationModal({
   const [applicantCount, setApplicantCount] = useState<number>(2);
   const [orderCategory, setOrderCategory] = useState('TOURIST_VISA');
   const [orderDestination, setOrderDestination] = useState('UAE / Dubai');
+  const [airTicket, setAirTicket] = useState<AirTicketDraft>(EMPTY_AIR_TICKET);
+  const [airTicketLookup, setAirTicketLookup] = useState<AirTicketLookupState>({
+    loading: false,
+    configured: false,
+    price: null,
+    message: null,
+  });
   const [primaryRelationship, setPrimaryRelationship] = useState('Self');
   const [primaryCustomRel, setPrimaryCustomRel] = useState('');
   const [primaryDocs, setPrimaryDocs] = useState<Record<string, UploadedDocDraft>>({});
@@ -312,7 +330,6 @@ export function CustomerRegistrationModal({
     if (syncedModalBranchRef.current === selectedModalBranch.id) return;
     syncedModalBranchRef.current = selectedModalBranch.id;
     setCountry(selectedModalBranchCountry.name);
-    setNationality(selectedModalBranchCountry.nationality);
     setMobileCountryIso(selectedModalBranchCountry.code);
     setCountryCode(selectedModalBranchCountry.dialCode);
     setEmergencyCountryCode(selectedModalBranchCountry.dialCode);
@@ -471,7 +488,7 @@ export function CustomerRegistrationModal({
     }
   };
 
-  const validatePhone = (val: string) => /^[0-9+\-\s]{6,20}$/.test(val.trim());
+  const validatePhone = (val: string) => /^\d{6,20}$/.test(val.replace(/\D/g, ''));
 
   const uploadDocsForApplicant = async (
     orderId: string,
@@ -503,6 +520,31 @@ export function CustomerRegistrationModal({
 
   const handleSubmitNewCustomer = async (forceCreate = false) => {
     if (submitLockRef.current) return;
+    if (orderCategory === 'AIR_TICKET') {
+      if (!airTicket.fromCountry || !airTicket.toCountry) {
+        setStep(2);
+        setError('Please select Departure and Arrival countries for Air Ticket.');
+        return;
+      }
+      if (airTicket.fromCountry === airTicket.toCountry) {
+        setStep(2);
+        setError('Departure and Arrival countries cannot be the same.');
+        return;
+      }
+      if (airTicket.ticketType === 'RETURN' && !airTicket.returnDate) {
+        setStep(2);
+        setError('Please select Return Date for Return Ticket.');
+        return;
+      }
+      if (!airTicketLookup.configured || airTicketLookup.price === null || airTicketLookup.price <= 0) {
+        setStep(2);
+        setError(
+          airTicketLookup.message ??
+            `Air Ticket price is not configured for ${airTicket.fromCountry} → ${airTicket.toCountry}.`,
+        );
+        return;
+      }
+    }
     setError(null);
     if (!firstName.trim() || !lastName.trim()) {
       setStep(1);
@@ -569,7 +611,7 @@ export function CustomerRegistrationModal({
           nationality,
           passportNumber: passportNumber.trim() || undefined,
           countryCode,
-          phone: phone.trim(),
+          phone: phone.replace(/\D/g, ''),
           email: email.trim() || undefined,
         },
         ...(applicationMode === 'MULTIPLE'
@@ -610,16 +652,19 @@ export function CustomerRegistrationModal({
           fullName,
           gender: resolvedGender,
           dateOfBirth: dateOfBirth || undefined,
-          nationality,
+          nationality: nationality.trim() || undefined,
+          profession: profession.trim() || undefined,
           country: country.trim() || undefined,
           city: city.trim() || undefined,
+          districtState: districtState.trim() || undefined,
+          postalZipCode: postalZipCode.trim() || undefined,
           countryCode,
-          phone: phone.trim(),
+          phone: phone.replace(/\D/g, ''),
           whatsappSameAsMobile: whatsappSame,
           whatsappCountryCode,
           whatsappNumber: whatsappSame
-            ? phone.trim()
-            : whatsappNumber.trim(),
+            ? phone.replace(/\D/g, '')
+            : whatsappNumber.replace(/\D/g, ''),
           email: email.trim() || undefined,
           passportNumber: passportNumber.trim() || undefined,
           emergencyContactName: emergencyName.trim() || undefined,
@@ -636,7 +681,32 @@ export function CustomerRegistrationModal({
           applicationMode,
           createOrder: true,
           orderCategory,
-          orderDestination: orderDestination.trim() || undefined,
+          orderDestination:
+            orderCategory === 'AIR_TICKET'
+              ? `${airTicket.fromCountry} → ${airTicket.toCountry}`
+              : orderDestination.trim() || undefined,
+          airTicket:
+            orderCategory === 'AIR_TICKET'
+              ? {
+                  fromCountry: airTicket.fromCountry,
+                  toCountry: airTicket.toCountry,
+                  ticketType: airTicket.ticketType,
+                  departureDate: airTicket.departureDate || undefined,
+                  returnDate:
+                    airTicket.ticketType === 'RETURN'
+                      ? airTicket.returnDate || undefined
+                      : undefined,
+                  flightInfo: airTicket.flightInfo.trim() || undefined,
+                }
+              : undefined,
+          regularPrice:
+            orderCategory === 'AIR_TICKET' && airTicketLookup.price !== null
+              ? String(airTicketLookup.price)
+              : undefined,
+          sellingPrice:
+            orderCategory === 'AIR_TICKET' && airTicketLookup.price !== null
+              ? String(airTicketLookup.price)
+              : undefined,
           applicants: applicantsPayload,
         }),
       });
@@ -1321,9 +1391,16 @@ export function CustomerRegistrationModal({
                       </div>
                       <div>
                         <label className={labelCls}>Nationality</label>
-                        <input
+                        <SearchableNationalitySelect
                           value={nationality}
-                          onChange={(e) => setNationality(e.target.value)}
+                          onChange={setNationality}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Profession / Occupation</label>
+                        <ProfessionSelect
+                          value={profession}
+                          onChange={setProfession}
                           className={inputCls}
                         />
                       </div>
@@ -1419,11 +1496,29 @@ export function CustomerRegistrationModal({
                         />
                       </div>
                       <div>
-                        <label className={labelCls}>City / District</label>
+                        <label className={labelCls}>City</label>
                         <input
                           value={city}
                           onChange={(e) => setCity(e.target.value)}
                           placeholder="e.g. Dhaka"
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>District / State</label>
+                        <input
+                          value={districtState}
+                          onChange={(e) => setDistrictState(e.target.value)}
+                          placeholder="e.g. Dhaka Division"
+                          className={inputCls}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Postal / ZIP Code</label>
+                        <input
+                          value={postalZipCode}
+                          onChange={(e) => setPostalZipCode(e.target.value)}
+                          placeholder="e.g. 1207"
                           className={inputCls}
                         />
                       </div>
@@ -1595,22 +1690,33 @@ export function CustomerRegistrationModal({
                           ))}
                         </select>
                       </div>
-                      <div>
-                        <label className={labelCls}>
-                          Application Country (Loads Country-Specific Docs)
-                        </label>
-                        <select
-                          value={orderDestination}
-                          onChange={(e) => setOrderDestination(e.target.value)}
-                          className={inputCls}
-                        >
-                          {APPLICATION_COUNTRIES.map((c) => (
-                            <option key={c} value={c}>
-                              {c}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      {orderCategory !== 'AIR_TICKET' && (
+                        <div>
+                          <label className={labelCls}>
+                            Application Country (Loads Country-Specific Docs)
+                          </label>
+                          <select
+                            value={orderDestination}
+                            onChange={(e) => setOrderDestination(e.target.value)}
+                            className={inputCls}
+                          >
+                            {APPLICATION_COUNTRIES.map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+                      {orderCategory === 'AIR_TICKET' && (
+                        <div className="pt-1">
+                          <AirTicketServiceFields
+                            value={airTicket}
+                            onChange={setAirTicket}
+                            onLookupChange={setAirTicketLookup}
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1927,7 +2033,18 @@ export function CustomerRegistrationModal({
                     <div>
                       <span className="text-slate-500">Sector &amp; Country:</span>{' '}
                       <strong className="text-slate-900">
-                        {orderCategory} • {orderDestination}
+                        {orderCategory} •{' '}
+                        {orderCategory === 'AIR_TICKET'
+                          ? `${airTicket.fromCountry || '—'} → ${airTicket.toCountry || '—'} (${
+                              airTicket.ticketType === 'RETURN'
+                                ? 'Return Ticket'
+                                : 'One-Way / Single Ticket'
+                            }${
+                              airTicketLookup.price !== null
+                                ? ` • ${airTicketLookup.price.toLocaleString('en-US')}`
+                                : ''
+                            })`
+                          : orderDestination}
                       </strong>
                     </div>
                     <div>

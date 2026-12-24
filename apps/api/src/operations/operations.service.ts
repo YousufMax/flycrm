@@ -468,8 +468,11 @@ export class OperationsService {
       gender?: string;
       dateOfBirth?: string;
       nationality?: string;
+      profession?: string;
       country?: string;
       city?: string;
+      districtState?: string;
+      postalZipCode?: string;
       countryCode?: string;
       phone: string;
       whatsappSameAsMobile?: boolean;
@@ -499,6 +502,14 @@ export class OperationsService {
       supplierCost?: string;
       commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
       commissionValue?: string;
+      airTicket?: {
+        fromCountry: string;
+        toCountry: string;
+        ticketType: 'ONE_WAY' | 'RETURN';
+        departureDate?: string;
+        returnDate?: string;
+        flightInfo?: string;
+      };
       applicants?: Array<{
         title?: string;
         firstName?: string;
@@ -516,12 +527,16 @@ export class OperationsService {
       }>;
     },
   ) {
+    const cleanPhone = (input.phone ?? '').replace(/\D/g, '');
+    const rawPhoneTrimmed = (input.phone ?? '').trim();
+
     // Duplicate detection by phone, email, or passport (never auto-merges)
     const duplicates = await this.prisma.customer.findMany({
       where: {
         tenantId,
         OR: [
-          { phone: input.phone },
+          { phone: cleanPhone || rawPhoneTrimmed },
+          ...(rawPhoneTrimmed && rawPhoneTrimmed !== cleanPhone ? [{ phone: rawPhoneTrimmed }] : []),
           ...(input.email ? [{ email: input.email }] : []),
           ...(input.passportNumber ? [{ passportNumber: input.passportNumber }] : []),
         ],
@@ -565,7 +580,11 @@ export class OperationsService {
     const resolvedDialCode =
       input.countryCode?.trim() || branchCountryMeta?.dialCode || '+880';
     const whatsappSame = input.whatsappSameAsMobile !== false;
-    const whatsapp = whatsappSame ? input.phone : input.whatsappNumber;
+    const savedPhone = cleanPhone || rawPhoneTrimmed;
+    const cleanWhatsapp = input.whatsappNumber !== undefined
+      ? (input.whatsappNumber ?? '').replace(/\D/g, '')
+      : undefined;
+    const whatsapp = whatsappSame ? savedPhone : (cleanWhatsapp || undefined);
     const whatsappCode = whatsappSame
       ? resolvedDialCode
       : input.whatsappCountryCode?.trim() || resolvedDialCode;
@@ -595,11 +614,17 @@ export class OperationsService {
           fullName: input.fullName,
           gender: input.gender,
           dateOfBirth: input.dateOfBirth && !Number.isNaN(Date.parse(input.dateOfBirth)) ? new Date(input.dateOfBirth) : null,
-          nationality: input.nationality,
+          nationality: input.nationality?.trim() || undefined,
+          profession:
+            input.profession?.trim() && input.profession.trim() !== '__CUSTOM__'
+              ? input.profession.trim()
+              : undefined,
           country: resolvedCountry,
           city: input.city,
+          districtState: input.districtState?.trim() || undefined,
+          postalZipCode: input.postalZipCode?.trim() || undefined,
           countryCode: resolvedDialCode,
-          phone: input.phone,
+          phone: savedPhone,
           whatsappSameAsMobile: whatsappSame,
           whatsappCountryCode: whatsappCode,
           whatsappNumber: whatsapp,
@@ -693,10 +718,91 @@ export class OperationsService {
             return new Prisma.Decimal(Number.isFinite(num) ? num.toFixed(4) : '0');
           };
           const cost = toDec(input.supplierCost);
-          const regPrice = toDec(input.regularPrice ?? input.sellingPrice);
+          let regPrice = toDec(input.regularPrice ?? input.sellingPrice);
           const disc = toDec(input.discount);
-          const price = toDec(input.sellingPrice);
+          let price = toDec(input.sellingPrice);
           const advance = toDec(input.advancePayment);
+
+          let orderDestination = input.orderDestination || input.country || undefined;
+          let detailsJson: Record<string, unknown> = {};
+
+          if ((input.orderCategory || 'TOURIST_VISA') === 'AIR_TICKET' && input.airTicket) {
+            const fromMeta = findCountryByNameOrCode(input.airTicket.fromCountry);
+            const toMeta = findCountryByNameOrCode(input.airTicket.toCountry);
+            if (!fromMeta || !toMeta) {
+              throw new BadRequestException(
+                'Please select valid Departure and Arrival countries for Air Ticket.',
+              );
+            }
+            if (fromMeta.code === toMeta.code) {
+              throw new BadRequestException(
+                'Departure and Arrival countries cannot be the same.',
+              );
+            }
+            const ticketType =
+              String(input.airTicket.ticketType || '').toUpperCase() === 'RETURN'
+                ? 'RETURN'
+                : 'ONE_WAY';
+            if (ticketType === 'RETURN' && !input.airTicket.returnDate) {
+              throw new BadRequestException(
+                'Return Date is required for Return Ticket.',
+              );
+            }
+            if (
+              ticketType === 'RETURN' &&
+              input.airTicket.departureDate &&
+              input.airTicket.returnDate &&
+              input.airTicket.returnDate < input.airTicket.departureDate
+            ) {
+              throw new BadRequestException(
+                'Return Date cannot be earlier than Departure Date.',
+              );
+            }
+            const activeRoute = await tx.airTicketRoutePrice.findFirst({
+              where: {
+                tenantId,
+                fromCountryCode: fromMeta.code,
+                toCountryCode: toMeta.code,
+                isActive: true,
+              },
+            });
+            if (!activeRoute) {
+              throw new BadRequestException(
+                `Air Ticket price is not configured for ${fromMeta.name} → ${toMeta.name}. Please ask Admin to configure it in System Settings → Service Types → Air Ticket.`,
+              );
+            }
+            const authoritativeUnitPrice =
+              ticketType === 'RETURN' ? activeRoute.returnPrice : activeRoute.oneWayPrice;
+            if (authoritativeUnitPrice.lte(0)) {
+              throw new BadRequestException(
+                `Configured Air Ticket price for ${fromMeta.name} → ${toMeta.name} is invalid.`,
+              );
+            }
+            // Authoritative server-side pricing: ignore any frontend-supplied regularPrice / sellingPrice
+            regPrice = authoritativeUnitPrice;
+            price = Prisma.Decimal.max(new Prisma.Decimal(0), regPrice.sub(disc));
+            orderDestination = `${fromMeta.name} → ${toMeta.name}`;
+            detailsJson = {
+              airTicket: {
+                routeId: activeRoute.id,
+                fromCountryCode: fromMeta.code,
+                fromCountry: fromMeta.name,
+                toCountryCode: toMeta.code,
+                toCountry: toMeta.name,
+                ticketType,
+                departureDate: input.airTicket.departureDate || null,
+                returnDate: ticketType === 'RETURN' ? input.airTicket.returnDate || null : null,
+                flightInfo: input.airTicket.flightInfo?.trim() || null,
+                snapshotPrice: Number(authoritativeUnitPrice),
+                capturedAt: new Date().toISOString(),
+              },
+            };
+          } else if ((input.orderCategory || 'TOURIST_VISA') === 'AIR_TICKET' && !input.airTicket) {
+            throw new BadRequestException(
+              'Air Ticket route details (Departure, Arrival, Ticket Type) are required.',
+            );
+          }
+
           if (cost.lt(0) || regPrice.lt(0) || disc.lt(0) || price.lt(0) || advance.lt(0)) {
             throw new BadRequestException('Service amounts cannot be negative.');
           }
@@ -718,7 +824,7 @@ export class OperationsService {
                 input.applicationMode === 'MULTIPLE' || createdApplicants.length > 1
                   ? 'MULTIPLE'
                   : 'SINGLE',
-              destination: input.orderDestination || input.country || undefined,
+              destination: orderDestination,
               status: 'New Application',
               priority: 'NORMAL',
               supplierCost: cost,
@@ -728,7 +834,7 @@ export class OperationsService {
               advancePayment: advance,
               profitAmount: profit,
               assignedStaffId: input.assignedEmployeeId ?? actorId,
-              details: {},
+              details: detailsJson as Prisma.InputJsonValue,
             },
           });
           await this.recordCustomCommissionTx(tx, {
@@ -817,8 +923,11 @@ export class OperationsService {
       gender?: string;
       dateOfBirth?: string | null;
       nationality?: string;
+      profession?: string;
       country?: string;
       city?: string;
+      districtState?: string;
+      postalZipCode?: string;
       countryCode?: string;
       phone?: string;
       whatsappSameAsMobile?: boolean;
@@ -842,7 +951,9 @@ export class OperationsService {
     });
     if (!existing) throw new NotFoundException('Customer not found');
 
-    const nextPhone = input.phone ?? existing.phone;
+    const nextPhone = input.phone !== undefined
+      ? (input.phone.replace(/\D/g, '') || input.phone.trim())
+      : (existing.phone.replace(/\D/g, '') || existing.phone);
     const nextCountryCode = input.countryCode ?? existing.countryCode ?? '+880';
     const nextWhatsappSame =
       input.whatsappSameAsMobile !== undefined
@@ -850,7 +961,9 @@ export class OperationsService {
         : existing.whatsappSameAsMobile;
     const nextWhatsappNumber = nextWhatsappSame
       ? nextPhone
-      : input.whatsappNumber ?? existing.whatsappNumber;
+      : input.whatsappNumber !== undefined
+        ? (input.whatsappNumber.replace(/\D/g, '') || undefined)
+        : (existing.whatsappNumber ? existing.whatsappNumber.replace(/\D/g, '') || existing.whatsappNumber : undefined);
     const nextWhatsappCode = nextWhatsappSame
       ? nextCountryCode
       : input.whatsappCountryCode ?? existing.whatsappCountryCode ?? '+880';
@@ -876,10 +989,20 @@ export class OperationsService {
           ? { dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null }
           : {}),
         ...(input.nationality !== undefined
-          ? { nationality: input.nationality }
+          ? { nationality: input.nationality?.trim() || null }
+          : {}),
+        ...(input.profession !== undefined
+          ? {
+              profession:
+                input.profession?.trim() && input.profession.trim() !== '__CUSTOM__'
+                  ? input.profession.trim()
+                  : null,
+            }
           : {}),
         ...(input.country !== undefined ? { country: input.country } : {}),
         ...(input.city !== undefined ? { city: input.city } : {}),
+        ...(input.districtState !== undefined ? { districtState: input.districtState?.trim() || null } : {}),
+        ...(input.postalZipCode !== undefined ? { postalZipCode: input.postalZipCode?.trim() || null } : {}),
         countryCode: nextCountryCode,
         phone: nextPhone,
         whatsappSameAsMobile: nextWhatsappSame,
@@ -1366,7 +1489,7 @@ export class OperationsService {
           : {}),
         ...(input.gender !== undefined ? { gender: input.gender } : {}),
         ...(input.nationality !== undefined
-          ? { nationality: input.nationality }
+          ? { nationality: input.nationality?.trim() || null }
           : {}),
         ...(input.passportNumber !== undefined
           ? { passportNumber: input.passportNumber }
@@ -1463,6 +1586,14 @@ export class OperationsService {
       applicantIds?: string[];
       internalNotes?: string;
       details?: Record<string, unknown>;
+      airTicket?: {
+        fromCountry: string;
+        toCountry: string;
+        ticketType: 'ONE_WAY' | 'RETURN';
+        departureDate?: string;
+        returnDate?: string;
+        flightInfo?: string;
+      };
     },
   ) {
     let companyId = input.companyId;
@@ -1482,10 +1613,79 @@ export class OperationsService {
       return new Prisma.Decimal(Number.isFinite(num) ? num.toFixed(4) : '0');
     };
     const cost = toDec(input.supplierCost);
-    const regPrice = toDec(input.regularPrice ?? input.sellingPrice);
+    let regPrice = toDec(input.regularPrice ?? input.sellingPrice);
     const disc = toDec(input.discount);
-    const price = toDec(input.sellingPrice);
+    let price = toDec(input.sellingPrice);
     const advance = toDec(input.advancePayment);
+    let nextDestination = input.destination;
+    let nextDetails: Record<string, unknown> = { ...(input.details ?? {}) };
+
+    if (input.category === 'AIR_TICKET' && input.airTicket) {
+      const fromMeta = findCountryByNameOrCode(input.airTicket.fromCountry);
+      const toMeta = findCountryByNameOrCode(input.airTicket.toCountry);
+      if (!fromMeta || !toMeta) {
+        throw new BadRequestException(
+          'Please select valid Departure and Arrival countries for Air Ticket.',
+        );
+      }
+      if (fromMeta.code === toMeta.code) {
+        throw new BadRequestException(
+          'Departure and Arrival countries cannot be the same.',
+        );
+      }
+      const ticketType =
+        String(input.airTicket.ticketType || '').toUpperCase() === 'RETURN'
+          ? 'RETURN'
+          : 'ONE_WAY';
+      if (ticketType === 'RETURN' && !input.airTicket.returnDate) {
+        throw new BadRequestException('Return Date is required for Return Ticket.');
+      }
+      if (
+        ticketType === 'RETURN' &&
+        input.airTicket.departureDate &&
+        input.airTicket.returnDate &&
+        input.airTicket.returnDate < input.airTicket.departureDate
+      ) {
+        throw new BadRequestException(
+          'Return Date cannot be earlier than Departure Date.',
+        );
+      }
+      const activeRoute = await this.prisma.airTicketRoutePrice.findFirst({
+        where: {
+          tenantId,
+          fromCountryCode: fromMeta.code,
+          toCountryCode: toMeta.code,
+          isActive: true,
+        },
+      });
+      if (!activeRoute) {
+        throw new BadRequestException(
+          `Air Ticket price is not configured for ${fromMeta.name} → ${toMeta.name}.`,
+        );
+      }
+      const authoritativeUnitPrice =
+        ticketType === 'RETURN' ? activeRoute.returnPrice : activeRoute.oneWayPrice;
+      regPrice = authoritativeUnitPrice;
+      price = Prisma.Decimal.max(new Prisma.Decimal(0), regPrice.sub(disc));
+      nextDestination = `${fromMeta.name} → ${toMeta.name}`;
+      nextDetails = {
+        ...nextDetails,
+        airTicket: {
+          routeId: activeRoute.id,
+          fromCountryCode: fromMeta.code,
+          fromCountry: fromMeta.name,
+          toCountryCode: toMeta.code,
+          toCountry: toMeta.name,
+          ticketType,
+          departureDate: input.airTicket.departureDate || null,
+          returnDate: ticketType === 'RETURN' ? input.airTicket.returnDate || null : null,
+          flightInfo: input.airTicket.flightInfo?.trim() || null,
+          snapshotPrice: Number(authoritativeUnitPrice),
+          capturedAt: new Date().toISOString(),
+        },
+      };
+    }
+
     if (cost.lt(0) || regPrice.lt(0) || disc.lt(0) || price.lt(0) || advance.lt(0)) {
       throw new BadRequestException('Service amounts cannot be negative.');
     }
@@ -1510,7 +1710,7 @@ export class OperationsService {
           category: input.category,
           subCategory: input.subCategory,
           applicationType: input.applicationType ?? 'SINGLE',
-          destination: input.destination,
+          destination: nextDestination,
           status: 'New Application',
           priority: input.priority ?? 'NORMAL',
           supplierId: input.supplierId,
@@ -1524,7 +1724,7 @@ export class OperationsService {
           assignedStaffId: input.assignedEmployeeId ?? input.assignedStaffId ?? actorId,
           assignedAgentId: input.assignedAgentId,
           internalNotes: input.internalNotes,
-          details: (input.details ?? {}) as Prisma.InputJsonValue,
+          details: nextDetails as Prisma.InputJsonValue,
         },
       });
 

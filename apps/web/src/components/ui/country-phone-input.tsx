@@ -116,15 +116,17 @@ export function CountryPhoneInput({
         <input
           id={id}
           type="tel"
+          inputMode="numeric"
+          pattern="[0-9]*"
           required={required}
           disabled={disabled}
-          value={value}
+          value={value.replace(/\D/g, '')}
           onBlur={() => setTouched(true)}
           onChange={(e) => {
             const formatted = formatNationalPhone(e.target.value, countryCode);
             onChange(formatted);
           }}
-          placeholder={selected.placeholder}
+          placeholder={selected.placeholder.replace(/\D/g, '')}
           className="h-10 min-w-0 w-full rounded-r-md border border-slate-300 bg-white px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#E2136E] disabled:bg-slate-100"
         />
       </div>
@@ -250,8 +252,16 @@ export function SearchableNationalitySelect({
         className="flex h-10 w-full items-center justify-between rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
       >
         <span className="flex min-w-0 items-center gap-2.5 font-sans">
-          <CountryFlag code={matched?.code ?? 'BD'} />
-          <span className="truncate">{value || 'Select Nationality / Country'}</span>
+          {matched ? (
+            <>
+              <CountryFlag code={matched.code} />
+              <span className="truncate">{value}</span>
+            </>
+          ) : value ? (
+            <span className="truncate">{value}</span>
+          ) : (
+            <span className="truncate text-slate-400">Select Nationality</span>
+          )}
         </span>
         <ChevronDown className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
@@ -333,6 +343,10 @@ export function SearchableCountrySelect({
   const matched = useMemo(() => {
     const v = value.trim().toLowerCase();
     if (!v) return undefined;
+    const exact = COUNTRIES.find(
+      (c) => c.name.toLowerCase() === v || c.code.toLowerCase() === v,
+    );
+    if (exact) return exact;
     if (v.includes('uae') || v.includes('dubai')) {
       return COUNTRIES.find((c) => c.code === 'AE');
     }
@@ -342,9 +356,7 @@ export function SearchableCountrySelect({
     if (v.includes('usa')) {
       return COUNTRIES.find((c) => c.code === 'US');
     }
-    return COUNTRIES.find(
-      (c) => c.name.toLowerCase() === v || v.includes(c.name.toLowerCase()),
-    );
+    return COUNTRIES.find((c) => v.includes(c.name.toLowerCase()));
   }, [value]);
 
   const filtered = useMemo(() => {
@@ -368,8 +380,16 @@ export function SearchableCountrySelect({
         className="flex h-10 w-full items-center justify-between rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#E2136E]"
       >
         <span className="flex min-w-0 items-center gap-2.5 font-sans">
-          <CountryFlag code={matched?.code ?? 'BD'} />
-          <span className="truncate">{value || placeholder}</span>
+          {matched ? (
+            <>
+              <CountryFlag code={matched.code} />
+              <span className="truncate">{value}</span>
+            </>
+          ) : value ? (
+            <span className="truncate">{value}</span>
+          ) : (
+            <span className="truncate text-slate-400">{placeholder}</span>
+          )}
         </span>
         <ChevronDown className={`h-4 w-4 shrink-0 text-slate-500 transition-transform ${open ? 'rotate-180' : ''}`} />
       </button>
