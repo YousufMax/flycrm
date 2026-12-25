@@ -763,14 +763,20 @@ export class OperationsController {
       lostReason?: string;
     },
   ) {
-    let companyId = body.companyId;
-    let branchId = body.branchId;
+    const scope = resolveResourceScope(req.user, 'crm');
+    const ownEmp = await this.prisma.employeeProfile.findFirst({
+      where: { tenantId: req.user.tenantId, userId: req.user.userId },
+      select: { id: true, companyId: true, branchId: true },
+    });
+
+    let companyId = body.companyId ?? ownEmp?.companyId;
+    let branchId = scope.enforcedBranchId ?? body.branchId ?? ownEmp?.branchId;
     if (!companyId || !branchId) {
       const branch = await this.prisma.branch.findFirst({
         where: { tenantId: req.user.tenantId, deletedAt: null },
         orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
       });
-      if (!branch) throw new Error('No branch found for tenant');
+      if (!branch) throw new NotFoundException('No branch found for tenant');
       companyId = companyId ?? branch.companyId;
       branchId = branchId ?? branch.id;
     }
@@ -783,6 +789,7 @@ export class OperationsController {
         tenantId: req.user.tenantId,
         companyId,
         branchId,
+        assignedToId: ownEmp?.id ?? req.user.userId,
         source: body.source || 'WALK_IN',
         fullName: body.fullName.trim(),
         phone: cleanPhone,
