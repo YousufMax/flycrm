@@ -85,6 +85,12 @@
     scroll-behavior: smooth;
   }
 
+  html[lang='bn'],
+  html[lang='bn'] body {
+    font-family: var(--font-bengali), var(--font-sans), -apple-system, BlinkMacSystemFont, sans-serif;
+    line-height: 1.55;
+  }
+
   /* Guarantee instant single-tap response across iOS, Android, tablet & desktop */
   button,
   a,

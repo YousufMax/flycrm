@@ -83,7 +83,12 @@ export default function ForgotPasswordPage() {
     e?.preventDefault();
     const trimmed = email.trim().toLowerCase();
     if (!EMAIL_RE.test(trimmed)) {
-      setBanner('Please enter a valid email address.', true);
+      setBanner(
+        bn
+          ? 'অনুগ্রহ করে একটি সঠিক ইমেইল ঠিকানা লিখুন।'
+          : 'Please enter a valid email address.',
+        true,
+      );
       return;
     }
 
@@ -103,7 +108,10 @@ export default function ForgotPasswordPage() {
       const json = await res.json().catch(() => ({}));
       if (!res.ok) {
         setBanner(
-          json.message ?? 'Unable to send verification code. Please try again.',
+          json.message ??
+            (bn
+              ? 'ভেরিফিকেশন কোড পাঠানো যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+              : 'Unable to send verification code. Please try again.'),
           true,
         );
         return;
@@ -113,8 +121,10 @@ export default function ForgotPasswordPage() {
       setResendCooldown(Number(json.resendAfterSeconds ?? 60));
       setStep('otp');
       setBanner(
-        json.message ??
-          'If an account with this email exists, a 6-digit verification code has been sent.',
+        bn
+          ? 'এই ইমেইলে অ্যাকাউন্ট থাকলে ৬-ডিজিটের একটি ভেরিফিকেশন কোড পাঠানো হয়েছে।'
+          : (json.message ??
+            'If an account with this email exists, a 6-digit verification code has been sent.'),
         false,
       );
     } catch {

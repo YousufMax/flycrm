@@ -59,15 +59,28 @@ export default function LoginPage() {
       const json = await res.json();
       if (!res.ok) {
         setIsError(true);
-        setStatusMsg(json.message ?? 'Invalid email or password.');
+        const msg = json.message ?? 'Invalid email or password.';
+        setStatusMsg(
+          bn && /invalid credentials|invalid email or password/i.test(String(msg))
+            ? 'ভুল ইমেইল বা পাসওয়ার্ড।'
+            : msg,
+        );
         return;
       }
       clearPermissionsCache();
-      setStatusMsg(`Welcome, ${json.user.username}! Redirecting...`);
+      setStatusMsg(
+        bn
+          ? `স্বাগতম, ${json.user.username}! ড্যাশবোর্ডে নিয়ে যাওয়া হচ্ছে...`
+          : `Welcome, ${json.user.username}! Redirecting...`,
+      );
       router.replace('/');
     } catch {
       setIsError(true);
-      setStatusMsg('Unable to reach server. Please try again.');
+      setStatusMsg(
+        bn
+          ? 'সার্ভারের সাথে সংযোগ করা যায়নি। অনুগ্রহ করে আবার চেষ্টা করুন।'
+          : 'Unable to reach server. Please try again.',
+      );
     } finally {
       setIsSubmitting(false);
     }

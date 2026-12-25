@@ -727,14 +727,14 @@ export default function RolesPermissionsPage() {
 
                   {/* Matrix Table */}
                   <div className="max-h-[540px] overflow-auto">
-                    <table className="w-full min-w-[800px] border-collapse text-left text-xs">
+                    <table className="w-full min-w-[920px] border-collapse text-left text-xs">
                       <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-[10.5px] font-semibold text-slate-600 backdrop-blur">
                         <tr>
                           <th className="px-4 py-2.5">Module</th>
                           <th className="px-2 py-2.5">Scope</th>
                           <th className="px-1.5 py-2.5 text-center">All</th>
                           {ALL_PERMISSION_ACTIONS.map((a) => (
-                            <th key={a} className="px-1 py-2.5 text-center whitespace-nowrap">
+                            <th key={a} className="px-1.5 py-2.5 text-center whitespace-nowrap">
                               {ACTION_LABELS[a]}
                             </th>
                           ))}

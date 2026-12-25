@@ -1,7 +1,8 @@
 'use client';
 
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import { LocaleCode } from '@fly-foreign/shared';
+import { localizeText, translatePhraseToBangla } from './bn-phrases';
 
 const dictionaries = {
   en: {
@@ -270,7 +271,7 @@ const dictionaries = {
     empDirectory: 'কর্মী তালিকা',
     hrAdminPanel: 'এইচআর ব্যবস্থাপনা',
     attendanceLeave: 'উপস্থিতি ও ছুটি',
-    rolesPermissions: 'রোল ও অ্যাক্সেস',
+    rolesPermissions: 'রোল ও অনুমতিসমূহ',
     adminConfigCenter: 'সিস্টেম সেটিংস',
     clientLiveTracker: 'লাইভ ট্র্যাকার',
     svcTouristVisa: 'ট্যুরিস্ট ভিসা',
@@ -302,7 +303,7 @@ const dictionaries = {
       'HR & Employee Management Admin Panel': 'এইচআর ব্যবস্থাপনা',
       'Employee Directory': 'কর্মী তালিকা',
       'Attendance & Leave': 'উপস্থিতি ও ছুটি',
-      'Roles & Permissions': 'রোল ও অ্যাক্সেস',
+      'Roles & Permissions': 'রোল ও অনুমতিসমূহ',
       'Admin Config Center': 'সিস্টেম সেটিংস',
       'Documents': 'ডকুমেন্টস',
       'Documents & Trash': 'ডকুমেন্টস',
@@ -313,7 +314,7 @@ const dictionaries = {
       invoices: 'ইনভয়েস',
       accounting: 'ক্যাশ ফ্লো',
       statements: 'লাভ-ক্ষতি',
-      payroll: 'পেরোল',
+      payroll: 'বেতন ব্যবস্থাপনা',
       commissions: 'কমিশন',
     },
     dash: {
@@ -497,14 +498,33 @@ type Dictionary = (typeof dictionaries)[LocaleCode.EN] | (typeof dictionaries)[L
 interface I18nContextValue {
   locale: LocaleCode;
   t: Dictionary;
+  tr: (enText: string) => string;
   toggleLocale: () => void;
   setLocale: (next: LocaleCode) => void;
 }
 
 const I18nContext = createContext<I18nContextValue | null>(null);
 
+const SKIP_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'CODE', 'PRE', 'TEXTAREA', 'SVG']);
+const TRANSLATED_ATTRS = ['placeholder', 'title', 'aria-label'] as const;
+
+function shouldSkipElement(el: Element | null): boolean {
+  let cur: Element | null = el;
+  while (cur) {
+    if (SKIP_TAGS.has(cur.tagName.toUpperCase())) return true;
+    if (cur.hasAttribute('data-no-translate')) return true;
+    if (cur.classList?.contains('font-mono')) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 export function I18nProvider({ children }: { children: React.ReactNode }) {
   const [locale, setLocale] = useState<LocaleCode>(LocaleCode.EN);
+  const textStateRef = useRef(new WeakMap<Text, { orig: string; applied: string }>());
+  const attrStateRef = useRef(
+    new WeakMap<Element, Record<string, { orig: string; applied: string }>>(),
+  );
 
   useEffect(() => {
     try {
@@ -515,6 +535,130 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
       }
     } catch {}
   }, []);
+
+  // Centralized, lossless DOM localization sync across all modules & nested components.
+  // Restores exact original English strings immediately when switching back to EN.
+  useEffect(() => {
+    if (typeof document === 'undefined' || !document.body) return;
+    document.documentElement.lang = locale;
+
+    const textMap = textStateRef.current;
+    const attrMap = attrStateRef.current;
+
+    const processTextNode = (node: Text, toBn: boolean) => {
+      const parent = node.parentElement;
+      if (!parent || shouldSkipElement(parent)) return;
+      const curVal = node.nodeValue ?? '';
+      if (!curVal.trim()) return;
+
+      const prev = textMap.get(node);
+      if (toBn) {
+        if (prev && curVal === prev.applied) return;
+        const translated = translatePhraseToBangla(curVal);
+        if (translated && translated !== curVal) {
+          textMap.set(node, { orig: curVal, applied: translated });
+          node.nodeValue = translated;
+        }
+      } else {
+        if (prev && curVal === prev.applied) {
+          node.nodeValue = prev.orig;
+          textMap.delete(node);
+        }
+      }
+    };
+
+    const processElementAttrs = (el: Element, toBn: boolean) => {
+      if (shouldSkipElement(el)) return;
+      let rec = attrMap.get(el);
+      for (const attr of TRANSLATED_ATTRS) {
+        const curVal = el.getAttribute(attr);
+        if (!curVal) continue;
+        const prev = rec?.[attr];
+        if (toBn) {
+          if (prev && curVal === prev.applied) continue;
+          const translated = translatePhraseToBangla(curVal);
+          if (translated && translated !== curVal) {
+            if (!rec) {
+              rec = {};
+              attrMap.set(el, rec);
+            }
+            rec[attr] = { orig: curVal, applied: translated };
+            el.setAttribute(attr, translated);
+          }
+        } else if (prev && curVal === prev.applied) {
+          el.setAttribute(attr, prev.orig);
+          delete rec![attr];
+        }
+      }
+    };
+
+    const walkSubtree = (root: Node, toBn: boolean) => {
+      if (root.nodeType === Node.TEXT_NODE) {
+        processTextNode(root as Text, toBn);
+        return;
+      }
+      if (root.nodeType !== Node.ELEMENT_NODE) return;
+      const rootEl = root as Element;
+      if (shouldSkipElement(rootEl)) return;
+      processElementAttrs(rootEl, toBn);
+
+      const walker = document.createTreeWalker(rootEl, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      let current: Node | null = walker.nextNode();
+      while (current) {
+        if (current.nodeType === Node.TEXT_NODE) {
+          processTextNode(current as Text, toBn);
+        } else if (current.nodeType === Node.ELEMENT_NODE) {
+          processElementAttrs(current as Element, toBn);
+        }
+        current = walker.nextNode();
+      }
+    };
+
+    const isBn = locale === LocaleCode.BN;
+    let isApplying = false;
+    const runPass = (toBn: boolean) => {
+      if (isApplying) return;
+      isApplying = true;
+      try {
+        walkSubtree(document.body, toBn);
+      } finally {
+        isApplying = false;
+      }
+    };
+
+    runPass(isBn);
+
+    if (!isBn) return;
+
+    let timerId = 0;
+    const schedulePass = () => {
+      if (isApplying || timerId) return;
+      timerId = window.setTimeout(() => {
+        timerId = 0;
+        runPass(true);
+      }, 35);
+    };
+
+    const observer = new MutationObserver((mutations) => {
+      if (isApplying) return;
+      if (mutations.length > 0) {
+        schedulePass();
+      }
+    });
+
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+      attributes: true,
+      attributeFilter: ['placeholder', 'title', 'aria-label'],
+    });
+
+    return () => {
+      observer.disconnect();
+      if (timerId) window.clearTimeout(timerId);
+    };
+  }, [locale]);
 
   const updateLocale = (next: LocaleCode) => {
     setLocale(next);
@@ -528,9 +672,11 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     updateLocale(locale === LocaleCode.EN ? LocaleCode.BN : LocaleCode.EN);
   };
 
+  const tr = (enText: string) => localizeText(enText, locale);
+
   return (
     <I18nContext.Provider
-      value={{ locale, t: dictionaries[locale], toggleLocale, setLocale: updateLocale }}
+      value={{ locale, t: dictionaries[locale], tr, toggleLocale, setLocale: updateLocale }}
     >
       {children}
     </I18nContext.Provider>
