@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
+import { PermissionAction } from '@fly-foreign/shared';
 import {
   BadgeCheck,
   Briefcase,
@@ -45,6 +46,7 @@ import {
 } from '@/components/ui/auth-document-viewer';
 import { EmployeeProfileCard } from '@/components/ui/employee-profile-card';
 import { Input } from '@/components/ui/input';
+import { usePermissions } from '@/lib/permissions';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
@@ -327,6 +329,11 @@ function getInitials(name: string): string {
 }
 
 export default function EmployeeDirectoryPage() {
+  const { ctx, loading: permsLoading, canAny } = usePermissions();
+  const canViewDirectory =
+    !permsLoading &&
+    Boolean(ctx) &&
+    (ctx!.isOwnership || canAny(['employees', 'hr'], PermissionAction.VIEW));
   const [employees, setEmployees] = useState<EmployeeListItem[]>([]);
   const [onboardingApps, setOnboardingApps] = useState<OnboardingAppItem[]>([]);
   const [mainTab, setMainTab] = useState<'directory' | 'approvals'>('directory');
@@ -446,6 +453,10 @@ export default function EmployeeDirectoryPage() {
   }, []);
 
   useEffect(() => {
+    if (permsLoading || !canViewDirectory) {
+      if (!permsLoading && !canViewDirectory) setLoading(false);
+      return;
+    }
     loadDirectory();
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
@@ -458,7 +469,7 @@ export default function EmployeeDirectoryPage() {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loadDirectory]);
+  }, [loadDirectory, permsLoading, canViewDirectory]);
 
   const pendingOnboardingApps = useMemo(
     () =>

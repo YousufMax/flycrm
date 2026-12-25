@@ -253,13 +253,13 @@ function AppShellInner({
     },
   ];
 
-  // Strict RBAC sidebar & route filtering (Ownership/Founder always has full access)
+  // Strict RBAC sidebar & route filtering (never flash admin links before permissions resolve)
   const visibleNavGroups = navGroups
     .map((group) => ({
       ...group,
       items: group.items.filter((item) => {
         if (!item.resources || item.resources.length === 0) return true;
-        if (permsLoading || !ctx) return true;
+        if (permsLoading || !ctx) return false;
         return canAny(item.resources, PermissionAction.VIEW);
       }),
     }))

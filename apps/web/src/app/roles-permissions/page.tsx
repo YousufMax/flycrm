@@ -247,7 +247,11 @@ function extractApiError(json: unknown, fallback = 'Operation failed'): string {
 }
 
 export default function RolesPermissionsPage() {
-  const { refresh: refreshMyPermissions } = usePermissions();
+  const { ctx, loading: permsLoading, canAny, refresh: refreshMyPermissions } = usePermissions();
+  const canViewRolesPage =
+    !permsLoading &&
+    Boolean(ctx) &&
+    (ctx!.isOwnership || canAny(['roles_permissions'], PermissionAction.VIEW));
   const [tab, setTab] = useState<'roles' | 'users'>('roles');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -336,8 +340,12 @@ export default function RolesPermissionsPage() {
   }, []);
 
   useEffect(() => {
+    if (permsLoading || !canViewRolesPage) {
+      if (!permsLoading && !canViewRolesPage) setLoading(false);
+      return;
+    }
     loadAll();
-  }, [loadAll]);
+  }, [loadAll, permsLoading, canViewRolesPage]);
 
   const selectRole = (role: RoleItem) => {
     setSelectedRoleId(role.id);

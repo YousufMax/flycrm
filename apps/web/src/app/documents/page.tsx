@@ -165,6 +165,9 @@ export default function DocumentsPage() {
   const [notice, setNotice] = useState<string | null>(null);
 
   const [previewDoc, setPreviewDoc] = useState<(DocItem & { isTrashed?: boolean }) | null>(null);
+  const [previewBlobUrl, setPreviewBlobUrl] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [drawerMode, setDrawerMode] = useState<'preview' | 'versions'>('preview');
   const [versions, setVersions] = useState<DocVersion[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
@@ -276,10 +279,68 @@ export default function DocumentsPage() {
 
   const openDrawer = (doc: DocItem, isTrashed = false) => {
     setPreviewDoc({ ...doc, isTrashed });
+    setPreviewError(null);
     setDrawerMode('preview');
     setVersions([]);
     setReviewNote('');
   };
+
+  useEffect(() => {
+    if (!previewDoc) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPreviewDoc(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewDoc]);
+
+  useEffect(() => {
+    if (!previewDoc || drawerMode !== 'preview') {
+      setPreviewBlobUrl(null);
+      setPreviewError(null);
+      return;
+    }
+    let active = true;
+    let createdUrl: string | null = null;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    setPreviewBlobUrl(null);
+    const url = `${API_BASE}/documents/${previewDoc.id}/file${previewDoc.isTrashed ? '?includeTrashed=1' : ''}`;
+    fetch(url, { credentials: 'include' })
+      .then(async (res) => {
+        if (!res.ok) {
+          const j = await res.json().catch(() => ({}));
+          throw new Error(
+            typeof j?.message === 'string'
+              ? j.message
+              : res.status === 404
+                ? 'Stored document file is missing on the server.'
+                : 'Unable to load document preview.',
+          );
+        }
+        return res.blob();
+      })
+      .then((blob) => {
+        if (!active) return;
+        createdUrl = URL.createObjectURL(blob);
+        setPreviewBlobUrl(createdUrl);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setPreviewError(
+          err instanceof Error ? err.message : 'Unable to load document preview.',
+        );
+      })
+      .finally(() => {
+        if (active) setPreviewLoading(false);
+      });
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [previewDoc, drawerMode]);
 
   const loadVersions = async (docId: string) => {
     setDrawerMode('versions');
@@ -942,20 +1003,34 @@ export default function DocumentsPage() {
                     ))}
                   </div>
                 )
-              ) : isImageDoc(previewDoc) ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img
-                  src={`${API_BASE}/documents/${previewDoc.id}/file${previewDoc.isTrashed ? '?includeTrashed=1' : ''}`}
-                  alt={previewDoc.fileName}
-                  className="mx-auto max-h-[68vh] rounded-xl bg-white object-contain shadow-sm"
-                />
-              ) : (
-                <iframe
-                  src={`${API_BASE}/documents/${previewDoc.id}/file${previewDoc.isTrashed ? '?includeTrashed=1' : ''}`}
-                  title={previewDoc.fileName}
-                  className="h-[68vh] w-full rounded-xl border border-slate-200 bg-white"
-                />
-              )}
+              ) : previewLoading ? (
+                <div className="flex h-[50vh] items-center justify-center text-xs font-semibold text-slate-500">
+                  Loading document preview...
+                </div>
+              ) : previewError ? (
+                <div className="flex h-[50vh] flex-col items-center justify-center rounded-2xl border border-dashed border-rose-200 bg-rose-50/70 p-8 text-center">
+                  <FileText className="mb-3 h-10 w-10 text-rose-400" />
+                  <p className="text-sm font-bold text-rose-900">
+                    {bn ? 'ফাইল প্রিভিউ পাওয়া যায়নি' : 'Preview Unavailable'}
+                  </p>
+                  <p className="mt-1 max-w-sm text-xs text-rose-700">{previewError}</p>
+                </div>
+              ) : previewBlobUrl ? (
+                isImageDoc(previewDoc) ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={previewBlobUrl}
+                    alt={previewDoc.fileName}
+                    className="mx-auto max-h-[68vh] rounded-xl bg-white object-contain shadow-sm"
+                  />
+                ) : (
+                  <iframe
+                    src={previewBlobUrl}
+                    title={previewDoc.fileName}
+                    className="h-[68vh] w-full rounded-xl border border-slate-200 bg-white"
+                  />
+                )
+              ) : null}
             </div>
 
             {/* Review Status Footer */}

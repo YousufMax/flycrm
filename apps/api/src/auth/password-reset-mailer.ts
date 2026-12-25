@@ -11,7 +11,7 @@ export interface OtpEmailPayload {
 
 export interface EmailSendResult {
   sent: boolean;
-  provider: 'resend' | 'smtp' | 'none';
+  provider: 'brevo' | 'resend' | 'smtp' | 'none';
   error?: string;
 }
 
@@ -209,13 +209,24 @@ async function sendViaSmtp(payload: {
 }
 
 export function isPasswordResetEmailConfigured(): boolean {
-  if (process.env.RESEND_API_KEY?.trim()) {
+  if (process.env.BREVO_API_KEY?.trim() || process.env.RESEND_API_KEY?.trim()) {
     return true;
   }
   const host = process.env.SMTP_HOST?.trim();
   const user = process.env.SMTP_USER?.trim();
   const pass = process.env.SMTP_PASS?.trim();
   return Boolean(host && user && pass);
+}
+
+function parseFromHeader(rawFrom: string, fallbackName: string): { name: string; email: string } {
+  const m = rawFrom.match(/^(.*?)<([^>]+)>/);
+  if (m) {
+    return {
+      name: m[1].trim().replace(/^["']|["']$/g, '') || fallbackName,
+      email: m[2].trim(),
+    };
+  }
+  return { name: fallbackName, email: rawFrom.trim() };
 }
 
 export async function sendPasswordResetOtpEmail(
@@ -225,12 +236,52 @@ export async function sendPasswordResetOtpEmail(
   const html = buildOtpEmailHtml(payload);
   const text = buildOtpEmailText(payload);
 
-  // 1. Prefer Resend HTTP API when configured (works seamlessly on Vercel Serverless)
-  const resendKey = process.env.RESEND_API_KEY?.trim();
   const fromAddr =
+    process.env.BREVO_FROM?.trim() ||
     process.env.SMTP_FROM?.trim() ||
     process.env.EMAIL_FROM?.trim() ||
     `${payload.companyName} <no-reply@flyforeign.info>`;
+
+  // 1. Prefer Brevo HTTP API when BREVO_API_KEY is configured (works over HTTPS 443 everywhere)
+  const brevoKey = process.env.BREVO_API_KEY?.trim();
+  if (brevoKey) {
+    try {
+      const sender = parseFromHeader(fromAddr, payload.companyName);
+      const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': brevoKey,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender,
+          to: [{ email: payload.to }],
+          subject,
+          htmlContent: html,
+          textContent: text,
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        return {
+          sent: false,
+          provider: 'brevo',
+          error: `Brevo HTTP ${res.status}: ${errText.slice(0, 120)}`,
+        };
+      }
+      return { sent: true, provider: 'brevo' };
+    } catch (err) {
+      return {
+        sent: false,
+        provider: 'brevo',
+        error: err instanceof Error ? err.message : 'Brevo request failed',
+      };
+    }
+  }
+
+  // 2. Resend HTTP API fallback when configured
+  const resendKey = process.env.RESEND_API_KEY?.trim();
 
   if (resendKey) {
     try {
@@ -304,6 +355,6 @@ export async function sendPasswordResetOtpEmail(
   return {
     sent: false,
     provider: 'none',
-    error: 'Email delivery is not configured (set RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS).',
+    error: 'Email delivery is not configured (set BREVO_API_KEY, RESEND_API_KEY, or SMTP_HOST/SMTP_USER/SMTP_PASS).',
   };
 }

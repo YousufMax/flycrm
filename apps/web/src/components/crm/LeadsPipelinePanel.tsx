@@ -181,11 +181,13 @@ export function LeadsPipelinePanel({
   canCreate,
   canEdit,
   canDelete,
+  initialShowAdd = false,
   onNotice,
 }: {
   canCreate: boolean;
   canEdit: boolean;
   canDelete: boolean;
+  initialShowAdd?: boolean;
   onNotice: (msg: string) => void;
 }) {
   const router = useRouter();
@@ -193,7 +195,10 @@ export function LeadsPipelinePanel({
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState('ALL');
-  const [showAdd, setShowAdd] = useState(false);
+  const [showAdd, setShowAdd] = useState(initialShowAdd);
+  useEffect(() => {
+    if (initialShowAdd && canCreate) setShowAdd(true);
+  }, [initialShowAdd, canCreate]);
   const [selectedLead, setSelectedLead] = useState<LeadRow | null>(null);
   const [docBusyId, setDocBusyId] = useState<string | null>(null);
 

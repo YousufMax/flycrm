@@ -2777,6 +2777,9 @@ export class OperationsService {
     }
 
     await this.prisma.$transaction([
+      this.prisma.applicationTask.deleteMany({
+        where: { tenantId, serviceCaseId: existing.id },
+      }),
       this.prisma.applicationApplicant.deleteMany({
         where: { serviceCaseId: existing.id },
       }),

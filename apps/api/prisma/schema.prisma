@@ -711,6 +711,7 @@ model AttendanceRecord {
   checkInAt        DateTime? @db.Timestamptz()
   checkOutAt       DateTime? @db.Timestamptz()
   breakMinutes     Int       @default(0)
+  breaksJson       Json?     // Array<{ id, type, note, plannedMinutes, startedAt, endedAt, durationSeconds }>
   lateMinutes      Int       @default(0)
   earlyLeaveMins   Int       @default(0)
   overtimeMinutes  Int       @default(0)

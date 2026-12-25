@@ -23,6 +23,7 @@ import { Request, Response } from 'express';
 import { AuditService } from '../audit/audit.service';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { getDhakaMonthStr } from '../common/dhaka-time.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
@@ -1019,7 +1020,7 @@ export class FinanceController {
   @RequirePermission('payroll', PermissionAction.VIEW)
   async getPayrollSchedule(@Req() req: Request & { user: AuthenticatedUser }) {
     const cfg = await this.getPayrollScheduleConfig(req.user.tenantId);
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const currentMonth = getDhakaMonthStr();
     return {
       ...cfg,
       currentMonth,
@@ -1069,7 +1070,7 @@ export class FinanceController {
         updatedById: req.user.userId,
       },
     });
-    const currentMonth = new Date().toISOString().slice(0, 7);
+    const currentMonth = getDhakaMonthStr();
     return {
       ...valueJson,
       currentMonth,

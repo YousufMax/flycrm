@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   ForbiddenException,
@@ -821,7 +822,7 @@ export class OperationsController {
     const existing = await this.prisma.lead.findFirst({
       where: { id, tenantId: req.user.tenantId },
     });
-    if (!existing) throw new Error('Lead not found');
+    if (!existing) throw new NotFoundException('Lead not found');
     const updatedLead = await this.prisma.lead.update({
       where: { id: existing.id },
       data: {
@@ -942,6 +943,112 @@ export class OperationsController {
       });
     });
     return { ok: true, id };
+  }
+
+  @Delete('customers/:id')
+  @RequirePermission('crm', PermissionAction.DELETE)
+  async deleteCustomer(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    const isSuperAdmin =
+      Boolean(req.user.isOwnership) ||
+      req.user.category === 'SUPER_ADMIN' ||
+      Boolean(req.user.roleCodes?.includes('SUPER_ADMIN'));
+    if (!isSuperAdmin) {
+      throw new ForbiddenException('Only Super Admin can permanently delete customers.');
+    }
+
+    const existing = await this.prisma.customer.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      select: { id: true, customerCode: true, fullName: true, phone: true },
+    });
+    if (!existing) {
+      return { ok: true, id };
+    }
+
+    const cases = await this.prisma.serviceCase.findMany({
+      where: { tenantId: req.user.tenantId, customerId: existing.id },
+      select: { id: true },
+    });
+    const caseIds = cases.map((c) => c.id);
+
+    if (caseIds.length > 0) {
+      const linkedInvoices = await this.prisma.invoice.findMany({
+        where: { tenantId: req.user.tenantId, serviceCaseId: { in: caseIds } },
+        select: { id: true },
+      });
+      const invoiceIds = linkedInvoices.map((i) => i.id);
+
+      const [paidPaymentCount, creditNoteCount] = await Promise.all([
+        invoiceIds.length > 0
+          ? this.prisma.payment.count({ where: { invoiceId: { in: invoiceIds } } })
+          : Promise.resolve(0),
+        invoiceIds.length > 0
+          ? this.prisma.creditNote.count({ where: { tenantId: req.user.tenantId, invoiceId: { in: invoiceIds } } })
+          : Promise.resolve(0),
+      ]);
+
+      if (paidPaymentCount > 0 || creditNoteCount > 0) {
+        throw new ConflictException(
+          `Cannot permanently delete customer with ${paidPaymentCount} recorded payment(s) and ${creditNoteCount} refund/credit note(s). Clear those first to keep accounting accurate.`,
+        );
+      }
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      if (caseIds.length > 0) {
+        await tx.applicationTask.deleteMany({
+          where: { tenantId: req.user.tenantId, serviceCaseId: { in: caseIds } },
+        });
+        await tx.commissionSnapshot.deleteMany({
+          where: { tenantId: req.user.tenantId, serviceCaseId: { in: caseIds } },
+        });
+        await tx.invoice.deleteMany({
+          where: { tenantId: req.user.tenantId, serviceCaseId: { in: caseIds } },
+        });
+        await tx.documentRecord.deleteMany({
+          where: {
+            tenantId: req.user.tenantId,
+            ownerType: { in: ['CASE', 'SERVICE_CASE'] },
+            ownerId: { in: caseIds },
+          },
+        });
+        await tx.serviceCase.deleteMany({
+          where: { tenantId: req.user.tenantId, id: { in: caseIds } },
+        });
+      }
+      await tx.communicationLog.deleteMany({
+        where: { tenantId: req.user.tenantId, customerId: existing.id },
+      });
+      await tx.supportTicket.deleteMany({
+        where: { tenantId: req.user.tenantId, customerId: existing.id },
+      });
+      await tx.lead.updateMany({
+        where: { tenantId: req.user.tenantId, customerId: existing.id },
+        data: { customerId: null },
+      });
+      await tx.documentRecord.deleteMany({
+        where: { tenantId: req.user.tenantId, ownerType: 'CUSTOMER', ownerId: existing.id },
+      });
+      await tx.customer.delete({ where: { id: existing.id } });
+      await tx.auditLog.create({
+        data: {
+          tenantId: req.user.tenantId,
+          actorId: req.user.userId,
+          action: 'CUSTOMER_DELETED',
+          entityType: 'Customer',
+          entityId: existing.id,
+          beforeJson: {
+            customerCode: existing.customerCode,
+            fullName: existing.fullName,
+            phone: existing.phone,
+          },
+        },
+      });
+    });
+
+    return { ok: true, id: existing.id };
   }
 
   @Get('cases')

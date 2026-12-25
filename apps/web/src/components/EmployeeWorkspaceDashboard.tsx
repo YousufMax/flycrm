@@ -14,7 +14,9 @@ import {
   Search,
   TrendingUp,
   UserPlus,
+  Utensils,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   CorporatePayslipModal,
@@ -37,6 +39,37 @@ interface HistoryItem {
   payslip?: CorporatePayslipData;
 }
 
+type BreakCategory = 'PRAYER' | 'LUNCH' | 'TEA' | 'OTHER';
+
+interface AttendanceBreakEntry {
+  id: string;
+  type: BreakCategory;
+  note: string;
+  plannedMinutes: number;
+  startedAt: string;
+  endedAt: string | null;
+  durationSeconds: number;
+}
+
+const BREAK_OPTIONS: Array<{
+  type: BreakCategory;
+  label: string;
+  labelBn: string;
+  defaultMins: number;
+  placeholder: string;
+}> = [
+  { type: 'PRAYER', label: 'Prayer Break', labelBn: 'নামাজের ব্রেক', defaultMins: 15, placeholder: 'e.g., Zuhr / Asr prayer (optional)' },
+  { type: 'LUNCH', label: 'Lunch Break', labelBn: 'দুপুরের খাবার', defaultMins: 45, placeholder: 'e.g., Lunch break (optional)' },
+  { type: 'TEA', label: 'Tea Break', labelBn: 'চা বিরতি', defaultMins: 15, placeholder: 'e.g., Tea / coffee break (optional)' },
+  { type: 'OTHER', label: 'Other Break', labelBn: 'অন্যান্য ব্রেক', defaultMins: 15, placeholder: 'Write your break reason...' },
+];
+
+function breakLabel(type: string, locale: string): string {
+  const found = BREAK_OPTIONS.find((o) => o.type === type);
+  if (!found) return type;
+  return locale === 'bn' ? found.labelBn : found.label;
+}
+
 interface EmployeeDashboardData {
   profile: {
     fullName: string;
@@ -51,6 +84,9 @@ interface EmployeeDashboardData {
     checkOutAt: string | null;
     status: string;
     workedMinutes: number;
+    todayBreakMinutes?: number;
+    breaks?: AttendanceBreakEntry[];
+    activeBreak?: AttendanceBreakEntry | null;
     shiftStart: string;
     shiftEnd: string;
   };
@@ -63,6 +99,9 @@ interface EmployeeDashboardData {
     completedCases: number;
     activeCases: number;
     totalWorkHours: number;
+    totalBreakMinutes?: number;
+    totalBreakHours?: number;
+    autoClosedDays?: number;
     tips: string[];
   };
   earnings: {
@@ -79,6 +118,7 @@ interface EmployeeDashboardData {
     payTiming: 'NEXT_MONTH' | 'SAME_MONTH';
     currentMonth: string;
     nextScheduledPayDate: string;
+    customNote?: string;
     joiningDate?: string | null;
   };
   history: HistoryItem[];
@@ -119,18 +159,15 @@ export function EmployeeWorkspaceDashboard({
   const [checkingIn, setCheckingIn] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [dutyError, setDutyError] = useState<string | null>(null);
 
-  // Break Auto-Pause Timer state (persisted per day in localStorage)
-  const todayKey = useMemo(
-    () =>
-      `ff-break-state-${new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(
-        new Date(),
-      )}`,
-    [],
-  );
-  const [onBreak, setOnBreak] = useState(false);
-  const [breakStartedAt, setBreakStartedAt] = useState<number | null>(null);
-  const [accumulatedBreakSec, setAccumulatedBreakSec] = useState(0);
+  // Server-synced Break Modal & Timer state
+  const [breakModalOpen, setBreakModalOpen] = useState(false);
+  const [breakType, setBreakType] = useState<BreakCategory>('TEA');
+  const [breakNote, setBreakNote] = useState('');
+  const [breakPlannedMins, setBreakPlannedMins] = useState<number>(15);
+  const [breakSubmitting, setBreakSubmitting] = useState(false);
+  const [breakModalError, setBreakModalError] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   // History Table Filters
@@ -154,56 +191,114 @@ export function EmployeeWorkspaceDashboard({
 
   useEffect(() => {
     loadDashboard();
-    try {
-      const raw = localStorage.getItem(todayKey);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        setOnBreak(Boolean(parsed.onBreak));
-        setBreakStartedAt(parsed.breakStartedAt ?? null);
-        setAccumulatedBreakSec(Number(parsed.accumulatedBreakSec ?? 0));
-      }
-    } catch {
-      // ignore
-    }
-  }, [todayKey]);
+  }, []);
 
   useEffect(() => {
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
 
-  const persistBreakState = (nextOnBreak: boolean, nextStartedAt: number | null, nextAccSec: number) => {
-    setOnBreak(nextOnBreak);
-    setBreakStartedAt(nextStartedAt);
-    setAccumulatedBreakSec(nextAccSec);
+  useEffect(() => {
+    if (!breakModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBreakModalOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [breakModalOpen]);
+
+  const todayBreaks = data?.todayDuty?.breaks ?? [];
+  const activeBreak = data?.todayDuty?.activeBreak ?? null;
+  const onBreak = Boolean(activeBreak);
+
+  const openBreakModal = () => {
+    setBreakType('TEA');
+    setBreakNote('');
+    setBreakPlannedMins(15);
+    setBreakModalError(null);
+    setBreakModalOpen(true);
+  };
+
+  const handleStartBreak = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBreakModalError(null);
+    const trimmedNote = breakNote.trim();
+    if (breakType === 'OTHER' && !trimmedNote) {
+      setBreakModalError(locale === 'bn' ? 'অনুগ্রহ করে ব্রেকের কারণ লিখুন।' : 'Please enter a reason for your break.');
+      return;
+    }
+    const mins = Math.round(Number(breakPlannedMins));
+    if (!Number.isFinite(mins) || mins < 1 || mins > 240) {
+      setBreakModalError(locale === 'bn' ? 'সময় ১ থেকে ২৪০ মিনিটের মধ্যে দিন।' : 'Duration must be between 1 and 240 minutes.');
+      return;
+    }
+
+    setBreakSubmitting(true);
+    setNotice(null);
+    setDutyError(null);
     try {
-      localStorage.setItem(
-        todayKey,
-        JSON.stringify({
-          onBreak: nextOnBreak,
-          breakStartedAt: nextStartedAt,
-          accumulatedBreakSec: nextAccSec,
+      const res = await fetch(`${API_BASE}/attendance/break/start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          type: breakType,
+          note: trimmedNote,
+          plannedMinutes: mins,
         }),
-      );
+      });
+      if (res.ok) {
+        setBreakModalOpen(false);
+        setNotice(
+          `${breakLabel(breakType, locale)} started (${mins} min) — Duty timer automatically paused.`,
+        );
+        await loadDashboard();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setBreakModalError(
+          typeof err?.message === 'string'
+            ? err.message
+            : 'Unable to start break right now.',
+        );
+      }
     } catch {
-      // ignore
+      setBreakModalError('Network error while starting break.');
+    } finally {
+      setBreakSubmitting(false);
     }
   };
 
-  const handleToggleBreak = () => {
-    if (!onBreak) {
-      persistBreakState(true, Date.now(), accumulatedBreakSec);
-      setNotice('Break started — Duty timer automatically paused.');
-    } else {
-      const elapsed = breakStartedAt ? Math.floor((Date.now() - breakStartedAt) / 1000) : 0;
-      persistBreakState(false, null, accumulatedBreakSec + elapsed);
-      setNotice('Break ended — Duty timer resumed automatically.');
+  const handleEndBreak = async () => {
+    setBreakSubmitting(true);
+    setNotice(null);
+    setDutyError(null);
+    try {
+      const res = await fetch(`${API_BASE}/attendance/break/end`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({}),
+      });
+      if (res.ok) {
+        setNotice('Break ended — Duty timer resumed automatically.');
+        await loadDashboard();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setDutyError(
+          typeof err?.message === 'string' ? err.message : 'Unable to resume duty right now.',
+        );
+      }
+    } catch {
+      setDutyError('Network error while ending break.');
+    } finally {
+      setBreakSubmitting(false);
     }
   };
 
   const handleQuickCheckIn = async () => {
     setCheckingIn(true);
     setNotice(null);
+    setDutyError(null);
     try {
       const res = await fetch(`${API_BASE}/attendance/check-in`, {
         method: 'POST',
@@ -214,7 +309,16 @@ export function EmployeeWorkspaceDashboard({
       if (res.ok) {
         setNotice('Duty started! Exact Check-In time recorded.');
         await loadDashboard();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setDutyError(
+          typeof err?.message === 'string'
+            ? err.message
+            : 'Unable to check in right now. Please try again.',
+        );
       }
+    } catch {
+      setDutyError('Network error while checking in. Please check your connection.');
     } finally {
       setCheckingIn(false);
     }
@@ -223,11 +327,9 @@ export function EmployeeWorkspaceDashboard({
   const handleQuickCheckOut = async () => {
     setCheckingOut(true);
     setNotice(null);
+    setDutyError(null);
     try {
       const totalBreakMins = Math.round(currentBreakSec / 60);
-      if (onBreak) {
-        persistBreakState(false, null, currentBreakSec);
-      }
       const res = await fetch(`${API_BASE}/attendance/check-out`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -237,7 +339,16 @@ export function EmployeeWorkspaceDashboard({
       if (res.ok) {
         setNotice('Duty completed! Exact Check-Out time & net worked hours saved.');
         await loadDashboard();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        setDutyError(
+          typeof err?.message === 'string'
+            ? err.message
+            : 'Unable to check out right now. Please try again.',
+        );
       }
+    } catch {
+      setDutyError('Network error while checking out. Please check your connection.');
     } finally {
       setCheckingOut(false);
     }
@@ -250,20 +361,29 @@ export function EmployeeWorkspaceDashboard({
         new Date(data.todayDuty.checkInAt).getTime(),
   );
 
-  // Compute Live Duty Seconds (auto-paused during break)
-  const currentBreakSec =
-    accumulatedBreakSec + (onBreak && breakStartedAt ? Math.floor((nowMs - breakStartedAt) / 1000) : 0);
+  // Compute Live Break & Duty Seconds from server-synced AttendanceRecord.breaksJson
+  const closedBreakSec = todayBreaks.reduce(
+    (s, b) => s + (b.endedAt ? Number(b.durationSeconds) || 0 : 0),
+    0,
+  );
+  const activeBreakElapsedSec = activeBreak
+    ? Math.max(0, Math.floor((nowMs - new Date(activeBreak.startedAt).getTime()) / 1000))
+    : 0;
+  const activeBreakOverMin = activeBreak
+    ? Math.max(0, Math.floor(activeBreakElapsedSec / 60) - activeBreak.plannedMinutes)
+    : 0;
+  const currentBreakSec = closedBreakSec + activeBreakElapsedSec;
 
   const liveDutySec = useMemo(() => {
     if (!data?.todayDuty?.checkInAt) return 0;
     const startMs = new Date(data.todayDuty.checkInAt).getTime();
     const endMs = hasValidCheckOut
       ? new Date(data.todayDuty.checkOutAt!).getTime()
-      : onBreak && breakStartedAt
-        ? breakStartedAt
+      : activeBreak
+        ? new Date(activeBreak.startedAt).getTime()
         : nowMs;
-    return Math.max(0, Math.floor((endMs - startMs) / 1000) - accumulatedBreakSec);
-  }, [data, hasValidCheckOut, nowMs, onBreak, breakStartedAt, accumulatedBreakSec]);
+    return Math.max(0, Math.floor((endMs - startMs) / 1000) - closedBreakSec);
+  }, [data, hasValidCheckOut, nowMs, activeBreak, closedBreakSec]);
 
   const filteredHistory = useMemo(() => {
     const list = data?.history ?? [];
@@ -309,17 +429,18 @@ export function EmployeeWorkspaceDashboard({
     return Math.round(Math.max(dbHrs, liveSessionHrs) * 100) / 100;
   }, [data, liveDutySec]);
 
+  const liveMonthlyBreakHours = useMemo(() => {
+    const dbBreakHrs = Math.max(0, data?.performance.totalBreakHours ?? 0);
+    const liveBreakHrs = currentBreakSec / 3600;
+    return Math.round(Math.max(dbBreakHrs, liveBreakHrs) * 100) / 100;
+  }, [data, currentBreakSec]);
+
   const workHoursDonut = useMemo(() => {
-    const worked = liveMonthlyHours;
-    const monthlyTarget = 200; // 25 days x 8 hrs standard monthly target
-    const breakHrs = Math.round((currentBreakSec / 3600) * 100) / 100;
-    const remaining = Math.max(0, Math.round((monthlyTarget - worked) * 10) / 10);
     return [
-      { label: 'Worked Duty Hours', value: worked, color: '#E2136E' },
-      { label: 'Break Hours (Today)', value: breakHrs, color: '#f59e0b' },
-      { label: 'Remaining Target', value: remaining, color: '#e2e8f0' },
+      { label: 'Worked Duty Hours', value: liveMonthlyHours, color: '#E2136E' },
+      { label: 'Monthly Break Hours', value: liveMonthlyBreakHours, color: '#f59e0b' },
     ];
-  }, [liveMonthlyHours, currentBreakSec]);
+  }, [liveMonthlyHours, liveMonthlyBreakHours]);
 
   return (
     <div className="space-y-6">
@@ -349,7 +470,9 @@ export function EmployeeWorkspaceDashboard({
             <div className="flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2">
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                  {onBreak ? 'Duty Paused (On Break)' : 'Live Duty Time'}
+                  {activeBreak
+                    ? `On ${breakLabel(activeBreak.type, locale)}`
+                    : 'Live Duty Time'}
                 </div>
                 <div
                   className={`font-mono text-base font-extrabold tabular-nums ${
@@ -361,8 +484,13 @@ export function EmployeeWorkspaceDashboard({
               </div>
               {currentBreakSec > 0 && (
                 <div className="border-l border-slate-200 pl-3">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Break
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    <span>{activeBreak ? `${activeBreak.plannedMinutes}m Plan` : 'Break'}</span>
+                    {activeBreakOverMin > 0 && (
+                      <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[9px] font-extrabold normal-case text-amber-700">
+                        +{activeBreakOverMin}m over
+                      </span>
+                    )}
                   </div>
                   <div className="font-mono text-xs font-bold tabular-nums text-amber-600">
                     {formatHMS(currentBreakSec)}
@@ -385,8 +513,9 @@ export function EmployeeWorkspaceDashboard({
               <>
                 <button
                   type="button"
-                  onClick={handleToggleBreak}
-                  className={`btn-zoom inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold text-white shadow-sm ${
+                  disabled={breakSubmitting}
+                  onClick={onBreak ? handleEndBreak : openBreakModal}
+                  className={`btn-zoom inline-flex h-10 items-center gap-1.5 rounded-xl px-4 text-xs font-semibold text-white shadow-sm disabled:opacity-60 ${
                     onBreak
                       ? 'bg-emerald-600 hover:bg-emerald-700'
                       : 'bg-amber-500 hover:bg-amber-600'
@@ -394,7 +523,7 @@ export function EmployeeWorkspaceDashboard({
                 >
                   {onBreak ? (
                     <>
-                      <Play className="h-3.5 w-3.5" /> Resume Duty
+                      <Play className="h-3.5 w-3.5" /> {breakSubmitting ? 'Resuming...' : 'Resume Duty'}
                     </>
                   ) : (
                     <>
@@ -431,13 +560,22 @@ export function EmployeeWorkspaceDashboard({
             )}
 
             {canAddClient && (
-              <Link
-                href="/crm/new"
-                className="btn-zoom inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f]"
-              >
-                <UserPlus className="h-3.5 w-3.5" />
-                + New Customer
-              </Link>
+              <>
+                <Link
+                  href="/crm/new"
+                  className="btn-zoom inline-flex h-10 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm hover:bg-[#c8105f]"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  + New Customer
+                </Link>
+                <Link
+                  href="/crm?view=leads&new=1"
+                  className="btn-zoom inline-flex h-10 items-center gap-1.5 rounded-xl border border-[#E2136E]/35 bg-white px-4 text-xs font-semibold text-[#E2136E] shadow-sm hover:bg-[#E2136E]/5"
+                >
+                  <UserPlus className="h-3.5 w-3.5" />
+                  {locale === 'bn' ? '+ নতুন লিড' : '+ Add New Lead'}
+                </Link>
+              </>
             )}
           </div>
         </div>
@@ -446,6 +584,44 @@ export function EmployeeWorkspaceDashboard({
           <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800">
             <CheckCircle2 className="h-4 w-4 shrink-0" />
             {notice}
+          </div>
+        )}
+        {dutyError && (
+          <div className="mt-3 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-800">
+            <Clock className="h-4 w-4 shrink-0" />
+            {dutyError}
+          </div>
+        )}
+        {todayBreaks.length > 0 && (
+          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-3">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+              {locale === 'bn' ? 'আজকের ব্রেক:' : "Today's Breaks:"}
+            </span>
+            {todayBreaks.map((b) => {
+              const durMins = b.endedAt
+                ? Math.max(1, Math.round((Number(b.durationSeconds) || 0) / 60))
+                : Math.floor(activeBreakElapsedSec / 60);
+              const isOver = durMins > b.plannedMinutes;
+              return (
+                <span
+                  key={b.id}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${
+                    !b.endedAt
+                      ? 'border-amber-300 bg-amber-50 text-amber-800'
+                      : isOver
+                        ? 'border-rose-200 bg-rose-50 text-rose-700'
+                        : 'border-slate-200 bg-slate-50 text-slate-700'
+                  }`}
+                >
+                  <Coffee className="h-3 w-3" />
+                  <span>{breakLabel(b.type, locale)}</span>
+                  {b.note ? <span className="text-slate-500">• {b.note}</span> : null}
+                  <span className="font-mono text-[10.5px] opacity-80">
+                    ({b.endedAt ? `${durMins}m` : 'Active'} / {b.plannedMinutes}m)
+                  </span>
+                </span>
+              );
+            })}
           </div>
         )}
       </div>
@@ -513,7 +689,9 @@ export function EmployeeWorkspaceDashboard({
             {loading ? '...' : `${liveMonthlyHours} hrs`}
           </div>
           <div className="mt-1 text-[11px] font-semibold text-slate-500">
-            Present: {data?.performance.presentDays ?? 0} days • Late: {data?.performance.lateDays ?? 0}
+            Present: {data?.performance.presentDays ?? 0}{' '}
+            {(data?.performance.presentDays ?? 0) === 1 ? 'day' : 'days'} • Late:{' '}
+            {data?.performance.lateDays ?? 0}
           </div>
         </div>
       </div>
@@ -538,7 +716,7 @@ export function EmployeeWorkspaceDashboard({
           data={performanceDonut}
         />
         <InteractiveDonutCard
-          title="Monthly Duty Hours (200h Goal)"
+          title="Monthly Duty & Break Hours"
           totalLabel="Worked This Month"
           valuePrefix=""
           valueSuffix=" hrs"
@@ -622,12 +800,19 @@ export function EmployeeWorkspaceDashboard({
                 </select>
               </div>
               {data?.salarySchedule && (
-                <div className="text-[11px] text-slate-500">
-                  Pay Day: <strong className="text-slate-800">Day {data.salarySchedule.payDayOfMonth}</strong> (
-                  {data.salarySchedule.payTiming === 'NEXT_MONTH' ? 'Next Month' : 'Same Month'}) • Next Pay Date:{' '}
-                  <strong className="text-[#E2136E]">
-                    {fmtDate(data.salarySchedule.nextScheduledPayDate)}
-                  </strong>
+                <div className="space-y-1 text-right text-[11px] text-slate-500">
+                  <div>
+                    Pay Day: <strong className="text-slate-800">Day {data.salarySchedule.payDayOfMonth}</strong> (
+                    {data.salarySchedule.payTiming === 'NEXT_MONTH' ? 'Next Month' : 'Same Month'}) • Next Pay Date:{' '}
+                    <strong className="text-[#E2136E]">
+                      {fmtDate(data.salarySchedule.nextScheduledPayDate)}
+                    </strong>
+                  </div>
+                  {data.salarySchedule.customNote ? (
+                    <div className="inline-flex rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10.5px] font-semibold text-amber-800">
+                      Note: {data.salarySchedule.customNote}
+                    </div>
+                  ) : null}
                 </div>
               )}
             </div>
@@ -803,6 +988,155 @@ export function EmployeeWorkspaceDashboard({
           slip={activePayslip}
           onClose={() => setActivePayslip(null)}
         />
+      )}
+
+      {breakModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs"
+          onClick={() => !breakSubmitting && setBreakModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-extrabold tracking-tight text-slate-900">
+                  {locale === 'bn' ? 'ব্রেক শুরু করুন' : 'Take a Break'}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {locale === 'bn'
+                    ? 'ব্রেকের ধরন, সময় এবং চাইলে নিজের নোট লিখুন।'
+                    : 'Choose break type, duration, and an optional reason.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setBreakModalOpen(false)}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleStartBreak} className="mt-4 space-y-4">
+              <div>
+                <label className="mb-2 block text-xs font-bold text-slate-700">
+                  {locale === 'bn' ? 'ব্রেকের ধরন' : 'Break Type'}
+                </label>
+                <div className="grid grid-cols-2 gap-2.5">
+                  {BREAK_OPTIONS.map((opt) => {
+                    const selected = breakType === opt.type;
+                    return (
+                      <button
+                        key={opt.type}
+                        type="button"
+                        onClick={() => {
+                          setBreakType(opt.type);
+                          setBreakPlannedMins(opt.defaultMins);
+                          setBreakModalError(null);
+                        }}
+                        className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left text-xs font-bold transition ${
+                          selected
+                            ? 'border-[#E2136E] bg-[#E2136E]/5 text-[#E2136E] ring-2 ring-[#E2136E]/15'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                        }`}
+                      >
+                        {opt.type === 'LUNCH' ? (
+                          <Utensils className="h-4 w-4 shrink-0" />
+                        ) : opt.type === 'TEA' ? (
+                          <Coffee className="h-4 w-4 shrink-0" />
+                        ) : (
+                          <Clock className="h-4 w-4 shrink-0" />
+                        )}
+                        <span>{locale === 'bn' ? opt.labelBn : opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                  {locale === 'bn' ? 'কিসের ব্রেক (নোট)' : 'Break Reason / Note'}
+                  {breakType === 'OTHER' ? (
+                    <span className="ml-1 text-rose-500">*</span>
+                  ) : (
+                    <span className="ml-1 font-normal text-slate-400">
+                      ({locale === 'bn' ? 'ঐচ্ছিক' : 'optional'})
+                    </span>
+                  )}
+                </label>
+                <input
+                  type="text"
+                  maxLength={160}
+                  value={breakNote}
+                  onChange={(e) => setBreakNote(e.target.value)}
+                  placeholder={BREAK_OPTIONS.find((o) => o.type === breakType)?.placeholder}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 text-xs text-slate-900 placeholder:text-slate-400 focus:border-[#E2136E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#E2136E]/15"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                  {locale === 'bn' ? 'কত মিনিটের ব্রেক?' : 'Duration (Minutes)'}
+                </label>
+                <div className="mb-2 flex flex-wrap gap-1.5">
+                  {[10, 15, 30, 45, 60].map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      onClick={() => setBreakPlannedMins(m)}
+                      className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                        breakPlannedMins === m
+                          ? 'border-amber-500 bg-amber-500 text-white'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-amber-300'
+                      }`}
+                    >
+                      {m} min
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  min={1}
+                  max={240}
+                  value={breakPlannedMins}
+                  onChange={(e) => setBreakPlannedMins(Number(e.target.value))}
+                  className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 text-xs font-semibold tabular-nums text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#E2136E]/15"
+                />
+              </div>
+
+              {breakModalError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700">
+                  {breakModalError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={breakSubmitting}
+                  onClick={() => setBreakModalOpen(false)}
+                  className="h-10 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+                >
+                  {locale === 'bn' ? 'বাতিল' : 'Cancel'}
+                </button>
+                <button
+                  type="submit"
+                  disabled={breakSubmitting}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-amber-500 px-5 text-xs font-bold text-white shadow-sm hover:bg-amber-600 disabled:opacity-60"
+                >
+                  <Coffee className="h-3.5 w-3.5" />
+                  {breakSubmitting
+                    ? locale === 'bn' ? 'শুরু হচ্ছে...' : 'Starting...'
+                    : locale === 'bn' ? 'ব্রেক শুরু করুন' : 'Start Break'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

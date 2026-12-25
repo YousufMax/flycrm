@@ -32,6 +32,7 @@ import {
   QrCode,
   Search,
   Settings2,
+  Trash2,
   UserCheck,
   UserPlus,
   Users,
@@ -110,6 +111,17 @@ export default function CrmPage() {
   const canDeleteLeads =
     canDelete && Boolean(ctx?.isOwnership || ctx?.category === 'SUPER_ADMIN');
   const [crmView, setCrmView] = useState<'clients' | 'leads'>('clients');
+  const [initialShowAddLead, setInitialShowAddLead] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'leads' || params.get('tab') === 'leads') {
+      setCrmView('leads');
+      if (params.get('new') === '1') {
+        setInitialShowAddLead(true);
+      }
+    }
+  }, []);
   const canManageRel = can('organization', PermissionAction.MANAGE);
   const canViewReports =
     !permsLoading &&
@@ -372,6 +384,31 @@ export default function CrmPage() {
     }
   };
 
+  const handleDeleteCustomer = async (c: DashboardCustomer) => {
+    if (
+      !window.confirm(
+        `Permanently delete customer ${c.fullName} (${c.customerCode})?\nThis action cannot be undone.`,
+      )
+    ) {
+      return;
+    }
+    const res = await fetch(`${API_BASE}/operations/customers/${c.id}`, {
+      method: 'DELETE',
+      credentials: 'include',
+    });
+    if (res.ok) {
+      setNotice(`Customer ${c.fullName} permanently deleted.`);
+      loadDashboard();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      window.alert(
+        typeof err?.message === 'string'
+          ? err.message
+          : 'Unable to delete this customer.',
+      );
+    }
+  };
+
   const toggleArchive = async (c: DashboardCustomer) => {
     const nextStatus = c.status === 'ARCHIVED' ? 'ACTIVE' : 'ARCHIVED';
     if (
@@ -519,6 +556,7 @@ export default function CrmPage() {
           canCreate={canCreate}
           canEdit={canEdit}
           canDelete={canDeleteLeads}
+          initialShowAdd={initialShowAddLead}
           onNotice={setNotice}
         />
       ) : (
@@ -1055,6 +1093,16 @@ export default function CrmPage() {
                               <Archive className="h-4 w-4" />
                             </button>
                           )}
+                          {canDeleteLeads && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCustomer(c)}
+                              className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50 hover:text-rose-700"
+                              title="Delete Permanently"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1102,6 +1150,16 @@ export default function CrmPage() {
                   className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700"
                 >
                   Edit
+                </button>
+              )}
+              {canDeleteLeads && (
+                <button
+                  type="button"
+                  onClick={() => handleDeleteCustomer(c)}
+                  className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                  aria-label="Delete Permanently"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
                 </button>
               )}
             </div>

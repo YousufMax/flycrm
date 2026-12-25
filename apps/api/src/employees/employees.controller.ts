@@ -238,7 +238,12 @@ export class EmployeesController {
         : [],
       emp?.branchId
         ? this.prisma.attendancePolicy.findFirst({
-            where: { tenantId, branchId: emp.branchId },
+            where: {
+              tenantId,
+              isActive: true,
+              OR: [{ branchId: emp.branchId }, { branchId: null }],
+            },
+            orderBy: [{ branchId: 'desc' }, { createdAt: 'desc' }],
           })
         : null,
       this.prisma.commissionSnapshot.findMany({
@@ -338,14 +343,67 @@ export class EmployeesController {
       Math.min(payDayOfMonth, pLastDay),
     ).padStart(2, '0')}`;
 
+    const todayDateStr = getDhakaDateStr();
+    const shiftEndStr = policy?.officeEndTime ?? '19:00';
+    const [shiftEndH, shiftEndM] = shiftEndStr.split(':').map((n) => Number(n) || 0);
+
+    const parseBreaks = (raw: unknown): Array<{
+      id: string;
+      type: string;
+      note: string;
+      plannedMinutes: number;
+      startedAt: string;
+      endedAt: string | null;
+      durationSeconds: number;
+    }> => (Array.isArray(raw) ? raw : []);
+
+    const getRecordBreakMinutes = (a: { breakMinutes?: number | null; breaksJson?: unknown }) => {
+      const breaks = parseBreaks(a.breaksJson);
+      const fromJsonSec = breaks.reduce((s, b) => {
+        if (b.endedAt) return s + (Number(b.durationSeconds) || 0);
+        const liveSec = Math.max(0, Math.floor((Date.now() - new Date(b.startedAt).getTime()) / 1000));
+        return s + liveSec;
+      }, 0);
+      return Math.max(Number(a.breakMinutes ?? 0), Math.round(fromJsonSec / 60));
+    };
+
     const presentDays = monthAttendance.filter((a) => a.status !== 'ABSENT').length;
     const lateDays = monthAttendance.filter((a) => a.status === 'LATE').length;
-    const calcMins = (a: { checkInAt?: Date | null; checkOutAt?: Date | null; breakMinutes?: number | null }) => {
+    let autoClosedDays = 0;
+
+    const calcMins = (a: {
+      workDate?: Date;
+      checkInAt?: Date | null;
+      checkOutAt?: Date | null;
+      breakMinutes?: number | null;
+      breaksJson?: unknown;
+    }) => {
       if (!a.checkInAt) return 0;
-      const end = a.checkOutAt ? a.checkOutAt.getTime() : Date.now();
-      return Math.max(0, Math.floor((end - a.checkInAt.getTime()) / 60000) - Number(a.breakMinutes ?? 0));
+      const inMs = a.checkInAt.getTime();
+      const recDateStr = a.workDate ? a.workDate.toISOString().slice(0, 10) : todayDateStr;
+      let endMs: number;
+      if (a.checkOutAt && a.checkOutAt.getTime() >= inMs) {
+        endMs = a.checkOutAt.getTime();
+      } else if (recDateStr === todayDateStr) {
+        endMs = Date.now();
+      } else {
+        // Guard against forgotten previous-day check-outs inflating monthly hours (e.g. 501 hrs)
+        autoClosedDays += 1;
+        const shiftEndUtcMs =
+          Date.parse(`${recDateStr}T${String(shiftEndH).padStart(2, '0')}:${String(shiftEndM).padStart(2, '0')}:00Z`) -
+          6 * 3600000;
+        const maxCapMs = inMs + 10 * 3600000; // max 10h cap for auto-closed records
+        endMs = Math.min(Math.max(inMs, shiftEndUtcMs), maxCapMs);
+      }
+      const brkMins = getRecordBreakMinutes(a);
+      return Math.max(0, Math.floor((endMs - inMs) / 60000) - brkMins);
     };
+
     const totalWorkMinutes = monthAttendance.reduce((s, a) => s + calcMins(a), 0);
+    const totalBreakMinutes = monthAttendance.reduce((s, a) => s + getRecordBreakMinutes(a), 0);
+    const todayBreaks = todayAttendance ? parseBreaks((todayAttendance as { breaksJson?: unknown }).breaksJson) : [];
+    const activeBreak = todayBreaks.find((b) => !b.endedAt) ?? null;
+    const todayBreakMinutes = todayAttendance ? getRecordBreakMinutes(todayAttendance) : 0;
     const punctualityPct =
       presentDays > 0 ? Math.round(((presentDays - lateDays) / presentDays) * 100) : 100;
 
@@ -451,6 +509,9 @@ export class EmployeesController {
         checkOutAt: todayAttendance?.checkOutAt ? todayAttendance.checkOutAt.toISOString() : null,
         status: todayAttendance?.status ?? 'NOT_CHECKED_IN',
         workedMinutes: todayAttendance ? calcMins(todayAttendance) : 0,
+        todayBreakMinutes,
+        breaks: todayBreaks,
+        activeBreak,
         shiftStart: policy?.officeStartTime ?? '10:00',
         shiftEnd: policy?.officeEndTime ?? '19:00',
       },
@@ -463,6 +524,9 @@ export class EmployeesController {
         completedCases,
         activeCases: myCases.length,
         totalWorkHours: Math.round((totalWorkMinutes / 60) * 10) / 10,
+        totalBreakMinutes,
+        totalBreakHours: Math.round((totalBreakMinutes / 60) * 10) / 10,
+        autoClosedDays,
         tips,
       },
       earnings: {
@@ -479,6 +543,7 @@ export class EmployeesController {
         payTiming,
         currentMonth,
         nextScheduledPayDate,
+        customNote: typeof schRaw.customNote === 'string' ? schRaw.customNote.trim() : '',
         joiningDate: emp?.joiningDate ? emp.joiningDate.toISOString().slice(0, 10) : null,
       },
       history,

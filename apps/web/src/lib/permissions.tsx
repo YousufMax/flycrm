@@ -72,11 +72,13 @@ export function clearPermissionsCache() {
 }
 
 export function usePermissions() {
-  const [ctx, setCtx] = useState<MyRbacContext | null>(() => readCachedCtx());
-  const [loading, setLoading] = useState(() => !readCachedCtx());
+  // Always initialize identically on SSR and first client render to prevent React hydration mismatches.
+  const [ctx, setCtx] = useState<MyRbacContext | null>(null);
+  const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
-    if (!cachedRbacCtx) setLoading(true);
+    const cached = readCachedCtx();
+    if (!cached) setLoading(true);
     try {
       let res = await fetch(`${API_BASE}/rbac/me`, { credentials: 'include' });
       if (res.status === 401) {
@@ -108,6 +110,10 @@ export function usePermissions() {
   }, []);
 
   useEffect(() => {
+    const cached = readCachedCtx();
+    if (cached) {
+      setCtx(cached);
+    }
     refresh();
   }, [refresh]);
 
