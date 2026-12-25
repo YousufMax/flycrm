@@ -14,6 +14,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import {
   NomineeVerificationStatus,
   OnboardingStatus,
@@ -48,6 +49,7 @@ export class OnboardingController {
    * Creates an inactive User + SUBMITTED EmployeeOnboarding pending Management Approval.
    */
   @Post('register')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
   registerPublic(@Body() rawBody: unknown) {
     const parsed = onboardingSubmitSchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -57,6 +59,7 @@ export class OnboardingController {
   }
 
   @Post(':id/documents')
+  @Throttle({ default: { limit: 25, ttl: 60000 } })
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 5 * 1024 * 1024 },

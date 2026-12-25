@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -652,6 +653,26 @@ export class OnboardingService {
     });
     if (!onboarding) {
       throw new NotFoundException('Onboarding application not found');
+    }
+
+    if (onboarding.status !== OnboardingStatus.DRAFT && onboarding.status !== OnboardingStatus.SUBMITTED) {
+      throw new ForbiddenException(
+        'Document uploads are closed for already processed onboarding applications.',
+      );
+    }
+
+    const existingDocCount = await this.prisma.documentRecord.count({
+      where: {
+        tenantId: onboarding.tenantId,
+        ownerType: 'EMPLOYEE_ONBOARDING',
+        ownerId: onboarding.id,
+        isTrashed: false,
+      },
+    });
+    if (existingDocCount >= 20) {
+      throw new BadRequestException(
+        'Maximum document upload limit (20) reached for this onboarding application.',
+      );
     }
 
     if (file.size > 5 * 1024 * 1024) {

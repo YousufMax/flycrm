@@ -76,7 +76,19 @@ function AppShellInner({
   >(null);
   const accountRef = useRef<HTMLDivElement>(null);
 
+  const PUBLIC_SHELL_PREFIXES = ['/login', '/forgot-password', '/onboarding', '/track', '/verify'];
+  const isPublicRoute = Boolean(
+    pathname && PUBLIC_SHELL_PREFIXES.some((p) => pathname === p || pathname.startsWith(`${p}/`)),
+  );
+
   useEffect(() => {
+    if (!permsLoading && !ctx && !isPublicRoute) {
+      router.replace('/login');
+    }
+  }, [permsLoading, ctx, isPublicRoute, router]);
+
+  useEffect(() => {
+    if (permsLoading || !ctx) return;
     let active = true;
     const loadDynamicCategories = async () => {
       try {
@@ -105,7 +117,7 @@ function AppShellInner({
       active = false;
       window.removeEventListener('ff:categories-updated', onUpdated);
     };
-  }, []);
+  }, [permsLoading, ctx]);
 
   useEffect(() => {
     setAvatarBroken(false);
@@ -590,6 +602,14 @@ function AppShellInner({
       </div>
     </>
   );
+
+  if (!isPublicRoute && !ctx) {
+    return (
+      <div className="flex min-h-[100dvh] items-center justify-center bg-[#f8fafc] text-xs font-semibold text-slate-500">
+        {permsLoading ? 'Loading workspace...' : 'Redirecting to login...'}
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-[100dvh] w-full overflow-hidden bg-[#f8fafc] text-slate-900">
