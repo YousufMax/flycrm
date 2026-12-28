@@ -36,6 +36,17 @@ export interface CorporatePayslipData {
   paidBy?: string | null;
 }
 
+function formatSalaryMonth(periodMonth: string): string {
+  const m = String(periodMonth || '').match(/^(\d{4})-(\d{2})$/);
+  if (!m) return periodMonth || '—';
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1));
+  return dt.toLocaleDateString('en-US', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
 export function CorporatePayslipModal({
   slip,
   onClose,
@@ -51,6 +62,7 @@ export function CorporatePayslipModal({
   const grossEarnings = slip.basicSalary + slip.performanceAllowance;
   const totalDeductions = slip.advanceDeduction;
   const isPaid = slip.status === 'PAID' || Boolean(slip.paidAt);
+  const salaryMonthLabel = formatSalaryMonth(slip.periodMonth);
   const slipNo = `FF-PAY-${slip.periodMonth}-${slip.employeeCode.replace(/[^A-Z0-9]/gi, '').slice(-4)}`;
 
   const handlePrint = async () => {
@@ -143,8 +155,29 @@ export function CorporatePayslipModal({
             </div>
           </div>
 
+          {/* Title & Salary Month Banner */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-base font-extrabold tracking-tight text-slate-900">
+                Official Salary Payslip — {salaryMonthLabel}
+              </div>
+              <div className="text-[11px] font-semibold text-slate-500">
+                Salary Month: <span className="font-bold text-[#E2136E]">{salaryMonthLabel}</span> ({slip.periodMonth})
+              </div>
+            </div>
+            <span
+              className={`rounded-full px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider ${
+                isPaid
+                  ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                  : 'bg-amber-50 text-amber-700 ring-1 ring-amber-200'
+              }`}
+            >
+              {isPaid ? 'PAID' : slip.status}
+            </span>
+          </div>
+
           {/* Employee & Payout Metadata Grid */}
-          <div className="mt-5 grid grid-cols-2 gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 text-xs sm:grid-cols-4">
+          <div className="mt-4 grid grid-cols-2 gap-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 text-xs sm:grid-cols-4">
             <div>
               <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
                 Employee Name
@@ -209,25 +242,29 @@ export function CorporatePayslipModal({
             </div>
           </div>
 
-          {/* 2-Column Earnings vs Deductions Table */}
-          <div className="mt-5 grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {/* Salary Earnings (and Deductions only when present on historical records) */}
+          <div className={`mt-5 grid grid-cols-1 gap-4 ${totalDeductions > 0 ? 'sm:grid-cols-2' : ''}`}>
             <div className="overflow-hidden rounded-2xl border border-slate-200">
               <div className="border-b border-slate-200 bg-emerald-50/70 px-4 py-2 text-[11px] font-bold uppercase tracking-wider text-emerald-800">
-                Earnings
+                {totalDeductions > 0 || baseAllowance > 0 || bonusAmt > 0 ? 'Earnings' : 'Salary Breakdown'}
               </div>
               <div className="divide-y divide-slate-100 px-4 text-xs">
                 <div className="flex justify-between py-2.5">
-                  <span className="text-slate-600">Basic Salary</span>
+                  <span className="text-slate-600">
+                    Basic Monthly Salary ({salaryMonthLabel})
+                  </span>
                   <span className="font-bold tabular-nums text-slate-900">
                     {slip.basicSalary.toLocaleString()}
                   </span>
                 </div>
-                <div className="flex justify-between py-2.5">
-                  <span className="text-slate-600">Performance / Allowance</span>
-                  <span className="font-bold tabular-nums text-emerald-700">
-                    +{baseAllowance.toLocaleString()}
-                  </span>
-                </div>
+                {baseAllowance > 0 && (
+                  <div className="flex justify-between py-2.5">
+                    <span className="text-slate-600">Performance / Allowance</span>
+                    <span className="font-bold tabular-nums text-emerald-700">
+                      +{baseAllowance.toLocaleString()}
+                    </span>
+                  </div>
+                )}
                 {bonusAmt > 0 && (
                   <div className="flex justify-between py-2.5">
                     <span className="text-slate-600">
@@ -239,41 +276,45 @@ export function CorporatePayslipModal({
                   </div>
                 )}
                 <div className="flex justify-between py-2.5 font-extrabold text-slate-900">
-                  <span>Gross Earnings</span>
+                  <span>{totalDeductions > 0 ? 'Gross Earnings' : 'Total Monthly Salary'}</span>
                   <span className="tabular-nums">{grossEarnings.toLocaleString()}</span>
                 </div>
               </div>
             </div>
 
-            <div className="overflow-hidden rounded-2xl border border-slate-200">
-              <div className="border-b border-slate-200 bg-rose-50/70 px-4 py-2 text-[11px] font-bold uppercase tracking-wider text-rose-800">
-                Deductions
-              </div>
-              <div className="divide-y divide-slate-100 px-4 text-xs">
-                <div className="flex justify-between py-2.5">
-                  <span className="text-slate-600">Advance / Loan Deduction</span>
-                  <span className="font-bold tabular-nums text-rose-600">
-                    -{baseDeduction.toLocaleString()}
-                  </span>
+            {totalDeductions > 0 && (
+              <div className="overflow-hidden rounded-2xl border border-slate-200">
+                <div className="border-b border-slate-200 bg-rose-50/70 px-4 py-2 text-[11px] font-bold uppercase tracking-wider text-rose-800">
+                  Deductions
                 </div>
-                {customDedAmt > 0 && (
-                  <div className="flex justify-between py-2.5">
-                    <span className="text-slate-600">
-                      {slip.customDeductionTitle || 'Other Deduction'}
-                    </span>
-                    <span className="font-bold tabular-nums text-rose-600">
-                      -{customDedAmt.toLocaleString()}
+                <div className="divide-y divide-slate-100 px-4 text-xs">
+                  {baseDeduction > 0 && (
+                    <div className="flex justify-between py-2.5">
+                      <span className="text-slate-600">Advance / Loan Deduction</span>
+                      <span className="font-bold tabular-nums text-rose-600">
+                        -{baseDeduction.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  {customDedAmt > 0 && (
+                    <div className="flex justify-between py-2.5">
+                      <span className="text-slate-600">
+                        {slip.customDeductionTitle || 'Other Deduction'}
+                      </span>
+                      <span className="font-bold tabular-nums text-rose-600">
+                        -{customDedAmt.toLocaleString()}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between py-2.5 font-extrabold text-slate-900">
+                    <span>Total Deductions</span>
+                    <span className="tabular-nums text-rose-700">
+                      -{totalDeductions.toLocaleString()}
                     </span>
                   </div>
-                )}
-                <div className="flex justify-between py-2.5 font-extrabold text-slate-900">
-                  <span>Total Deductions</span>
-                  <span className="tabular-nums text-rose-700">
-                    -{totalDeductions.toLocaleString()}
-                  </span>
                 </div>
               </div>
-            </div>
+            )}
           </div>
 
           {/* Net Payable Highlight Box + Amount in Words */}
@@ -301,7 +342,7 @@ export function CorporatePayslipModal({
           </div>
 
           <div className="mt-5 border-t border-slate-100 pt-3 text-center text-[10px] text-slate-400">
-            This is a computer-generated official corporate payslip from Fly Foreign Enterprise ERP.
+            This is a computer-generated official corporate payslip from {company.companyName || 'Fly Foreign'}.
           </div>
 
           {/* Action Buttons (Hidden in Print) */}

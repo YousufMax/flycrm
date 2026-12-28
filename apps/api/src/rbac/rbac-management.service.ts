@@ -17,6 +17,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { removeUnpaidPayrollItemsForEmployee } from '../finance/payroll.util';
 import { PrismaService } from '../prisma/prisma.service';
 
 const OWNERSHIP_PROTECTED_RESOURCES = new Set(['ownership', 'system_config']);
@@ -634,11 +635,24 @@ export class RbacManagementService {
 
     await this.prisma.$transaction(async (tx) => {
       await tx.user.update({ where: { id: target.id }, data: { isActive } });
+      const emp = await tx.employeeProfile.findFirst({
+        where: { tenantId, userId: target.id },
+        select: { id: true },
+      });
+      if (emp) {
+        await tx.employeeProfile.update({
+          where: { id: emp.id },
+          data: { isActive },
+        });
+      }
       if (!isActive) {
         await tx.userSession.updateMany({
           where: { userId: target.id, revokedAt: null },
           data: { revokedAt: new Date() },
         });
+        if (emp) {
+          await removeUnpaidPayrollItemsForEmployee(tx, tenantId, emp.id);
+        }
       }
     });
 

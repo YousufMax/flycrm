@@ -715,7 +715,7 @@ export function LeadsPipelinePanel({
       {showAdd && (
         <form
           onSubmit={submitNewLead}
-          className="space-y-3 rounded-2xl border border-[#E2136E]/25 bg-white p-5 shadow-sm text-xs"
+          className="hide-input-placeholders space-y-3 rounded-2xl border border-[#E2136E]/25 bg-white p-5 shadow-sm text-xs"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-sm font-extrabold text-slate-900">

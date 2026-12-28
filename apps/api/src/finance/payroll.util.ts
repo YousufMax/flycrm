@@ -97,7 +97,9 @@ export function buildPayrollItemPayload(params: {
   const monthEnd = new Date(Date.UTC(yr, mo - 1, daysInMonth, 23, 59, 59, 999));
 
   let basic = emp.basicSalary ?? new Prisma.Decimal(0);
-  let baseAllow = emp.allowancesTotal ?? new Prisma.Decimal(0);
+  // Keep monthly payroll clean: Net Payable defaults strictly to Basic Salary
+  // (no automatic legacy profile allowance injection).
+  const baseAllow = new Prisma.Decimal(0);
   let isProRata = false;
   let workedDays = daysInMonth;
 
@@ -111,7 +113,6 @@ export function buildPayrollItemPayload(params: {
     workedDays = Math.max(1, daysInMonth - joinDay + 1);
     const ratio = workedDays / daysInMonth;
     basic = new Prisma.Decimal(Math.round(Number(basic) * ratio));
-    baseAllow = new Prisma.Decimal(Math.round(Number(baseAllow) * ratio));
     isProRata = true;
   }
 
@@ -144,5 +145,61 @@ export function buildPayrollItemPayload(params: {
       customDeductionTitle: params.customDeductionTitle || null,
       customDeduction: deduct.toString(),
     } as unknown as Prisma.InputJsonValue,
+  };
+}
+
+/**
+ * Removes ONLY UNPAID PayrollItems for an employee across all PayrollRuns of a tenant
+ * and recalculates PayrollRun.totalNetPay for each affected run.
+ * Already-PAID historical payroll records are NEVER modified or deleted.
+ */
+export async function removeUnpaidPayrollItemsForEmployee(
+  tx: Prisma.TransactionClient,
+  tenantId: string,
+  employeeId: string,
+): Promise<{ removedCount: number; affectedRunIds: string[] }> {
+  const existingItems = await tx.payrollItem.findMany({
+    where: {
+      employeeId,
+      payrollRun: { tenantId },
+    },
+    select: {
+      id: true,
+      payrollRunId: true,
+      policySnapshot: true,
+    },
+  });
+
+  const unpaidIds: string[] = [];
+  const affectedRunIds = new Set<string>();
+  for (const item of existingItems) {
+    const snap = (item.policySnapshot ?? {}) as Record<string, unknown>;
+    if (snap.payoutStatus === 'PAID') continue;
+    unpaidIds.push(item.id);
+    affectedRunIds.add(item.payrollRunId);
+  }
+
+  if (unpaidIds.length === 0) {
+    return { removedCount: 0, affectedRunIds: [] };
+  }
+
+  await tx.payrollItem.deleteMany({
+    where: { id: { in: unpaidIds } },
+  });
+
+  for (const runId of affectedRunIds) {
+    const agg = await tx.payrollItem.aggregate({
+      where: { payrollRunId: runId },
+      _sum: { netPayable: true },
+    });
+    await tx.payrollRun.update({
+      where: { id: runId },
+      data: { totalNetPay: agg._sum.netPayable ?? new Prisma.Decimal(0) },
+    });
+  }
+
+  return {
+    removedCount: unpaidIds.length,
+    affectedRunIds: Array.from(affectedRunIds),
   };
 }

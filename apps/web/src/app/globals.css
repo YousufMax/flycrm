@@ -118,6 +118,12 @@
     opacity: 1;
   }
 
+  /* Scoped hide for New Customer, Existing Customer, New Lead & Employee Registration forms */
+  .hide-input-placeholders input::placeholder,
+  .hide-input-placeholders textarea::placeholder {
+    color: transparent !important;
+  }
+
   table {
     font-variant-numeric: tabular-nums;
   }

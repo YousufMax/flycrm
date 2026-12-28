@@ -256,7 +256,6 @@ export class OperationsService {
               },
             },
             orderBy: { createdAt: 'desc' },
-            take: 10,
           },
           applicants: {
             select: {
@@ -275,37 +274,45 @@ export class OperationsService {
       this.prisma.customer.count({
         where: {
           tenantId,
+          status: { not: 'MERGED_ARCHIVED' },
+          ...(where.OR ? { OR: where.OR } : {}),
           ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
           ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
+          ...(where.createdAt ? { createdAt: where.createdAt } : {}),
         },
       }),
       this.prisma.customer.count({
         where: {
           tenantId,
+          status: { not: 'MERGED_ARCHIVED' },
           customerType: 'EXISTING',
+          ...(where.OR ? { OR: where.OR } : {}),
           ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
           ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
+          ...(where.createdAt ? { createdAt: where.createdAt } : {}),
         },
       }),
       this.prisma.customer.count({
         where: {
           tenantId,
+          status: { not: 'MERGED_ARCHIVED' },
           customerType: 'NEW',
+          ...(where.OR ? { OR: where.OR } : {}),
           ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
           ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
+          ...(where.createdAt ? { createdAt: where.createdAt } : {}),
         },
       }),
       this.prisma.applicant.count({
         where: {
           tenantId,
-          ...(where.assignedBranchId || where.assignedEmployeeId
-            ? {
-                customer: {
-                  ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
-                  ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
-                },
-              }
-            : {}),
+          customer: {
+            status: { not: 'MERGED_ARCHIVED' },
+            ...(where.OR ? { OR: where.OR } : {}),
+            ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
+            ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
+            ...(where.createdAt ? { createdAt: where.createdAt } : {}),
+          },
         },
       }),
       this.prisma.serviceCase.count({
@@ -315,6 +322,9 @@ export class OperationsService {
           ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
           ...(where.assignedEmployeeId
             ? { assignedStaffId: where.assignedEmployeeId as Prisma.UuidNullableFilter<'ServiceCase'> }
+            : {}),
+          ...(where.createdAt
+            ? { createdAt: where.createdAt as Prisma.DateTimeFilter<'ServiceCase'> }
             : {}),
         },
       }),
@@ -326,13 +336,19 @@ export class OperationsService {
           ...(where.assignedEmployeeId
             ? { assignedStaffId: where.assignedEmployeeId as Prisma.UuidNullableFilter<'ServiceCase'> }
             : {}),
+          ...(where.createdAt
+            ? { createdAt: where.createdAt as Prisma.DateTimeFilter<'ServiceCase'> }
+            : {}),
         },
       }),
       this.prisma.customer.findMany({
         where: {
           tenantId,
+          status: { not: 'MERGED_ARCHIVED' },
+          ...(where.OR ? { OR: where.OR } : {}),
           ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
           ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
+          ...(where.createdAt ? { createdAt: where.createdAt } : {}),
         },
         select: {
           id: true,
@@ -419,6 +435,20 @@ export class OperationsService {
       const resolvedBranchId =
         c.assignedBranchId ?? c.serviceCases[0]?.branchId ?? null;
       const brInfo = resolvedBranchId ? branchMap.get(resolvedBranchId) : undefined;
+      const latestSc = c.serviceCases[0];
+      const latestRawStatus = latestSc?.status ?? null;
+      const latestNorm = (latestRawStatus ?? '')
+        .trim()
+        .toUpperCase()
+        .replace(/\s+/g, '_');
+      const latestApplicationStatus =
+        latestSc?.passportCustody?.[0]?.deliveredDate &&
+        !['DELIVERED', 'APPROVED', 'COMPLETED', 'CANCELLED', 'REJECTED', 'REFUNDED'].includes(
+          latestNorm,
+        )
+          ? 'DELIVERED'
+          : latestRawStatus;
+
       return {
         ...c,
         assignedEmployeeName: c.assignedEmployeeId
@@ -432,7 +462,7 @@ export class OperationsService {
         totalInvoiced,
         totalPaid,
         dueAmount: Math.max(0, totalInvoiced - totalPaid),
-        latestApplicationStatus: c.serviceCases[0]?.status ?? null,
+        latestApplicationStatus,
         applicationCategories: Array.from(categoriesSet),
       };
     });
@@ -2369,6 +2399,53 @@ export class OperationsService {
             ...custodyPayload,
           },
         });
+
+    // Synchronize ServiceCase status with Passport Custody delivery state
+    const currentStatusNorm = (serviceCase.status ?? '')
+      .trim()
+      .toUpperCase()
+      .replace(/\s+/g, '_');
+    const isTerminalExcluded = ['CANCELLED', 'REJECTED', 'REFUNDED'].includes(
+      currentStatusNorm,
+    );
+
+    if (input.markDelivered && currentStatusNorm !== 'DELIVERED' && !isTerminalExcluded) {
+      await this.prisma.$transaction([
+        this.prisma.serviceCase.update({
+          where: { id: serviceCase.id },
+          data: { status: 'DELIVERED' },
+        }),
+        this.prisma.applicationStatusHistory.create({
+          data: {
+            tenantId,
+            serviceCaseId: serviceCase.id,
+            previousStatus: serviceCase.status,
+            newStatus: 'DELIVERED',
+            updatedById: actorId,
+            description: `Passport delivered (${input.deliveryMethod || 'OFFICE_PICKUP'})`,
+            customerVisibleNote: 'Passport delivered to client.',
+          },
+        }),
+      ]);
+    } else if (!input.markDelivered && currentStatusNorm === 'DELIVERED') {
+      await this.prisma.$transaction([
+        this.prisma.serviceCase.update({
+          where: { id: serviceCase.id },
+          data: { status: 'PASSPORT_READY_FOR_DELIVERY' },
+        }),
+        this.prisma.applicationStatusHistory.create({
+          data: {
+            tenantId,
+            serviceCaseId: serviceCase.id,
+            previousStatus: serviceCase.status,
+            newStatus: 'PASSPORT_READY_FOR_DELIVERY',
+            updatedById: actorId,
+            description: 'Passport returned to office custody',
+            customerVisibleNote: 'Passport is back in office custody.',
+          },
+        }),
+      ]);
+    }
 
     await this.auditService.log({
       tenantId,

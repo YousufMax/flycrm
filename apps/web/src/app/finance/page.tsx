@@ -234,6 +234,20 @@ export default function FinancePage() {
   const [editingPayMethod, setEditingPayMethod] = useState('CASH');
   const [editingPayRef, setEditingPayRef] = useState('');
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPayInv(null);
+        setRefundInv(null);
+        setEditInv(null);
+        setPrintInv(null);
+        setShowCreate(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   const openEditInvoice = (inv: InvoiceRow) => {
     setEditInv(inv);
     setEditSubtotal(String(Number(inv.subtotal) || 0));
@@ -627,23 +641,21 @@ export default function FinancePage() {
                       ),
                     color: '#E2136E',
                   },
-                  {
-                    label: 'Discount',
-                    value: invoices
-                      .filter((i) => i.status !== 'REFUNDED')
-                      .reduce((s, i) => s + Number(i.discount || 0), 0),
-                    color: '#f59e0b',
-                  },
                 ]}
               />
               <div className="grid grid-cols-2 gap-3 lg:col-span-2">
                 <div className="flex flex-col justify-center rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Total Invoices
+                    Active Invoices
                   </div>
                   <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
-                    {invoices.length}
+                    {invoices.filter((i) => i.status !== 'REFUNDED').length}
                   </div>
+                  {invoices.some((i) => i.status === 'REFUNDED') && (
+                    <div className="mt-0.5 text-[11px] font-medium text-slate-400">
+                      + {invoices.filter((i) => i.status === 'REFUNDED').length} Refunded
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-col justify-center rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
@@ -1138,13 +1150,18 @@ export default function FinancePage() {
                 <X className="h-4 w-4 text-slate-500" />
               </button>
             </div>
-            <input
-              type="number"
-              value={payAmount}
-              onChange={(e) => setPayAmount(e.target.value)}
-              placeholder="Amount"
-              className="h-9 w-full rounded-xl border border-slate-200 px-3"
-            />
+            <div className="space-y-1">
+              <label className="block text-[11px] font-semibold text-slate-600">
+                Payment Amount *
+              </label>
+              <input
+                type="number"
+                value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value)}
+                placeholder="Enter payment amount"
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              />
+            </div>
             <select
               value={payMethod}
               onChange={(e) => setPayMethod(e.target.value)}

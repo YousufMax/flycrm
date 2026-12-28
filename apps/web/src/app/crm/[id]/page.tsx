@@ -10,7 +10,8 @@ import { QrCodeImage } from '@/components/ui/QrCodeImage';
 import { downloadCustomerStatementPdf } from '@/lib/customer-statement-pdf';
 import { downloadCorporateInvoicePdf } from '@/lib/invoice-pdf';
 import { downloadPaymentLedgerPdf } from '@/lib/payment-ledger-pdf';
-import { formatDisplayPhone } from '@/lib/whatsapp';
+import { downloadClientIdCardPdf } from '@/lib/service-file-pdf';
+import { buildWhatsAppUrl, formatDisplayPhone } from '@/lib/whatsapp';
 import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
 import { ProfessionSelect } from '@/components/crm/ProfessionSelect';
 import { SearchableNationalitySelect } from '@/components/ui/country-phone-input';
@@ -300,6 +301,7 @@ export default function CustomerProfilePage() {
   // Tab rail ref + Document Preview & Version History modals
   const tabRailRef = React.useRef<HTMLDivElement | null>(null);
   const [previewWsDoc, setPreviewWsDoc] = useState<WorkspaceDoc | null>(null);
+  const [previewProfilePhoto, setPreviewProfilePhoto] = useState(false);
   const [versionDoc, setVersionDoc] = useState<WorkspaceDoc | null>(null);
   const [versionList, setVersionList] = useState<WorkspaceDoc[]>([]);
   const [loadingVersions, setLoadingVersions] = useState(false);
@@ -1073,63 +1075,6 @@ export default function CustomerProfilePage() {
           >
             <Plus className="h-3.5 w-3.5" /> New Order
           </Link>
-          {canPrint && (
-            <div ref={printMenuRef} className="relative">
-              <button
-                type="button"
-                aria-expanded={printMenuOpen}
-                aria-haspopup="menu"
-                onClick={() => setPrintMenuOpen((v) => !v)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-              >
-                <Printer className="h-3.5 w-3.5" /> Print
-                <ChevronDown className={`h-3.5 w-3.5 text-slate-400 transition-transform ${printMenuOpen ? 'rotate-180' : ''}`} />
-              </button>
-              {printMenuOpen && (
-                <div
-                  role="menu"
-                  className="absolute right-0 top-11 z-40 w-48 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl"
-                >
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setPrintMenuOpen(false);
-                      setTwoCopyPrintOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    <Printer className="h-3.5 w-3.5 text-slate-500" />
-                    2-Copy Print
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setPrintMenuOpen(false);
-                      setPhotoPrintOpen(true);
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-[#E2136E] hover:bg-pink-50"
-                  >
-                    <Printer className="h-3.5 w-3.5" />
-                    Photo Print
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setPrintMenuOpen(false);
-                      setActiveTab('print');
-                    }}
-                    className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-semibold text-slate-700 hover:bg-slate-100"
-                  >
-                    <Download className="h-3.5 w-3.5 text-slate-500" />
-                    All Downloads
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
         </div>
       </div>
 
@@ -2244,7 +2189,8 @@ export default function CustomerProfilePage() {
           <div className="mb-3 flex items-center justify-between">
             <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
               <FolderLock className="h-4 w-4 text-[#E2136E]" />
-              Documents &amp; Version History ({(profile.documents ?? []).length})
+              Documents &amp; Version History (
+              {(profile.documents ?? []).length + (isStaff && resolvedPhotoUrl ? 1 : 0)})
             </h2>
             <Link href="/documents" className="font-bold text-[#E2136E] hover:underline">
               All Documents →
@@ -2262,6 +2208,54 @@ export default function CustomerProfilePage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
+                {isStaff && resolvedPhotoUrl && (
+                  <tr className="bg-pink-50/25">
+                    <td className="px-3 py-2.5 font-bold text-slate-900">
+                      <div className="flex items-center gap-2.5">
+                        <img
+                          src={resolvedPhotoUrl}
+                          alt={profile.fullName}
+                          crossOrigin="use-credentials"
+                          className="h-9 w-9 shrink-0 rounded-lg border border-slate-200 object-cover"
+                        />
+                        <span>Client Profile Picture</span>
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5 text-slate-600">
+                      {profile.customerCode}-profile-photo.jpg
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span className="rounded-md bg-pink-100 px-2 py-0.5 font-mono font-bold text-[#E2136E]">
+                        Profile
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      <span className="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 ring-1 ring-emerald-200/70">
+                        Active Profile Photo
+                      </span>
+                    </td>
+                    <td className="px-3 py-2.5 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setPreviewProfilePhoto(true)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                        >
+                          <Eye className="h-3 w-3" /> Preview
+                        </button>
+                        <a
+                          href={resolvedPhotoUrl}
+                          download={`${profile.customerCode}-profile-photo.jpg`}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                        >
+                          <Download className="h-3 w-3" /> Download
+                        </a>
+                      </div>
+                    </td>
+                  </tr>
+                )}
                 {(profile.documents ?? []).map((d) => (
                   <tr key={d.id}>
                     <td className="px-3 py-2.5 font-bold text-slate-900">{d.documentType}</td>
@@ -3222,12 +3216,43 @@ export default function CustomerProfilePage() {
       )}
 
       {/* TAB 10: COMMUNICATION HISTORY */}
-      {activeTab === 'comms' && (
+      {activeTab === 'comms' && (() => {
+        const waFormatted = formatDisplayPhone(
+          profile.whatsappNumber ?? profile.phone,
+          profile.whatsappCountryCode ?? profile.countryCode,
+        );
+        const waHref = buildWhatsAppUrl(waFormatted);
+        return (
         <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm text-xs print:hidden">
           <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
             <MessageSquare className="h-4 w-4 text-[#E2136E]" />
             Customer Communication History
           </h2>
+
+          {/* Direct Client Contact — Auto WhatsApp (with Country Code) */}
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-emerald-200/80 bg-emerald-50/50 px-4 py-3">
+            <div className="min-w-0">
+              <div className="text-[10.5px] font-bold uppercase tracking-wider text-emerald-700">
+                WhatsApp Direct
+              </div>
+              <div className="mt-0.5 truncate text-sm font-extrabold tabular-nums text-slate-900">
+                {waFormatted}
+              </div>
+            </div>
+            {waHref !== '#' ? (
+              <a
+                href={waHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-[11px] font-bold text-white shadow-xs transition hover:bg-emerald-700"
+              >
+                <MessageSquare className="h-3.5 w-3.5" />
+                Open WhatsApp
+              </a>
+            ) : (
+              <span className="text-[11px] text-slate-400">No number</span>
+            )}
+          </div>
           {canEdit && (
             <form onSubmit={submitCommunication} className="flex flex-wrap gap-2">
               <select
@@ -3285,6 +3310,53 @@ export default function CustomerProfilePage() {
             {(profile.communications ?? []).length === 0 && (
               <p className="text-slate-400">No communication entries logged yet.</p>
             )}
+          </div>
+        </div>
+        );
+      })()}
+
+      {/* Profile Picture Lightbox Preview */}
+      {previewProfilePhoto && resolvedPhotoUrl && (
+        <div
+          onClick={() => setPreviewProfilePhoto(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs print:hidden"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+              <div className="text-xs font-extrabold text-slate-900">
+                Client Profile Picture — {profile.fullName}
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setPreviewProfilePhoto(false)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-900"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-center bg-slate-50 p-4">
+              <img
+                src={resolvedPhotoUrl}
+                alt={profile.fullName}
+                crossOrigin="use-credentials"
+                className="max-h-[65vh] w-auto rounded-xl object-contain shadow-sm"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-2 border-t border-slate-100 px-4 py-3">
+              <a
+                href={resolvedPhotoUrl}
+                download={`${profile.customerCode}-profile-photo.jpg`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#E2136E] px-3 text-xs font-bold text-white hover:bg-[#c8105f]"
+              >
+                <Download className="h-3.5 w-3.5" /> Download Photo
+              </a>
+            </div>
           </div>
         </div>
       )}
@@ -3487,17 +3559,17 @@ export default function CustomerProfilePage() {
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <h3 className="text-sm font-extrabold text-slate-900">
-              Staff ID Sheet (With Photo)
+              Client ID Card (With Photo)
             </h3>
             <p className="mt-1 text-slate-500">
-              Internal sheet with client photo and barcode.
+              Downloadable PDF ID card with client photo, barcode, phone, and passport number.
             </p>
             <button
               type="button"
               onClick={() => setPhotoPrintOpen(true)}
               className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl bg-slate-900 px-4 font-semibold text-white"
             >
-              <Printer className="h-3.5 w-3.5" /> Open Photo Identification Sheet
+              <Download className="h-3.5 w-3.5" /> Open Client ID Card
             </button>
           </div>
         </div>
@@ -3696,7 +3768,7 @@ export default function CustomerProfilePage() {
                 )}
                 <div>
                   <div className="text-[11px] font-bold uppercase tracking-wider text-[#E2136E]">
-                    {company.companyName} — Photo-Enabled Customer Identification Sheet
+                    {company.companyName} — Customer Identification Card
                   </div>
                   <h2 className="text-xl font-extrabold text-slate-900">
                     {profile.title} {profile.fullName}
@@ -3716,12 +3788,12 @@ export default function CustomerProfilePage() {
               <div>
                 <span className="text-slate-500">Phone:</span>{' '}
                 <strong>
-                  {profile.countryCode} {profile.phone.replace(/\D/g, '')}
+                  {formatDisplayPhone(profile.phone, profile.countryCode)}
                 </strong>
               </div>
               <div>
                 <span className="text-slate-500">Passport:</span>{' '}
-                <strong>{profile.passportNumber ?? '—'}</strong>
+                <strong>{profile.passportNumber ?? 'Not Provided'}</strong>
               </div>
             </div>
 
@@ -3735,10 +3807,19 @@ export default function CustomerProfilePage() {
               </button>
               <button
                 type="button"
-                onClick={() => triggerLoggedPrint('PHOTO_ENABLED_SHEET')}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white"
+                onClick={async () => {
+                  await downloadClientIdCardPdf({
+                    customerName: `${profile.title ? `${profile.title} ` : ''}${profile.fullName}`,
+                    customerCode: profile.customerCode,
+                    barcodeCode: profile.barcodeCode ?? profile.customerCode,
+                    phone: formatDisplayPhone(profile.phone, profile.countryCode),
+                    passportNumber: profile.passportNumber,
+                    photoUrl: isStaff ? resolvedPhotoUrl : null,
+                  });
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
               >
-                <Printer className="h-3.5 w-3.5" /> Print Customer Sheet
+                <Download className="h-3.5 w-3.5" /> Download Client ID PDF
               </button>
             </div>
           </div>

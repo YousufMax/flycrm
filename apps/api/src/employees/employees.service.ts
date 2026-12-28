@@ -14,6 +14,7 @@ import {
 import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { removeUnpaidPayrollItemsForEmployee } from '../finance/payroll.util';
 import { PrismaService } from '../prisma/prisma.service';
 
 const ADMIN_CATEGORIES = new Set<string>([
@@ -75,7 +76,7 @@ export class EmployeesService {
     ]);
 
     const userIds = employees.map((e) => e.userId);
-    const [roleAssignments, onboardings] = await Promise.all([
+    const [roleAssignments, onboardings, users] = await Promise.all([
       userIds.length > 0
         ? this.prisma.userRoleAssignment.findMany({
             where: {
@@ -96,7 +97,17 @@ export class EmployeesService {
             select: { userId: true, departmentName: true },
           })
         : Promise.resolve([]),
+      userIds.length > 0
+        ? this.prisma.user.findMany({
+            where: { id: { in: userIds } },
+            select: { id: true, deletedAt: true },
+          })
+        : Promise.resolve([]),
     ]);
+    const deletedUserIds = new Set(
+      users.filter((u) => u.deletedAt != null).map((u) => u.id),
+    );
+    const visibleEmployees = employees.filter((e) => !deletedUserIds.has(e.userId));
 
     const branchMap = new Map(branches.map((b) => [b.id, b]));
     const contractTypeMap = new Map(contractTypes.map((c) => [c.id, c]));
@@ -123,7 +134,7 @@ export class EmployeesService {
     }
     const now = Date.now();
 
-    return employees.map((emp) => {
+    return visibleEmployees.map((emp) => {
       const daysUntilExpiry = emp.contractEndDate
         ? Math.ceil((emp.contractEndDate.getTime() - now) / (1000 * 60 * 60 * 24))
         : null;
@@ -403,6 +414,16 @@ export class EmployeesService {
     });
     if (!emp) throw new NotFoundException('Employee not found');
 
+    const linkedUser = await this.prisma.user.findUnique({
+      where: { id: emp.userId },
+      select: { id: true, deletedAt: true },
+    });
+    if (data.action === 'ACTIVATE' && linkedUser?.deletedAt != null) {
+      throw new BadRequestException(
+        'Cannot reactivate an employee whose account has been permanently deleted.',
+      );
+    }
+
     const isActive = data.action === 'ACTIVATE';
     const contractStatus =
       data.action === 'RESIGN' || data.action === 'TERMINATE'
@@ -411,35 +432,49 @@ export class EmployeesService {
           ? 'ACTIVE'
           : emp.contractStatus;
 
-    const updated = await this.prisma.$transaction(async (tx) => {
-      const next = await tx.employeeProfile.update({
-        where: { id: emp.id },
-        data: {
-          isActive,
-          contractStatus,
-          ...(data.action === 'RESIGN' || data.action === 'TERMINATE'
-            ? { resignedAt: new Date() }
-            : isActive
-              ? { resignedAt: null }
-              : {}),
-        },
-      });
-      await tx.user.update({
-        where: { id: emp.userId },
-        data: { isActive },
-      });
-      await tx.employmentHistory.create({
-        data: {
-          tenantId,
-          employeeId: emp.id,
-          changeType: data.action === 'ACTIVATE' ? 'CONFIRMATION' : data.action,
-          effectiveFrom: new Date(),
-          isCurrent: true,
-          details: { notes: data.notes ?? `Status changed to ${data.action}` },
-        },
-      });
-      return next;
-    });
+    const { next: updated, removedUnpaidPayrollCount } = await this.prisma.$transaction(
+      async (tx) => {
+        const next = await tx.employeeProfile.update({
+          where: { id: emp.id },
+          data: {
+            isActive,
+            contractStatus,
+            ...(data.action === 'RESIGN' || data.action === 'TERMINATE'
+              ? { resignedAt: new Date() }
+              : isActive
+                ? { resignedAt: null }
+                : {}),
+          },
+        });
+        await tx.user.update({
+          where: { id: emp.userId },
+          data: { isActive },
+        });
+        if (!isActive) {
+          await tx.userSession.updateMany({
+            where: { userId: emp.userId, revokedAt: null },
+            data: { revokedAt: new Date() },
+          });
+        }
+        await tx.employmentHistory.create({
+          data: {
+            tenantId,
+            employeeId: emp.id,
+            changeType: data.action === 'ACTIVATE' ? 'CONFIRMATION' : data.action,
+            effectiveFrom: new Date(),
+            isCurrent: true,
+            details: { notes: data.notes ?? `Status changed to ${data.action}` },
+          },
+        });
+
+        let removedUnpaidPayrollCount = 0;
+        if (!isActive) {
+          const cleaned = await removeUnpaidPayrollItemsForEmployee(tx, tenantId, emp.id);
+          removedUnpaidPayrollCount = cleaned.removedCount;
+        }
+        return { next, removedUnpaidPayrollCount };
+      },
+    );
 
     await this.auditService.log({
       tenantId,
@@ -448,7 +483,7 @@ export class EmployeesService {
       entityType: 'EmployeeProfile',
       entityId: emp.id,
       beforeJson: { isActive: emp.isActive },
-      afterJson: { isActive, action: data.action, notes: data.notes },
+      afterJson: { isActive, action: data.action, notes: data.notes, removedUnpaidPayrollCount },
     });
     return updated;
   }
@@ -460,23 +495,31 @@ export class EmployeesService {
     if (!emp) throw new NotFoundException('Employee not found');
 
     const now = new Date();
-    // Safe soft-delete: preserve EmployeeProfile and all 7 related child tables
+    // Safe soft-delete: preserve EmployeeProfile, PAID payroll history, and all child tables
     // (education, nominees, bank info, emergency contacts, documents, etc.)
     // instead of hard-deleting and triggering onDelete: Cascade wipes.
-    await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({
-        where: { id: emp.userId },
-        data: { isActive: false, deletedAt: now },
-      });
-      await tx.userSession.updateMany({
-        where: { userId: emp.userId, revokedAt: null },
-        data: { revokedAt: now },
-      });
-      await tx.employeeProfile.update({
-        where: { id: emp.id },
-        data: { isActive: false, contractStatus: 'TERMINATED' },
-      });
-    });
+    // Unpaid payroll items are cleanly removed and PayrollRun.totalNetPay is recalculated.
+    const { removedCount: removedUnpaidPayrollCount } = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.user.update({
+          where: { id: emp.userId },
+          data: { isActive: false, deletedAt: now },
+        });
+        await tx.userSession.updateMany({
+          where: { userId: emp.userId, revokedAt: null },
+          data: { revokedAt: now },
+        });
+        await tx.employeeProfile.update({
+          where: { id: emp.id },
+          data: {
+            isActive: false,
+            contractStatus: 'TERMINATED',
+            resignedAt: emp.resignedAt ?? now,
+          },
+        });
+        return removeUnpaidPayrollItemsForEmployee(tx, tenantId, emp.id);
+      },
+    );
 
     await this.auditService.log({
       tenantId,
@@ -494,9 +537,10 @@ export class EmployeesService {
         isActive: false,
         contractStatus: 'TERMINATED',
         deletedAt: now.toISOString(),
+        removedUnpaidPayrollCount,
       },
     });
-    return { deleted: true, softDeleted: true };
+    return { deleted: true, softDeleted: true, removedUnpaidPayrollCount };
   }
 
   async assignBranch(
@@ -605,6 +649,63 @@ export class EmployeesService {
           createdById: actorId,
         },
       });
+
+      // Automatically sync UNPAID payroll items with the updated Basic Salary,
+      // while strictly preserving all already-PAID historical salary records.
+      const existingItems = await tx.payrollItem.findMany({
+        where: {
+          employeeId: emp.id,
+          payrollRun: { tenantId },
+        },
+        select: {
+          id: true,
+          payrollRunId: true,
+          performanceAllowance: true,
+          advanceDeduction: true,
+          policySnapshot: true,
+        },
+      });
+      const affectedRunIds = new Set<string>();
+      for (const item of existingItems) {
+        const snap = (item.policySnapshot ?? {}) as Record<string, unknown>;
+        if (snap.payoutStatus === 'PAID') continue;
+
+        let nextBasic = salaryDecimal;
+        if (
+          snap.isProRata === true &&
+          typeof snap.workedDays === 'number' &&
+          typeof snap.daysInMonth === 'number' &&
+          snap.daysInMonth > 0
+        ) {
+          nextBasic = new Prisma.Decimal(
+            Math.round(Number(salaryDecimal) * (snap.workedDays / snap.daysInMonth)),
+          );
+        }
+        const nextNet = Prisma.Decimal.max(
+          new Prisma.Decimal(0),
+          nextBasic.add(item.performanceAllowance).sub(item.advanceDeduction),
+        );
+        await tx.payrollItem.update({
+          where: { id: item.id },
+          data: {
+            basicSalary: nextBasic,
+            netPayable: nextNet,
+          },
+        });
+        affectedRunIds.add(item.payrollRunId);
+      }
+
+      for (const runId of affectedRunIds) {
+        const agg = await tx.payrollItem.aggregate({
+          where: { payrollRunId: runId },
+          _sum: { netPayable: true },
+        });
+        await tx.payrollRun.update({
+          where: { id: runId },
+          data: { totalNetPay: agg._sum.netPayable ?? new Prisma.Decimal(0) },
+        });
+      }
+
       return next;
     });
 

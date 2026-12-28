@@ -190,6 +190,13 @@ function NewCustomerInner() {
   const [existingCategory, setExistingCategory] = useState('TOURIST_VISA');
   const [existingPaymentCategory, setExistingPaymentCategory] = useState('');
   const [existingDestination, setExistingDestination] = useState('United Arab Emirates');
+  const [existingAirTicket, setExistingAirTicket] = useState<AirTicketDraft>(EMPTY_AIR_TICKET);
+  const [existingAirTicketLookup, setExistingAirTicketLookup] = useState<AirTicketLookupState>({
+    loading: false,
+    configured: false,
+    price: null,
+    message: null,
+  });
   const [existingSelectedIds, setExistingSelectedIds] = useState<string[]>([]);
 
   // Step 1: Personal & Contact
@@ -432,6 +439,54 @@ function NewCustomerInner() {
     airTicketLookup.configured,
     airTicketLookup.price,
     airTicketLookup.loading,
+  ]);
+
+  const prevExistingCategoryRef = useRef(existingCategory);
+  useEffect(() => {
+    if (entryMode !== 'EXISTING') return;
+    const prevCat = prevExistingCategoryRef.current;
+    prevExistingCategoryRef.current = existingCategory;
+    if (existingCategory !== 'AIR_TICKET') {
+      if (prevCat === 'AIR_TICKET') {
+        setPricingCommission((prev) => ({
+          ...prev,
+          regularPrice: '',
+          sellingPrice: '',
+        }));
+      }
+      return;
+    }
+    if (existingAirTicketLookup.configured && existingAirTicketLookup.price !== null) {
+      const unitPrice = existingAirTicketLookup.price;
+      setPricingCommission((prev) => {
+        const disc = Number(prev.discount || 0) || 0;
+        const nextReg = String(unitPrice);
+        const nextSell = String(Math.max(0, unitPrice - disc));
+        if (prev.regularPrice === nextReg && prev.sellingPrice === nextSell) {
+          return prev;
+        }
+        return {
+          ...prev,
+          regularPrice: nextReg,
+          sellingPrice: nextSell,
+        };
+      });
+    } else if (!existingAirTicketLookup.loading) {
+      setPricingCommission((prev) => {
+        if (prev.regularPrice === '' && prev.sellingPrice === '') return prev;
+        return {
+          ...prev,
+          regularPrice: '',
+          sellingPrice: '',
+        };
+      });
+    }
+  }, [
+    entryMode,
+    existingCategory,
+    existingAirTicketLookup.configured,
+    existingAirTicketLookup.price,
+    existingAirTicketLookup.loading,
   ]);
 
   const primaryDialCode = findCountryByCode(mobileCountryIso)?.dialCode ?? '+880';
@@ -1043,6 +1098,35 @@ function NewCustomerInner() {
   const handleSubmitExistingOrder = async () => {
     if (!selectedExisting) return;
     setError(null);
+    if (existingCategory === 'AIR_TICKET') {
+      if (!existingAirTicket.fromCountry || !existingAirTicket.toCountry) {
+        setError('Please select both Departure and Arrival countries for Air Ticket.');
+        scrollToAlert();
+        return;
+      }
+      if (existingAirTicket.fromCountry === existingAirTicket.toCountry) {
+        setError('Departure and Arrival countries cannot be the same.');
+        scrollToAlert();
+        return;
+      }
+      if (existingAirTicket.ticketType === 'RETURN' && !existingAirTicket.returnDate) {
+        setError('Please select Return Date for Return Ticket.');
+        scrollToAlert();
+        return;
+      }
+      if (
+        !existingAirTicketLookup.configured ||
+        existingAirTicketLookup.price === null ||
+        existingAirTicketLookup.price <= 0
+      ) {
+        setError(
+          existingAirTicketLookup.message ??
+            `Air Ticket price is not configured for ${existingAirTicket.fromCountry} → ${existingAirTicket.toCountry}.`,
+        );
+        scrollToAlert();
+        return;
+      }
+    }
     setSubmitting(true);
     try {
       const caseRes = await fetch(`${API_BASE}/operations/cases`, {
@@ -1058,10 +1142,40 @@ function NewCustomerInner() {
             existingAppMode === 'MULTIPLE' || existingSelectedIds.length > 1
               ? 'MULTIPLE'
               : 'SINGLE',
-          destination: existingDestination.trim() || undefined,
-          regularPrice: pricingCommission.regularPrice || '0',
+          destination:
+            existingCategory === 'AIR_TICKET'
+              ? `${existingAirTicket.fromCountry} → ${existingAirTicket.toCountry}`
+              : existingDestination.trim() || undefined,
+          details:
+            existingCategory === 'AIR_TICKET'
+              ? {
+                  airTicket: {
+                    fromCountry: existingAirTicket.fromCountry,
+                    toCountry: existingAirTicket.toCountry,
+                    ticketType: existingAirTicket.ticketType,
+                    departureDate: existingAirTicket.departureDate || undefined,
+                    returnDate:
+                      existingAirTicket.ticketType === 'RETURN'
+                        ? existingAirTicket.returnDate || undefined
+                        : undefined,
+                    flightInfo: existingAirTicket.flightInfo.trim() || undefined,
+                  },
+                }
+              : undefined,
+          regularPrice:
+            existingCategory === 'AIR_TICKET' && existingAirTicketLookup.price !== null
+              ? String(existingAirTicketLookup.price)
+              : pricingCommission.regularPrice || '0',
           discount: pricingCommission.discount || '0',
-          sellingPrice: pricingCommission.sellingPrice || '0',
+          sellingPrice:
+            existingCategory === 'AIR_TICKET' && existingAirTicketLookup.price !== null
+              ? String(
+                  Math.max(
+                    0,
+                    existingAirTicketLookup.price - Number(pricingCommission.discount || 0),
+                  ),
+                )
+              : pricingCommission.sellingPrice || '0',
           advancePayment: pricingCommission.advancePayment || '0',
           supplierCost: pricingCommission.supplierCost || '0',
           assignedEmployeeId: pricingCommission.assignedEmployeeId || undefined,
@@ -1434,7 +1548,7 @@ function NewCustomerInner() {
               </div>
 
               {selectedExisting && (
-                <div className="space-y-4 rounded-2xl border border-emerald-200/80 bg-emerald-50/30 p-5">
+                <div className="hide-input-placeholders space-y-4 rounded-2xl border border-emerald-200/80 bg-emerald-50/30 p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h3 className="text-sm font-bold text-slate-900">
@@ -1527,12 +1641,21 @@ function NewCustomerInner() {
                         </>
                       )}
                     </select>
-                    <SearchableCountrySelect
-                      value={existingDestination}
-                      onChange={(name) => setExistingDestination(name)}
-                      placeholder="Application Country"
-                    />
+                    {existingCategory !== 'AIR_TICKET' && (
+                      <SearchableCountrySelect
+                        value={existingDestination}
+                        onChange={(name) => setExistingDestination(name)}
+                        placeholder="Application Country"
+                      />
+                    )}
                   </div>
+                  {existingCategory === 'AIR_TICKET' && (
+                    <AirTicketServiceFields
+                      value={existingAirTicket}
+                      onChange={setExistingAirTicket}
+                      onLookupChange={setExistingAirTicketLookup}
+                    />
+                  )}
                   <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
                     <Label htmlFor="existingPaymentCategory" className="mb-1.5 block text-xs font-bold text-slate-800">
                       Payment Category
@@ -1553,6 +1676,7 @@ function NewCustomerInner() {
                     value={pricingCommission}
                     onChange={setPricingCommission}
                     employees={employees}
+                    lockRegularPrice={existingCategory === 'AIR_TICKET'}
                   />
                   <div className="flex justify-end">
                     <Button
@@ -1568,6 +1692,7 @@ function NewCustomerInner() {
               )}
             </div>
           ) : (
+            <div className="hide-input-placeholders">
             <AnimatePresence mode="wait">
               {step === 1 && (
                 <motion.div
@@ -2427,6 +2552,7 @@ function NewCustomerInner() {
                 </motion.div>
               )}
             </AnimatePresence>
+            </div>
           )}
 
           {/* Inline Action Feedback right above Submit Footer */}

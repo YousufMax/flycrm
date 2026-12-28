@@ -196,9 +196,15 @@ interface ServiceCaseRow {
     customerCode: string;
     fullName: string;
     phone?: string;
+    passportNumber?: string | null;
   };
   applicants?: Array<{
-    applicant: { id: string; fullName: string; relationship: string };
+    applicant: {
+      id: string;
+      fullName: string;
+      relationship: string;
+      passportNumber?: string | null;
+    };
   }>;
   statusHistory?: Array<{
     id: string;
@@ -752,9 +758,20 @@ function TravelOpsInner() {
 
   const openCustodyModal = (c: ServiceCaseRow) => {
     const existing = c.passportCustody?.[0];
+    const primaryApplicant = c.applicants?.[0]?.applicant;
+    const autoName =
+      existing?.applicantName?.trim() ||
+      primaryApplicant?.fullName?.trim() ||
+      c.customer?.fullName?.trim() ||
+      '';
+    const autoPassport =
+      existing?.passportNumber?.trim() ||
+      primaryApplicant?.passportNumber?.trim() ||
+      c.customer?.passportNumber?.trim() ||
+      '';
     setCustodyCase(c);
-    setCustodyName(existing?.applicantName || c.customer?.fullName || '');
-    setCustodyPassport(existing?.passportNumber ?? '');
+    setCustodyName(autoName);
+    setCustodyPassport(autoPassport);
     setOfficeHoldsPassport(existing ? Boolean(existing.officeHoldsPassport) : true);
     setOfficeHoldsDocs(false);
     const dm = existing?.deliveryMethod || 'OFFICE_PICKUP';
@@ -825,6 +842,8 @@ function TravelOpsInner() {
       if (res.ok) {
         const saved = await res.json();
         setLatestBarcode(saved.barcodeCode);
+        if (saved.applicantName) setCustodyName(saved.applicantName);
+        if (saved.passportNumber) setCustodyPassport(saved.passportNumber);
         setSavedReceivedPhotoUrl(saved.receivedPhotoUrl ?? savedReceivedPhotoUrl);
         setReceivedPhotoDataUrl(null);
         setSavedCustodyPhotoUrl(saved.deliveryPhotoUrl ?? savedCustodyPhotoUrl);
@@ -1081,23 +1100,39 @@ function TravelOpsInner() {
 
   const kpiStats = useMemo(() => {
     const norm = (s: string) => s.trim().toUpperCase().replace(/\s+/g, '_');
+    const isExcluded = (c: ServiceCaseRow) => {
+      const st = norm(c.status);
+      const invSt = norm(c.invoices?.[0]?.status ?? '');
+      return (
+        ['CANCELLED', 'REJECTED', 'REFUNDED'].includes(st) ||
+        invSt === 'REFUNDED' ||
+        invSt === 'CANCELLED'
+      );
+    };
+    const isDeliveredOrApproved = (c: ServiceCaseRow) => {
+      if (isExcluded(c)) return false;
+      return (
+        ['COMPLETED', 'DELIVERED', 'APPROVED'].includes(norm(c.status)) ||
+        Boolean(c.passportCustody?.[0]?.deliveredDate)
+      );
+    };
     const total = visibleCases.length;
-    const completed = visibleCases.filter((c) =>
-      ['COMPLETED', 'DELIVERED', 'APPROVED'].includes(norm(c.status)),
+    const completed = visibleCases.filter(isDeliveredOrApproved).length;
+    const pendingDocs = visibleCases.filter(
+      (c) =>
+        !isDeliveredOrApproved(c) &&
+        [
+          'NEW',
+          'NEW_APPLICATION',
+          'INFORMATION_PENDING',
+          'DOCUMENTS_PENDING',
+          'ADDITIONAL_DOCUMENTS_REQUIRED',
+        ].includes(norm(c.status)),
     ).length;
-    const pendingDocs = visibleCases.filter((c) =>
-      [
-        'NEW',
-        'NEW_APPLICATION',
-        'INFORMATION_PENDING',
-        'DOCUMENTS_PENDING',
-        'ADDITIONAL_DOCUMENTS_REQUIRED',
-      ].includes(norm(c.status)),
-    ).length;
-    const totalMargin = visibleCases.reduce(
-      (sum, c) => sum + (Number(c.sellingPrice) - Number(c.supplierCost)),
-      0,
-    );
+    const totalMargin = visibleCases.reduce((sum, c) => {
+      if (isExcluded(c)) return sum;
+      return sum + (Number(c.sellingPrice) - Number(c.supplierCost));
+    }, 0);
     return { total, completed, pendingDocs, totalMargin };
   }, [visibleCases]);
 
@@ -1122,7 +1157,13 @@ function TravelOpsInner() {
     const palette = ['#E2136E', '#10b981', '#2563eb', '#f59e0b', '#8b5cf6', '#64748b'];
     const map = new Map<string, number>();
     for (const c of visibleCases) {
-      const label = formatEnumLabel(c.status);
+      const normSt = c.status.trim().toUpperCase().replace(/\s+/g, '_');
+      const effectiveStatus =
+        c.passportCustody?.[0]?.deliveredDate &&
+        !['CANCELLED', 'REJECTED', 'REFUNDED', 'APPROVED', 'COMPLETED', 'DELIVERED'].includes(normSt)
+          ? 'DELIVERED'
+          : c.status;
+      const label = formatEnumLabel(effectiveStatus);
       map.set(label, (map.get(label) ?? 0) + 1);
     }
     const items = Array.from(map.entries())

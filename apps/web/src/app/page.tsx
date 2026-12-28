@@ -46,6 +46,14 @@ interface LiveCaseRow {
     fullName?: string;
     customerCode?: string;
   };
+  invoices?: Array<{
+    totalAmount: string;
+    paidAmount: string;
+    status: string;
+  }>;
+  passportCustody?: Array<{
+    deliveredDate?: string | null;
+  }>;
 }
 
 interface ReportsKpiData {
@@ -88,12 +96,18 @@ interface DashboardStatements {
 type FilterStatus = 'all' | 'paid' | 'pending';
 
 function getPaymentStatus(c: LiveCaseRow): 'paid' | 'pending' {
+  const mainInv = c.invoices?.[0];
+  if (mainInv) {
+    const invStatus = (mainInv.status || '').trim().toUpperCase();
+    if (invStatus === 'PAID') return 'paid';
+    if (invStatus === 'REFUNDED' || invStatus === 'CANCELLED') return 'pending';
+    const invTotal = Number(mainInv.totalAmount) || 0;
+    const invPaid = Number(mainInv.paidAmount) || 0;
+    return invTotal > 0 && invPaid >= invTotal ? 'paid' : 'pending';
+  }
   const selling = Number(c.sellingPrice) || 0;
   const adv = Number(c.advancePayment) || 0;
-  if (
-    ['COMPLETED', 'DELIVERED', 'APPROVED'].includes(c.status) ||
-    (selling > 0 && adv >= selling)
-  ) {
+  if (selling > 0 && adv >= selling) {
     return 'paid';
   }
   return 'pending';
@@ -268,9 +282,13 @@ export default function ManagementDashboardPage() {
     let cancelled = 0;
     for (const c of cases) {
       const st = (c.status || '').trim().toUpperCase().replace(/\s+/g, '_');
+      const isCustodyDelivered = Boolean(c.passportCustody?.[0]?.deliveredDate);
       if (['CANCELLED', 'REJECTED', 'REFUNDED'].includes(st)) {
         cancelled++;
-      } else if (['APPROVED', 'COMPLETED', 'DELIVERED'].includes(st)) {
+      } else if (
+        ['APPROVED', 'COMPLETED', 'DELIVERED'].includes(st) ||
+        isCustodyDelivered
+      ) {
         completed++;
       } else if (['NEW_APPLICATION', 'NEW', 'DRAFT', 'PENDING'].includes(st)) {
         newApp++;

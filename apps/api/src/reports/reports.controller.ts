@@ -92,7 +92,7 @@ export class ReportsController {
 
     const [
       caseAgg,
-      invoiceAgg,
+      invoiceRows,
       refundRows,
       payrollAgg,
       commAgg,
@@ -105,9 +105,9 @@ export class ReportsController {
         _sum: { sellingPrice: true, supplierCost: true, profitAmount: true },
         _count: { id: true },
       }),
-      this.prisma.invoice.aggregate({
+      this.prisma.invoice.findMany({
         where: whereInvoice,
-        _sum: { totalAmount: true, paidAmount: true },
+        select: { totalAmount: true, paidAmount: true },
       }),
       ownInvoiceIds !== null && ownInvoiceIds.length === 0
         ? Promise.resolve([])
@@ -222,8 +222,12 @@ export class ReportsController {
       personalCommission = Number(pAgg._sum.commissionAmt ?? 0);
     }
 
-    const totalInvoiced = Number(invoiceAgg._sum.totalAmount ?? 0);
-    const totalPaid = Number(invoiceAgg._sum.paidAmount ?? 0);
+    const totalInvoiced = invoiceRows.reduce((s, i) => s + Number(i.totalAmount ?? 0), 0);
+    const totalPaid = invoiceRows.reduce((s, i) => s + Number(i.paidAmount ?? 0), 0);
+    const outstandingReceivables = invoiceRows.reduce(
+      (s, i) => s + Math.max(0, Number(i.totalAmount ?? 0) - Number(i.paidAmount ?? 0)),
+      0,
+    );
     const grossRevenue = Number(caseAgg._sum.sellingPrice ?? 0);
     const totalRefunds = refundRows.reduce((s, r) => s + Number(r.amount || 0), 0);
     const totalSupplierCost = Number(caseAgg._sum.supplierCost ?? 0);
@@ -277,7 +281,7 @@ export class ReportsController {
       grossProfit: netRevenue - totalSupplierCost,
       totalCases: caseAgg._count.id,
       confirmedCollections: totalPaid,
-      outstandingReceivables: Math.max(0, totalInvoiced - totalPaid),
+      outstandingReceivables,
       payrollCost: Number(payrollAgg._sum.netPayable ?? 0),
       commissionCost: Number(commAgg._sum.commissionAmt ?? 0),
       personalCommission,

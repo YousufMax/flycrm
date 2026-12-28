@@ -612,7 +612,7 @@ export interface CustodyStickerPdfInput {
   deliveryMethod: string;
   branchName?: string | null;
   branchCode?: string | null;
-  verifyUrl: string;
+  verifyUrl?: string;
 }
 
 export async function downloadCustodyBarcodeStickerPdf(
@@ -621,12 +621,12 @@ export async function downloadCustodyBarcodeStickerPdf(
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: [105, 148],
+    format: [105, 112],
     compress: true,
   });
 
   const pageW = 105;
-  const pageH = 148;
+  const pageH = 112;
   const margin = 8;
   const contentW = pageW - margin * 2;
 
@@ -635,7 +635,6 @@ export async function downloadCustodyBarcodeStickerPdf(
     (company.logoUrl ? await loadLogoMeta(company.logoUrl) : null) ??
     (await loadLogoMeta('/fly-foreign-logo.png')) ??
     (await loadLogoMeta('/assets/logo.jpg'));
-  const qrDataUrl = await generateBrandedQrDataUrl(input.verifyUrl, 240);
 
   doc.setFillColor(226, 19, 110);
   doc.rect(0, 0, pageW, 2.5, 'F');
@@ -649,16 +648,7 @@ export async function downloadCustodyBarcodeStickerPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.2);
   doc.setTextColor(226, 19, 110);
-  doc.text('OFFICIAL CUSTODY BARCODE', pageW - margin, 9.5, { align: 'right' });
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.8);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    `${input.branchName || company.companyName || 'Fly Foreign'}${input.branchCode ? ` (${input.branchCode})` : ''}`,
-    pageW - margin,
-    14,
-    { align: 'right' },
-  );
+  doc.text('OFFICIAL CUSTODY BARCODE', pageW - margin, 12, { align: 'right' });
 
   // Scannable Barcode Box
   doc.setFillColor(248, 250, 252);
@@ -705,18 +695,6 @@ export async function downloadCustodyBarcodeStickerPdf(
     y += 7;
   });
 
-  // Framed QR + Footer
-  if (qrDataUrl) {
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(226, 232, 240);
-    doc.roundedRect((pageW - 30) / 2, 102, 30, 34, 2.5, 2.5, 'FD');
-    doc.addImage(qrDataUrl, 'PNG', (pageW - 24) / 2, 104.5, 24, 24);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(6);
-    doc.setTextColor(15, 23, 42);
-    doc.text('SCAN TO VERIFY', pageW / 2, 133, { align: 'center' });
-  }
-
   // Watermark
   if (logoMeta) {
     doc.saveGraphicsState();
@@ -747,9 +725,180 @@ export async function downloadCustodyBarcodeStickerPdf(
   doc.text(
     `${company.companyName || 'Fly Foreign'} • Recorded ${new Date().toLocaleDateString('en-GB')}`,
     pageW / 2,
-    142.5,
+    105.5,
     { align: 'center' },
   );
 
   doc.save(`${input.barcodeCode}-Custody-Barcode-Sticker.pdf`);
+}
+
+export interface ClientIdCardPdfInput {
+  customerName: string;
+  customerCode: string;
+  barcodeCode: string;
+  phone: string;
+  passportNumber?: string | null;
+  photoUrl?: string | null;
+}
+
+async function loadCircularPhotoDataUrl(url: string): Promise<string | null> {
+  if (typeof window === 'undefined' || !url) return null;
+  try {
+    const res = await fetch(url, { credentials: 'include' });
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      return await new Promise<string | null>((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            const size = 240;
+            const canvas = document.createElement('canvas');
+            canvas.width = size;
+            canvas.height = size;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return resolve(null);
+
+            ctx.clearRect(0, 0, size, size);
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(size / 2, size / 2, size / 2 - 6, 0, Math.PI * 2);
+            ctx.closePath();
+            ctx.clip();
+
+            const scale = Math.max(size / img.naturalWidth, size / img.naturalHeight);
+            const dw = img.naturalWidth * scale;
+            const dh = img.naturalHeight * scale;
+            ctx.drawImage(img, (size - dw) / 2, (size - dh) / 2, dw, dh);
+            ctx.restore();
+
+            ctx.strokeStyle = '#E2136E';
+            ctx.lineWidth = 6;
+            ctx.beginPath();
+            ctx.arc(size / 2, size / 2, size / 2 - 4, 0, Math.PI * 2);
+            ctx.stroke();
+
+            resolve(canvas.toDataURL('image/png'));
+          } catch {
+            resolve(null);
+          }
+        };
+        img.onerror = () => resolve(null);
+        img.src = objUrl;
+      });
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Downloads a compact, clean Client Identification Card PDF (NO QR code):
+ * Client Photo, Name, Customer ID, Scannable Barcode, Phone Number, and Passport Number.
+ */
+export async function downloadClientIdCardPdf(input: ClientIdCardPdfInput) {
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: [160, 74],
+    compress: true,
+  });
+
+  const pageW = 160;
+  const margin = 10;
+  const company = getCompanySettingsSnapshot();
+  const companyTitle = (company.companyName || 'FLY FOREIGN').toUpperCase();
+  const photoDataUrl = input.photoUrl
+    ? await loadCircularPhotoDataUrl(input.photoUrl)
+    : null;
+
+  // Top Corporate Pink Accent Bar
+  doc.setFillColor(226, 19, 110);
+  doc.rect(0, 0, pageW, 2.5, 'F');
+
+  // Client Photo (or clean initials circle)
+  const photoSize = 24;
+  const photoX = margin;
+  const photoY = 12;
+  if (photoDataUrl) {
+    doc.addImage(photoDataUrl, 'PNG', photoX, photoY, photoSize, photoSize);
+  } else {
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(226, 19, 110);
+    doc.setLineWidth(0.7);
+    doc.circle(photoX + photoSize / 2, photoY + photoSize / 2, photoSize / 2, 'FD');
+    const initials = input.customerName
+      .replace(/^(Mr\.|Ms\.|Mrs\.|Miss\.|Dr\.)\s*/i, '')
+      .trim()
+      .slice(0, 2)
+      .toUpperCase();
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(12);
+    doc.setTextColor(71, 85, 105);
+    doc.text(initials || 'CL', photoX + photoSize / 2, photoY + photoSize / 2 + 4, {
+      align: 'center',
+    });
+  }
+
+  // Center-Left: Company Header + Client Name + Customer ID
+  const infoX = photoX + photoSize + 6;
+  const infoMaxW = 64;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(226, 19, 110);
+  const titleLines = doc.splitTextToSize(
+    `${companyTitle} — CUSTOMER IDENTIFICATION CARD`,
+    infoMaxW,
+  );
+  doc.text(titleLines, infoX, 16);
+
+  const nameY = 16 + titleLines.length * 3.8 + 3;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(13.5);
+  doc.setTextColor(15, 23, 42);
+  const nameLine = doc.splitTextToSize(input.customerName, infoMaxW)[0] ?? input.customerName;
+  doc.text(nameLine, infoX, nameY);
+
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`Customer ID: ${input.customerCode}`, infoX, nameY + 5.8);
+
+  // Right: Scannable Code-39 Barcode + Barcode Code
+  const bcW = 48;
+  const bcX = pageW - margin - bcW;
+  const barcodeVal = input.barcodeCode || input.customerCode;
+  drawVectorCode39Barcode(doc, barcodeVal, bcX, 14, bcW, 14);
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(barcodeVal, bcX + bcW / 2, 32.5, { align: 'center' });
+
+  // Horizontal Divider
+  doc.setDrawColor(226, 232, 240);
+  doc.setLineWidth(0.35);
+  doc.line(margin, 44, pageW - margin, 44);
+
+  // Bottom Row: Phone Number & Passport Number
+  const rowY = 54.5;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Phone:', margin, rowY);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  doc.text(input.phone || '—', margin + 13.5, rowY);
+
+  const passX = pageW / 2 + 4;
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(100, 116, 139);
+  doc.text('Passport:', passX, rowY);
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(15, 23, 42);
+  doc.text(input.passportNumber?.trim() || 'Not Provided', passX + 17.5, rowY);
+
+  doc.save(`${input.customerCode}-Client-ID-Card.pdf`);
 }

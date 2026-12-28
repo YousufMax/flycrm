@@ -1287,7 +1287,7 @@ export default function OnboardingPage() {
           </Stepper>
         </div>
 
-        <form onSubmit={handleFinalSubmit} className="px-6 py-8 sm:px-10">
+        <form onSubmit={handleFinalSubmit} className="hide-input-placeholders px-6 py-8 sm:px-10">
             {/* STEP 1: PERSONAL INFORMATION */}
             {step === 1 && (
               <div className="space-y-6">

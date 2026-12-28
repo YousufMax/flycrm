@@ -82,9 +82,13 @@ export function formatDisplayPhone(
   if (!dialDigits) return digits;
   const normalizedDial = `+${dialDigits}`;
 
+  let localDigits = digits;
   if (digits.startsWith(dialDigits) && digits.length >= dialDigits.length + 6) {
-    const localPart = digits.slice(dialDigits.length);
-    return `${normalizedDial} ${localPart}`;
+    localDigits = digits.slice(dialDigits.length);
   }
-  return `${normalizedDial} ${digits}`;
+  // Strip national trunk leading zero for E.164 international dialing (except Italy +39)
+  if (dialDigits !== '39' && localDigits.startsWith('0') && localDigits.length >= 8) {
+    localDigits = localDigits.replace(/^0+/, '');
+  }
+  return `${normalizedDial} ${localDigits}`;
 }

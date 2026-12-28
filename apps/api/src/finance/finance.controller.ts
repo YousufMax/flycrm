@@ -1098,11 +1098,15 @@ export class FinanceController {
         },
         select: {
           id: true,
+          userId: true,
           fullName: true,
           employeeCode: true,
           position: true,
           branchId: true,
           joiningDate: true,
+          isActive: true,
+          contractStatus: true,
+          resignedAt: true,
         },
       }),
       this.prisma.branch.findMany({
@@ -1111,15 +1115,31 @@ export class FinanceController {
       }),
       this.getPayrollScheduleConfig(req.user.tenantId),
     ]);
+    const empUserIds = employees.map((e) => e.userId).filter(Boolean);
+    const empUsers =
+      empUserIds.length > 0
+        ? await this.prisma.user.findMany({
+            where: { id: { in: empUserIds } },
+            select: { id: true, isActive: true, deletedAt: true },
+          })
+        : [];
+    const empUserMap = new Map(empUsers.map((u) => [u.id, u]));
     const branchMap = new Map(branches.map((b) => [b.id, b]));
     const empMap = new Map(
-      employees.map((e) => [
-        e.id,
-        {
-          ...e,
-          branch: e.branchId ? branchMap.get(e.branchId) ?? null : null,
-        },
-      ]),
+      employees.map((e) => {
+        const u = empUserMap.get(e.userId);
+        const isDeleted = Boolean(u?.deletedAt);
+        const effectivelyActive = Boolean(e.isActive && (!u || (u.isActive && !u.deletedAt)));
+        return [
+          e.id,
+          {
+            ...e,
+            isActive: effectivelyActive,
+            isDeleted,
+            branch: e.branchId ? branchMap.get(e.branchId) ?? null : null,
+          },
+        ];
+      }),
     );
     return runs
       .map((r) => {
@@ -1303,9 +1323,13 @@ export class FinanceController {
       Date.UTC(yr, mo, 0, 23, 59, 59, 999),
     );
 
-    const [allEmployees, scheduleCfg, attendanceRows] = await Promise.all([
+    const [allEmployees, activeUsers, scheduleCfg, attendanceRows] = await Promise.all([
       this.prisma.employeeProfile.findMany({
         where: { tenantId: req.user.tenantId, isActive: true },
+      }),
+      this.prisma.user.findMany({
+        where: { tenantId: req.user.tenantId, isActive: true, deletedAt: null },
+        select: { id: true },
       }),
       this.getPayrollScheduleConfig(req.user.tenantId),
       this.prisma.attendanceRecord.findMany({
@@ -1317,8 +1341,9 @@ export class FinanceController {
       }),
     ]);
 
-    const employees = allEmployees.filter((emp) =>
-      isEmployeeEligibleForPayrollMonth(emp, month),
+    const activeUserIdSet = new Set(activeUsers.map((u) => u.id));
+    const employees = allEmployees.filter(
+      (emp) => activeUserIdSet.has(emp.userId) && isEmployeeEligibleForPayrollMonth(emp, month),
     );
 
     const attMap = new Map<
@@ -1361,34 +1386,46 @@ export class FinanceController {
     if (lockedRun) {
       const existingItems = await this.prisma.payrollItem.findMany({
         where: { payrollRunId: lockedRun.id },
-        select: { employeeId: true },
+        select: { id: true, employeeId: true, policySnapshot: true },
       });
+      const eligibleIds = new Set(employees.map((e) => e.id));
+      const staleUnpaidIds = existingItems
+        .filter((i) => {
+          const snap = (i.policySnapshot ?? {}) as Record<string, unknown>;
+          return snap.payoutStatus !== 'PAID' && !eligibleIds.has(i.employeeId);
+        })
+        .map((i) => i.id);
       const alreadyInSheet = new Set(existingItems.map((i) => i.employeeId));
       const missing = employees.filter((e) => !alreadyInSheet.has(e.id));
 
-      if (missing.length === 0) {
+      if (missing.length === 0 && staleUnpaidIds.length === 0) {
         const run = await this.prisma.payrollRun.findUnique({
           where: { id: lockedRun.id },
           include: { items: true },
         });
-        return { ...run, alreadyApproved: true, addedCount: 0 };
+        return { ...run, alreadyApproved: true, addedCount: 0, removedCount: 0 };
       }
 
       const payloads = missing.map((emp) => buildPayload(emp));
-      const addedNet = payloads.reduce(
-        (sum, p) => sum.add(p.netPayable),
-        new Prisma.Decimal(0),
-      );
 
       const updated = await this.prisma.$transaction(async (tx) => {
+        if (staleUnpaidIds.length > 0) {
+          await tx.payrollItem.deleteMany({
+            where: { id: { in: staleUnpaidIds } },
+          });
+        }
         for (const payload of payloads) {
           await tx.payrollItem.create({
             data: { payrollRunId: lockedRun.id, ...payload },
           });
         }
+        const agg = await tx.payrollItem.aggregate({
+          where: { payrollRunId: lockedRun.id },
+          _sum: { netPayable: true },
+        });
         await tx.payrollRun.update({
           where: { id: lockedRun.id },
-          data: { totalNetPay: lockedRun.totalNetPay.add(addedNet) },
+          data: { totalNetPay: agg._sum.netPayable ?? new Prisma.Decimal(0) },
         });
         return tx.payrollRun.findUnique({
           where: { id: lockedRun.id },
@@ -1400,6 +1437,7 @@ export class FinanceController {
         ...updated,
         alreadyApproved: true,
         addedCount: payloads.length,
+        removedCount: staleUnpaidIds.length,
       };
     }
 
@@ -1523,11 +1561,33 @@ export class FinanceController {
           };
         }
 
+        // Guard: never allow salary disbursement to an inactive, resigned, or soft-deleted employee.
+        const empProfile = await tx.employeeProfile.findUnique({
+          where: { id: freshItem.employeeId },
+          select: { id: true, userId: true, isActive: true, contractStatus: true },
+        });
+        const empUser = empProfile
+          ? await tx.user.findUnique({
+              where: { id: empProfile.userId },
+              select: { id: true, isActive: true, deletedAt: true },
+            })
+          : null;
+        if (
+          !empProfile ||
+          !empProfile.isActive ||
+          (empUser && (!empUser.isActive || empUser.deletedAt != null))
+        ) {
+          throw new BadRequestException(
+            'Cannot pay salary: this employee is inactive, resigned, or deleted.',
+          );
+        }
+
         const originalNet = freshItem.netPayable;
         const effectiveNet = requestedAmount ?? originalNet;
         const delta = effectiveNet.sub(originalNet);
         const wasAdjusted = !delta.isZero();
 
+        let nextBasicSalary = freshItem.basicSalary;
         let nextPerformanceAllowance = freshItem.performanceAllowance;
         let nextAdvanceDeduction = freshItem.advanceDeduction;
         let nextCustomBonus = new Prisma.Decimal(Number(freshSnap.customBonus ?? 0) || 0);
@@ -1541,7 +1601,13 @@ export class FinanceController {
             ? freshSnap.customDeductionTitle
             : null;
 
-        if (delta.gt(0)) {
+        const isCleanBasicSalary =
+          nextPerformanceAllowance.isZero() && nextAdvanceDeduction.isZero();
+
+        if (wasAdjusted && isCleanBasicSalary) {
+          // Keep clean basic-only payslip reconciled: Basic = Net Payable = Actual Paid Amount
+          nextBasicSalary = effectiveNet;
+        } else if (delta.gt(0)) {
           nextPerformanceAllowance = nextPerformanceAllowance.add(delta);
           nextCustomBonus = nextCustomBonus.add(delta);
           nextCustomBonusTitle = nextCustomBonusTitle
@@ -1570,6 +1636,7 @@ export class FinanceController {
           paidAmount: effectiveNet.toFixed(2),
           ...(wasAdjusted
             ? {
+                originalBasicSalary: freshItem.basicSalary.toFixed(2),
                 originalNetPayable: originalNet.toFixed(2),
                 amountAdjusted: true,
                 customBonus: nextCustomBonus.toFixed(2),
@@ -1583,6 +1650,7 @@ export class FinanceController {
         const saved = await tx.payrollItem.update({
           where: { id: freshItem.id },
           data: {
+            basicSalary: nextBasicSalary,
             performanceAllowance: nextPerformanceAllowance,
             advanceDeduction: nextAdvanceDeduction,
             netPayable: effectiveNet,
@@ -1616,6 +1684,12 @@ export class FinanceController {
       where: { id: item.employeeId },
       select: { id: true, fullName: true, employeeCode: true, position: true, branchId: true },
     });
+    const empBranch = emp?.branchId
+      ? await this.prisma.branch.findUnique({
+          where: { id: emp.branchId },
+          select: { code: true },
+        })
+      : null;
 
     // Auto-post balanced Double-Entry GL Expense for first-time payout using actual paid amount
     const netAmt = Number(paidNetAmount ?? 0);
@@ -1646,10 +1720,11 @@ export class FinanceController {
           },
         }),
       ]);
+      const branchTag = empBranch?.code ? ` [${empBranch.code}]` : '';
       await this.financeService.postJournalEntry(req.user.tenantId, req.user.userId, {
         companyId,
         entryDate: paidAtIso.slice(0, 10),
-        description: `[EXPENSE] Staff Salary Payout (For ${item.payrollRun.periodMonth}) — ${emp?.fullName ?? 'Employee'} [${method}]${!paidNetAmount.equals(originalNetAmount) ? ` (Adjusted from ${originalNetAmount.toFixed(2)})` : ''}`,
+        description: `[EXPENSE]${branchTag} Staff Salary Payout (For ${item.payrollRun.periodMonth}) — ${emp?.fullName ?? 'Employee'} [${method}]${!paidNetAmount.equals(originalNetAmount) ? ` (Adjusted from ${originalNetAmount.toFixed(2)})` : ''}`,
         lines: [
           { accountId: salAcc.id, debit: netAmt.toFixed(2), credit: '0' },
           { accountId: cashAcc.id, debit: '0', credit: netAmt.toFixed(2) },
@@ -1693,7 +1768,7 @@ export class FinanceController {
       ownEmpProfileId = ep?.id ?? scope.ownUserIdOnly;
     }
 
-      const [list, employees] = await Promise.all([
+    const [list, employees, branches] = await Promise.all([
       this.prisma.commissionSnapshot.findMany({
         where: {
           tenantId: req.user.tenantId,
@@ -1706,6 +1781,12 @@ export class FinanceController {
         include: {
           serviceCase: {
             include: {
+              customer: {
+                select: {
+                  fullName: true,
+                  customerCode: true,
+                },
+              },
               invoices: {
                 where: { isCancelled: false },
                 select: { status: true },
@@ -1723,10 +1804,23 @@ export class FinanceController {
           fullName: true,
           employeeCode: true,
           position: true,
+          branchId: true,
+        },
+      }),
+      this.prisma.branch.findMany({
+        where: { tenantId: req.user.tenantId },
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          address: true,
+          city: true,
+          country: true,
         },
       }),
     ]);
     const empMap = new Map(employees.map((e) => [e.id, e]));
+    const branchMap = new Map(branches.map((b) => [b.id, b]));
     return list
       .filter((c) => {
         const invs = c.serviceCase?.invoices ?? [];
@@ -1734,10 +1828,16 @@ export class FinanceController {
           invs.length > 0 && invs.every((i) => i.status === 'REFUNDED');
         return !(allRefunded && c.status !== 'SETTLED');
       })
-      .map((c) => ({
-        ...c,
-        employee: empMap.get(c.beneficiaryId) ?? null,
-      }));
+      .map((c) => {
+        const emp = empMap.get(c.beneficiaryId) ?? null;
+        const resolvedBranchId = c.serviceCase?.branchId ?? emp?.branchId ?? null;
+        const branch = resolvedBranchId ? branchMap.get(resolvedBranchId) ?? null : null;
+        return {
+          ...c,
+          employee: emp,
+          branch,
+        };
+      });
   }
 
   @Patch('commissions/:id/settle')

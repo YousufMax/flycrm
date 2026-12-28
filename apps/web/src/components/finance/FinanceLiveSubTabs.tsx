@@ -40,6 +40,8 @@ import {
 } from '@/components/finance/CorporatePayslipModal';
 import { PermissionAction } from '@fly-foreign/shared';
 import { usePermissions } from '@/lib/permissions';
+import { useCompanySettings } from '@/lib/company-settings';
+import { downloadCommissionSlipPdf } from '@/lib/commission-slip-pdf';
 import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
 
 const API_BASE =
@@ -1106,6 +1108,9 @@ interface PayrollRunRow {
       employeeCode: string;
       position?: string | null;
       branchId?: string | null;
+      isActive?: boolean;
+      isDeleted?: boolean;
+      contractStatus?: string | null;
       branch?: { id?: string; name?: string; code?: string; address?: string } | null;
     } | null;
   }>;
@@ -1689,7 +1694,7 @@ export function PayrollGeneratorPanel({
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">Generate Payroll Sheet</h3>
                 <p className="mt-0.5 text-[11px] text-slate-500">
-                  Create monthly salary sheet with optional bonus or deduction.
+                  Create monthly salary sheet for all active employees.
                 </p>
               </div>
               <button
@@ -1712,56 +1717,6 @@ export function PayrollGeneratorPanel({
                 onChange={(e) => setPeriodMonth(e.target.value)}
                 className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-semibold"
               />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  Bonus Title (Optional)
-                </label>
-                <input
-                  value={customBonusTitle}
-                  onChange={(e) => setCustomBonusTitle(e.target.value)}
-                  placeholder="e.g. Eid Bonus"
-                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  Bonus per Staff (added to every staff salary)
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  value={customBonus}
-                  placeholder="0.00"
-                  onChange={(e) => setCustomBonus(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  Deduction Title (Optional)
-                </label>
-                <input
-                  value={customDeductionTitle}
-                  onChange={(e) => setCustomDeductionTitle(e.target.value)}
-                  placeholder="e.g. Advance"
-                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
-                  Deduction Amount
-                </label>
-                <input
-                  type="number"
-                  min="0"
-                  value={customDeduction}
-                  placeholder="0.00"
-                  onChange={(e) => setCustomDeduction(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
-                />
-              </div>
             </div>
             <label className="flex cursor-pointer items-center gap-2 rounded-xl bg-slate-50 p-3 font-semibold text-slate-700">
               <input
@@ -1934,15 +1889,18 @@ export function PayrollGeneratorPanel({
                       <span className="text-[10.5px] text-slate-400">
                         ({it.employee?.employeeCode})
                       </span>
+                      {(it.employee?.isDeleted || it.employee?.isActive === false) && (
+                        <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[9.5px] font-bold text-slate-600">
+                          {it.employee?.isDeleted ? 'Deleted Account' : 'Former Staff'}
+                        </span>
+                      )}
                     </div>
                     <span className="font-extrabold tabular-nums text-[#E2136E]">
                       {Number(it.netPayable).toLocaleString()}
                     </span>
                   </div>
-                  <div className="grid grid-cols-3 gap-2 text-[11px] text-slate-600 tabular-nums">
-                    <div>Basic: {Number(it.basicSalary).toLocaleString()}</div>
-                    <div className="text-emerald-700">+{Number(it.performanceAllowance).toLocaleString()}</div>
-                    <div className="text-rose-600">-{Number(it.advanceDeduction).toLocaleString()}</div>
+                  <div className="text-[11px] text-slate-600 tabular-nums">
+                    Basic Salary: {Number(it.basicSalary).toLocaleString()}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {isPaid ? (
@@ -1992,8 +1950,6 @@ export function PayrollGeneratorPanel({
                   <tr>
                     <th className="px-4 py-2 font-semibold">Employee</th>
                     <th className="px-4 py-2 text-right font-semibold">Basic</th>
-                    <th className="px-4 py-2 text-right font-semibold">Allowances &amp; Bonus</th>
-                    <th className="px-4 py-2 text-right font-semibold">Deduction</th>
                     <th className="px-4 py-2 text-right font-semibold">Net Payable</th>
                     <th className="px-4 py-2 text-right font-semibold">Actions</th>
                   </tr>
@@ -2012,6 +1968,11 @@ export function PayrollGeneratorPanel({
                           <span className="text-[10.5px] text-slate-400">
                             ({it.employee?.employeeCode})
                           </span>
+                          {(it.employee?.isDeleted || it.employee?.isActive === false) && (
+                            <span className="ml-1.5 rounded bg-slate-200 px-1.5 py-0.5 text-[9.5px] font-bold text-slate-600">
+                              {it.employee?.isDeleted ? 'Deleted Account' : 'Former Staff'}
+                            </span>
+                          )}
                           {snap.isProRata === true && (
                             <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-800">
                               Pro-Rata ({String(snap.workedDays ?? '')}/{String(snap.daysInMonth ?? '')}d)
@@ -2029,12 +1990,6 @@ export function PayrollGeneratorPanel({
                       </td>
                       <td className="px-4 py-2 text-right tabular-nums">
                         {Number(it.basicSalary).toLocaleString()}
-                      </td>
-                      <td className="px-4 py-2 text-right tabular-nums text-emerald-700">
-                        +{Number(it.performanceAllowance).toLocaleString()}
-                      </td>
-                      <td className="px-4 py-2 text-right tabular-nums text-rose-600">
-                        -{Number(it.advanceDeduction).toLocaleString()}
                       </td>
                       <td className="px-4 py-2 text-right font-bold tabular-nums text-slate-900">
                         {Number(it.netPayable).toLocaleString()}
@@ -2229,10 +2184,30 @@ interface CommissionRow {
   id: string;
   baseAmount: string;
   commissionAmt: string;
+  ruleType?: string | null;
+  rateOrAmount?: string | null;
   status: string;
   createdAt: string;
-  employee?: { id: string; fullName: string; employeeCode: string } | null;
-  serviceCase?: { caseCode: string; category: string; destination?: string | null } | null;
+  employee?: {
+    id: string;
+    fullName: string;
+    employeeCode: string;
+    position?: string | null;
+  } | null;
+  serviceCase?: {
+    caseCode: string;
+    category: string;
+    destination?: string | null;
+    customer?: { fullName: string; customerCode: string } | null;
+  } | null;
+  branch?: {
+    id: string;
+    name: string;
+    code: string;
+    address?: string | null;
+    city?: string | null;
+    country?: string | null;
+  } | null;
 }
 
 export function CommissionEnginePanel({
@@ -2242,12 +2217,70 @@ export function CommissionEnginePanel({
   onNotice: (m: string) => void;
   onError: (m: string) => void;
 }) {
+  const { settings: company } = useCompanySettings();
   const [commissions, setCommissions] = useState<CommissionRow[]>([]);
   const [printOpen, setPrintOpen] = useState(false);
+  const [slipTarget, setSlipTarget] = useState<CommissionRow | null>(null);
+  const [downloadingSlip, setDownloadingSlip] = useState(false);
   const [confirmSettle, setConfirmSettle] = useState<CommissionRow | null>(null);
   const [commMethod, setCommMethod] = useState('CASH');
   const [commSearch, setCommSearch] = useState('');
   const [commFilter, setCommFilter] = useState<'ALL' | 'APPROVED' | 'SETTLED'>('ALL');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSlipTarget(null);
+        setPrintOpen(false);
+        setConfirmSettle(null);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
+  const buildSlipNumber = (c: CommissionRow) =>
+    `FF-COM-${c.id.slice(0, 8).toUpperCase()}`;
+
+  const handleDownloadSlipPdf = async (c: CommissionRow) => {
+    setDownloadingSlip(true);
+    try {
+      const slipNumber = buildSlipNumber(c);
+      const baseAmt = Number(c.baseAmount || 0);
+      const commAmt = Number(c.commissionAmt || 0);
+      const computedPct = baseAmt > 0 ? ((commAmt / baseAmt) * 100).toFixed(1) : null;
+      const ruleLabel = c.ruleType
+        ? `${humanizeStatusLabel(c.ruleType)}${c.rateOrAmount ? ` (${c.rateOrAmount})` : ''}`
+        : computedPct
+          ? `${computedPct}%`
+          : 'Standard';
+      await downloadCommissionSlipPdf({
+        slipNumber,
+        employeeName: c.employee?.fullName ?? 'Employee',
+        employeeCode: c.employee?.employeeCode ?? '—',
+        position: c.employee?.position ?? 'Staff',
+        caseCode: c.serviceCase?.caseCode ?? '—',
+        serviceCategory: humanizeStatusLabel(c.serviceCase?.category),
+        customerName: c.serviceCase?.customer?.fullName ?? null,
+        customerCode: c.serviceCase?.customer?.customerCode ?? null,
+        baseAmount: baseAmt,
+        commissionAmount: commAmt,
+        ruleLabel,
+        status: c.status,
+        issuedAt: new Date(c.createdAt).toLocaleDateString('en-GB', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        }),
+        branchName: c.branch?.name ?? null,
+        branchCode: c.branch?.code ?? null,
+        branchAddress: c.branch?.address ?? null,
+        branchCity: c.branch?.city ?? null,
+      });
+    } finally {
+      setDownloadingSlip(false);
+    }
+  };
 
   const loadCommissions = useCallback(async () => {
     const res = await fetch(`${API_BASE}/finance/commissions`, {
@@ -2403,19 +2436,28 @@ export function CommissionEnginePanel({
                     Comm: {Number(c.commissionAmt).toLocaleString()}
                   </span>
                 </div>
-                {c.status === 'SETTLED' ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> Paid Out
-                  </span>
-                ) : (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={() => setConfirmSettle(c)}
-                    className="inline-flex h-8 w-full items-center justify-center gap-1 rounded-lg bg-[#E2136E] px-3 text-[11px] font-semibold text-white hover:bg-[#c8105f]"
+                    onClick={() => setSlipTarget(c)}
+                    className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg border border-slate-200 bg-white px-3 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
                   >
-                    <Coins className="h-3.5 w-3.5" /> Settle / Pay Out
+                    <FileText className="h-3.5 w-3.5" /> Slip Details
                   </button>
-                )}
+                  {c.status === 'SETTLED' ? (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
+                      <CheckCircle2 className="h-3.5 w-3.5" /> Paid Out
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmSettle(c)}
+                      className="inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg bg-[#E2136E] px-3 text-[11px] font-semibold text-white hover:bg-[#c8105f]"
+                    >
+                      <Coins className="h-3.5 w-3.5" /> Settle / Pay Out
+                    </button>
+                  )}
+                </div>
               </div>
             ))
           )}
@@ -2473,19 +2515,28 @@ export function CommissionEnginePanel({
                     </span>
                   </td>
                   <td className="px-4 py-3 text-right">
-                    {c.status === 'SETTLED' ? (
-                      <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-emerald-600">
-                        <CheckCircle2 className="h-3.5 w-3.5" /> Paid Out
-                      </span>
-                    ) : (
+                    <div className="inline-flex items-center justify-end gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setConfirmSettle(c)}
-                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-[#E2136E] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#c8105f]"
+                        onClick={() => setSlipTarget(c)}
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
                       >
-                        <Coins className="h-3 w-3" /> Settle / Pay Out
+                        <FileText className="h-3 w-3" /> Commission Slip
                       </button>
-                    )}
+                      {c.status === 'SETTLED' ? (
+                        <span className="inline-flex items-center gap-1 whitespace-nowrap text-[11px] font-semibold text-emerald-600">
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Paid Out
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmSettle(c)}
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg bg-[#E2136E] px-3 py-1 text-[11px] font-semibold text-white hover:bg-[#c8105f]"
+                        >
+                          <Coins className="h-3 w-3" /> Settle / Pay Out
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               ))
@@ -2500,7 +2551,7 @@ export function CommissionEnginePanel({
             <div className="mb-4 flex items-center justify-between border-b border-slate-200 pb-3">
               <div>
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
-                  Fly Foreign International • Commission Statement
+                  {company.companyName || 'Fly Foreign'} • Commission Statement
                 </div>
                 <h3 className="text-lg font-extrabold text-slate-900">
                   Earned: {(unpaidTotal + settledTotal).toLocaleString()} • Settled: 
@@ -2560,6 +2611,145 @@ export function CommissionEnginePanel({
               >
                 <Printer className="h-3.5 w-3.5" /> Print / Save PDF
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Commission Slip Details Modal with Download PDF */}
+      {slipTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setSlipTarget(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl text-xs"
+          >
+            <div className="h-1.5 w-full bg-[#E2136E]" />
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 px-6 py-4">
+              <div>
+                <div className="text-[10.5px] font-extrabold uppercase tracking-wider text-[#E2136E]">
+                  {company.companyName || 'Fly Foreign'} • Commission Slip Details
+                </div>
+                <h3 className="mt-0.5 text-base font-extrabold text-slate-900">
+                  {buildSlipNumber(slipTarget)}
+                </h3>
+                <p className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
+                  <Building2 className="h-3.5 w-3.5 text-[#E2136E]" />
+                  {slipTarget.branch
+                    ? `${slipTarget.branch.name} (${slipTarget.branch.code})${
+                        slipTarget.branch.address ? ` — ${slipTarget.branch.address}` : ''
+                      }`
+                    : 'Branch Not Assigned'}
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close"
+                onClick={() => setSlipTarget(null)}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-4 p-6">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
+                    Employee / Beneficiary
+                  </div>
+                  <div className="mt-1 text-sm font-extrabold text-slate-900">
+                    {slipTarget.employee?.fullName ?? 'Employee'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-600">
+                    ID: <span className="font-mono font-semibold">{slipTarget.employee?.employeeCode ?? '—'}</span>
+                    {slipTarget.employee?.position ? ` • ${slipTarget.employee.position}` : ''}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#E2136E]">
+                    Service File &amp; Client
+                  </div>
+                  <div className="mt-1 font-mono text-sm font-extrabold text-slate-900">
+                    {slipTarget.serviceCase?.caseCode ?? '—'}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-600">
+                    {humanizeStatusLabel(slipTarget.serviceCase?.category)}
+                    {slipTarget.serviceCase?.customer?.fullName
+                      ? ` • ${slipTarget.serviceCase.customer.fullName}`
+                      : ''}
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3 rounded-xl border border-slate-200 bg-white p-4">
+                <div>
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+                    Base Amount
+                  </div>
+                  <div className="mt-1 text-base font-extrabold tabular-nums text-slate-800">
+                    {Number(slipTarget.baseAmount || 0).toLocaleString()}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+                    Commission
+                  </div>
+                  <div className="mt-1 text-base font-extrabold tabular-nums text-emerald-600">
+                    {Number(slipTarget.commissionAmt || 0).toLocaleString()}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
+                    Status
+                  </div>
+                  <div className="mt-1">
+                    <span
+                      className={`inline-flex rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                        slipTarget.status === 'SETTLED'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : 'bg-pink-50 text-[#E2136E]'
+                      }`}
+                    >
+                      {humanizeStatusLabel(slipTarget.status)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-4">
+                <span className="text-[11px] text-slate-400">
+                  Recorded:{' '}
+                  {new Date(slipTarget.createdAt).toLocaleDateString('en-GB', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                  })}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSlipTarget(null)}
+                    className="h-9 rounded-xl border border-slate-200 px-4 font-semibold text-slate-700 hover:bg-slate-50"
+                  >
+                    Close
+                  </button>
+                  <button
+                    type="button"
+                    disabled={downloadingSlip}
+                    onClick={() => handleDownloadSlipPdf(slipTarget)}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 font-semibold text-white shadow-xs transition hover:bg-[#c8105f] disabled:opacity-60"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    {downloadingSlip ? 'Generating PDF...' : 'Download PDF'}
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </div>

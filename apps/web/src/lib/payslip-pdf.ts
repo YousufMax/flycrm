@@ -132,6 +132,17 @@ export interface CorporatePayslipPdfInput {
   paidAt?: string | null;
 }
 
+function formatSalaryMonth(periodMonth: string): string {
+  const m = String(periodMonth || '').match(/^(\d{4})-(\d{2})$/);
+  if (!m) return periodMonth || '—';
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, 1));
+  return dt.toLocaleDateString('en-US', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  });
+}
+
 export async function downloadCorporatePayslipPdf(
   slip: CorporatePayslipPdfInput,
 ) {
@@ -166,6 +177,7 @@ export async function downloadCorporatePayslipPdf(
   const grossEarnings = slip.basicSalary + slip.performanceAllowance;
   const totalDeductions = slip.advanceDeduction;
   const isPaid = slip.status === 'PAID' || slip.status === 'APPROVED';
+  const salaryMonthLabel = formatSalaryMonth(slip.periodMonth);
 
   [0, 1].forEach((idx) => {
     if (idx > 0) doc.addPage();
@@ -218,12 +230,12 @@ export async function downloadCorporatePayslipPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
   doc.setTextColor(15, 23, 42);
-  doc.text(`Official Salary Payslip — ${slip.slipNo}`, margin, 48.5);
+  doc.text(`Official Salary Payslip — ${salaryMonthLabel}`, margin, 48.5);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `Pay Period: ${slip.periodMonth}${slip.paidAt ? ` • Paid ${new Date(slip.paidAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}` : ''}`,
+    `Salary Month: ${salaryMonthLabel} (${slip.periodMonth})${slip.paidAt ? ` • Paid ${new Date(slip.paidAt).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })}` : ''}`,
     margin,
     54,
   );
@@ -279,10 +291,10 @@ export async function downloadCorporatePayslipPdf(
   doc.text(slip.slipNo, rx + 28, cardY + 13);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
-  doc.text('Pay Period:', rx, cardY + 19);
-  doc.setFont('courier', 'bold');
+  doc.text('Salary Month:', rx, cardY + 19);
+  doc.setFont('helvetica', 'bold');
   doc.setTextColor(226, 19, 110);
-  doc.text(slip.periodMonth, rx + 28, cardY + 19);
+  doc.text(salaryMonthLabel, rx + 28, cardY + 19);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
   doc.text('Method:', rx, cardY + 24);
@@ -296,15 +308,21 @@ export async function downloadCorporatePayslipPdf(
   doc.setTextColor(67, 56, 202);
   doc.text(slip.referenceNo || '—', rx + 28, cardY + 29);
 
-  // Earnings & Deductions Table
+  // Earnings & Deductions Table (show Allowance / Bonus / Deduction rows only when > 0)
   const lineItems: Array<{ label: string; type: string; amount: number; isDed?: boolean }> = [
-    { label: 'Basic Monthly Salary', type: 'Earning', amount: slip.basicSalary },
     {
-      label: 'Performance Allowance (>=60% KPI)',
-      type: 'Allowance',
-      amount: baseAllowance,
+      label: `Basic Monthly Salary (${salaryMonthLabel})`,
+      type: 'Salary',
+      amount: slip.basicSalary,
     },
   ];
+  if (baseAllowance > 0) {
+    lineItems.push({
+      label: 'Performance / Allowance',
+      type: 'Allowance',
+      amount: baseAllowance,
+    });
+  }
   if (bonusAmt > 0) {
     lineItems.push({
       label: slip.customBonusTitle || 'Special Bonus / Commission',
@@ -339,7 +357,11 @@ export async function downloadCorporatePayslipPdf(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.2);
   doc.setTextColor(100, 116, 139);
-  doc.text('DESCRIPTION OF EARNINGS & DEDUCTIONS', margin + 5, tblY + 6.5);
+  doc.text(
+    totalDeductions > 0 ? 'DESCRIPTION OF EARNINGS & DEDUCTIONS' : 'SALARY DESCRIPTION',
+    margin + 5,
+    tblY + 6.5,
+  );
   doc.text('TYPE', margin + 118, tblY + 6.5);
   doc.text('AMOUNT (BDT)', pageW - margin - 5, tblY + 6.5, { align: 'right' });
   doc.line(margin, tblY + 9.5, pageW - margin, tblY + 9.5);
@@ -397,13 +419,15 @@ export async function downloadCorporatePayslipPdf(
   );
 
   const sCardX = margin + cardW + 6;
+  const showDeductionSummary = totalDeductions > 0;
+  const sCardH = showDeductionSummary ? 34 : 26;
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
-  doc.roundedRect(sCardX, sumY, cardW, 34, 3, 3, 'FD');
+  doc.roundedRect(sCardX, sumY, cardW, sCardH, 3, 3, 'FD');
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(71, 85, 105);
-  doc.text('Gross Earnings', sCardX + 5, sumY + 8);
+  doc.text(showDeductionSummary ? 'Gross Earnings' : 'Basic Salary', sCardX + 5, sumY + 8);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(15, 23, 42);
   doc.text(
@@ -412,26 +436,30 @@ export async function downloadCorporatePayslipPdf(
     sumY + 8,
     { align: 'right' },
   );
-  doc.setFont('helvetica', 'normal');
-  doc.setTextColor(225, 29, 72);
-  doc.text('Total Deductions', sCardX + 5, sumY + 15);
-  doc.setFont('helvetica', 'bold');
-  doc.text(
-    `-BDT ${totalDeductions.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
-    pageW - margin - 5,
-    sumY + 15,
-    { align: 'right' },
-  );
+  if (showDeductionSummary) {
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(225, 29, 72);
+    doc.text('Total Deductions', sCardX + 5, sumY + 15);
+    doc.setFont('helvetica', 'bold');
+    doc.text(
+      `-BDT ${totalDeductions.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+      pageW - margin - 5,
+      sumY + 15,
+      { align: 'right' },
+    );
+  }
+  const dividerY = showDeductionSummary ? sumY + 20 : sumY + 12.5;
+  const netRowY = showDeductionSummary ? sumY + 27.5 : sumY + 20;
   doc.setDrawColor(226, 232, 240);
-  doc.line(sCardX + 5, sumY + 20, pageW - margin - 5, sumY + 20);
+  doc.line(sCardX + 5, dividerY, pageW - margin - 5, dividerY);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
   doc.setTextColor(5, 150, 105);
-  doc.text('Net Payable Disbursed', sCardX + 5, sumY + 27.5);
+  doc.text('Net Payable Disbursed', sCardX + 5, netRowY);
   doc.text(
     `BDT ${slip.netPayable.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
     pageW - margin - 5,
-    sumY + 27.5,
+    netRowY,
     { align: 'right' },
   );
 
