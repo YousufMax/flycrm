@@ -111,10 +111,11 @@
     }
   }
 
-  /* Hide placeholder watermark text inside form inputs across all pages */
+  /* Clean, readable placeholder watermark text inside form inputs */
   input::placeholder,
   textarea::placeholder {
-    color: transparent !important;
+    color: #94a3b8;
+    opacity: 1;
   }
 
   table {

@@ -1104,6 +1104,7 @@ export function EmployeeWorkspaceDashboard({
                   max={240}
                   value={breakPlannedMins}
                   onChange={(e) => setBreakPlannedMins(Number(e.target.value))}
+                  placeholder="Enter break duration in minutes (e.g. 30)"
                   className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50/70 px-3 text-xs font-semibold tabular-nums text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#E2136E]/15"
                 />
               </div>

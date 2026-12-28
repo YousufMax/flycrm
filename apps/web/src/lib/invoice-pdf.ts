@@ -128,6 +128,7 @@ export interface CorporateInvoicePdfInput {
   customerAddress: string;
   orderCode: string;
   categoryLabel: string;
+  paymentCategory?: string | null;
   destination: string;
   branchName: string;
   branchCode: string;
@@ -305,9 +306,11 @@ export async function downloadCorporateInvoicePdf(
 
     // Line-Item Table
     const tblY = 104;
+    const hasPaymentCategory = Boolean(inv.paymentCategory?.trim());
+    const tblH = hasPaymentCategory ? 30 : 25;
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
-    doc.roundedRect(margin, tblY, contentW, 25, 3, 3, 'FD');
+    doc.roundedRect(margin, tblY, contentW, tblH, 3, 3, 'FD');
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(7.2);
     doc.setTextColor(100, 116, 139);
@@ -320,11 +323,23 @@ export async function downloadCorporateInvoicePdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(9);
     doc.setTextColor(15, 23, 42);
-    doc.text(inv.categoryLabel, margin + 5, tblY + 16);
+    const primaryDesc = hasPaymentCategory
+      ? inv.paymentCategory!.trim()
+      : inv.categoryLabel;
+    doc.text(doc.splitTextToSize(primaryDesc, 86)[0] ?? primaryDesc, margin + 5, tblY + 15.5);
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(100, 116, 139);
-    doc.text(`Order Ref: ${inv.orderCode}`, margin + 5, tblY + 21);
+    if (hasPaymentCategory) {
+      doc.text(
+        `Payment Category • Service: ${inv.categoryLabel}`,
+        margin + 5,
+        tblY + 20.5,
+      );
+      doc.text(`Order Ref: ${inv.orderCode}`, margin + 5, tblY + 25.5);
+    } else {
+      doc.text(`Order Ref: ${inv.orderCode}`, margin + 5, tblY + 21);
+    }
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);

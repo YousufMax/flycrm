@@ -423,6 +423,7 @@ export class FinanceController {
                   fullName: true,
                   countryCode: true,
                   phone: true,
+                  whatsappCountryCode: true,
                   whatsappNumber: true,
                   email: true,
                   presentAddress: true,
@@ -612,6 +613,7 @@ export class FinanceController {
       currency?: string;
       exchangeRate?: string;
       referenceNo?: string;
+      paymentCategory?: string;
     },
   ) {
     return this.financeService.recordIdempotentPayment(

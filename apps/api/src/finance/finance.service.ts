@@ -205,6 +205,7 @@ export class FinanceService {
       currency?: string;
       exchangeRate?: string;
       referenceNo?: string;
+      paymentCategory?: string;
     },
   ) {
     const existingPayment = await this.prisma.payment.findUnique({
@@ -272,11 +273,43 @@ export class FinanceService {
           },
         });
 
-        if (invoice.invoiceType === 'MAIN') {
-          await tx.serviceCase.update({
+        const cleanPayCat = (input.paymentCategory ?? '').trim().slice(0, 200);
+        if (invoice.serviceCaseId && (invoice.invoiceType === 'MAIN' || cleanPayCat)) {
+          const sc = await tx.serviceCase.findUnique({
             where: { id: invoice.serviceCaseId },
-            data: { advancePayment: nextPaid },
+            select: { id: true, subCategory: true, details: true },
           });
+          if (sc) {
+            const prevDetails =
+              sc.details && typeof sc.details === 'object' && !Array.isArray(sc.details)
+                ? ({ ...(sc.details as Record<string, unknown>) })
+                : {};
+            if (cleanPayCat) {
+              const prevMap =
+                prevDetails.paymentCategories &&
+                typeof prevDetails.paymentCategories === 'object' &&
+                !Array.isArray(prevDetails.paymentCategories)
+                  ? { ...(prevDetails.paymentCategories as Record<string, string>) }
+                  : {};
+              prevMap[created.id] = cleanPayCat;
+              prevDetails.paymentCategories = prevMap;
+              if (!prevDetails.paymentCategory) {
+                prevDetails.paymentCategory = cleanPayCat;
+              }
+            }
+            await tx.serviceCase.update({
+              where: { id: sc.id },
+              data: {
+                ...(invoice.invoiceType === 'MAIN' ? { advancePayment: nextPaid } : {}),
+                ...(cleanPayCat
+                  ? {
+                      details: prevDetails as Prisma.InputJsonValue,
+                      ...(!sc.subCategory ? { subCategory: cleanPayCat.slice(0, 80) } : {}),
+                    }
+                  : {}),
+              },
+            });
+          }
         }
 
         return created;
@@ -304,7 +337,13 @@ export class FinanceService {
       action: 'PAYMENT_RECORDED',
       entityType: 'Payment',
       entityId: payment.id,
-      afterJson: { amount: payAmount.toFixed(4), method: input.method },
+      afterJson: {
+        amount: payAmount.toFixed(4),
+        method: input.method,
+        ...(input.paymentCategory?.trim()
+          ? { paymentCategory: input.paymentCategory.trim().slice(0, 200) }
+          : {}),
+      },
     });
 
     return { payment, deduplicated: false };
@@ -331,10 +370,12 @@ export class FinanceService {
       throw new NotFoundException('Verification token not found');
     }
 
-    const branch = await this.prisma.branch.findUnique({
-      where: { id: invoice.branchId },
-      select: { name: true },
-    });
+    const branch = invoice.branchId
+      ? await this.prisma.branch.findUnique({
+          where: { id: invoice.branchId },
+          select: { name: true },
+        })
+      : null;
 
     const total = invoice.totalAmount;
     const paid = invoice.paidAmount;
@@ -350,18 +391,33 @@ export class FinanceService {
       )
       .join(' ');
 
-    await this.auditService.log({
-      tenantId: invoice.tenantId,
-      actorId: undefined,
-      action: 'QR_VERIFIED',
-      entityType: 'Invoice',
-      entityId: invoice.id,
-      afterJson: {
-        source: 'PUBLIC_QR_SCANNER',
-        invoiceNumber: invoice.invoiceNumber,
-        authenticityStatus: invoice.isCancelled ? 'CANCELLED' : 'VALID',
-      },
-    });
+    try {
+      await this.auditService.log({
+        tenantId: invoice.tenantId,
+        actorId: undefined,
+        action: 'QR_VERIFIED',
+        entityType: 'Invoice',
+        entityId: invoice.id,
+        afterJson: {
+          source: 'PUBLIC_QR_SCANNER',
+          invoiceNumber: invoice.invoiceNumber,
+          authenticityStatus: invoice.isCancelled ? 'CANCELLED' : 'VALID',
+        },
+      });
+    } catch {
+      // Never block public invoice verification if audit logging fails
+    }
+
+    const scDetails =
+      invoice.serviceCase?.details &&
+      typeof invoice.serviceCase.details === 'object' &&
+      !Array.isArray(invoice.serviceCase.details)
+        ? (invoice.serviceCase.details as Record<string, unknown>)
+        : null;
+    const paymentCategory =
+      (typeof scDetails?.paymentCategory === 'string' && scDetails.paymentCategory.trim()) ||
+      invoice.serviceCase?.subCategory ||
+      null;
 
     return {
       authenticityStatus: invoice.isCancelled ? 'CANCELLED' : 'VALID',
@@ -374,6 +430,7 @@ export class FinanceService {
       customerCode: invoice.serviceCase?.customer?.customerCode ?? null,
       maskedCustomerName,
       serviceCategory: invoice.serviceCase?.category ?? null,
+      paymentCategory,
       applicationCode: invoice.serviceCase?.caseCode ?? null,
       currency: invoice.currency,
       totalAmount: total.toFixed(2),

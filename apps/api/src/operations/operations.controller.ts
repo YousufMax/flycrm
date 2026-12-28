@@ -339,6 +339,7 @@ export class OperationsController {
       applicationMode?: 'SINGLE' | 'MULTIPLE';
       createOrder?: boolean;
       orderCategory?: string;
+      paymentCategory?: string;
       orderDestination?: string;
       regularPrice?: string;
       discount?: string;
@@ -1152,6 +1153,7 @@ export class OperationsController {
       customerId: string;
       category: string;
       subCategory?: string;
+      paymentCategory?: string;
       applicationType?: string;
       destination?: string;
       priority?: string;

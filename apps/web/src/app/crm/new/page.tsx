@@ -188,6 +188,7 @@ function NewCustomerInner() {
     'SINGLE',
   );
   const [existingCategory, setExistingCategory] = useState('TOURIST_VISA');
+  const [existingPaymentCategory, setExistingPaymentCategory] = useState('');
   const [existingDestination, setExistingDestination] = useState('United Arab Emirates');
   const [existingSelectedIds, setExistingSelectedIds] = useState<string[]>([]);
 
@@ -234,6 +235,7 @@ function NewCustomerInner() {
   );
   const [applicantCount, setApplicantCount] = useState(2);
   const [orderCategory, setOrderCategory] = useState('TOURIST_VISA');
+  const [paymentCategory, setPaymentCategory] = useState('');
   const [orderDestination, setOrderDestination] = useState('United Arab Emirates');
   const [airTicket, setAirTicket] = useState<AirTicketDraft>(EMPTY_AIR_TICKET);
   const [airTicketLookup, setAirTicketLookup] = useState<AirTicketLookupState>({
@@ -896,6 +898,7 @@ function NewCustomerInner() {
           applicationMode,
           createOrder: true,
           orderCategory,
+          paymentCategory: paymentCategory.trim() || undefined,
           orderDestination:
             orderCategory === 'AIR_TICKET'
               ? `${airTicket.fromCountry} → ${airTicket.toCountry}`
@@ -1050,6 +1053,7 @@ function NewCustomerInner() {
           customerId: selectedExisting.id,
           branchId: assignedBranchId || undefined,
           category: existingCategory,
+          paymentCategory: existingPaymentCategory.trim() || undefined,
           applicationType:
             existingAppMode === 'MULTIPLE' || existingSelectedIds.length > 1
               ? 'MULTIPLE'
@@ -1529,6 +1533,22 @@ function NewCustomerInner() {
                       placeholder="Application Country"
                     />
                   </div>
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4">
+                    <Label htmlFor="existingPaymentCategory" className="mb-1.5 block text-xs font-bold text-slate-800">
+                      Payment Category
+                    </Label>
+                    <Input
+                      id="existingPaymentCategory"
+                      value={existingPaymentCategory}
+                      onChange={(e) => setExistingPaymentCategory(e.target.value)}
+                      maxLength={200}
+                      placeholder="e.g. Air Ticket, Student Visa, Tour & Tourist, International Student, Other Service"
+                      className={inputCls}
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      This text will appear directly on the customer&apos;s Invoice and Payment Receipt.
+                    </p>
+                  </div>
                   <PricingAndCommissionSection
                     value={pricingCommission}
                     onChange={setPricingCommission}
@@ -1965,6 +1985,23 @@ function NewCustomerInner() {
                     />
                   )}
 
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-5">
+                    <Label htmlFor="paymentCategory" className="mb-1.5 block text-xs font-bold text-slate-800">
+                      Payment Category
+                    </Label>
+                    <Input
+                      id="paymentCategory"
+                      value={paymentCategory}
+                      onChange={(e) => setPaymentCategory(e.target.value)}
+                      maxLength={200}
+                      placeholder="e.g. Air Ticket, Student Visa, Tour & Tourist, International Student, Other Service"
+                      className={inputCls}
+                    />
+                    <p className="mt-1.5 text-[11px] text-slate-500">
+                      Specify what the client is paying for. This will be printed on the Invoice and Payment Receipt.
+                    </p>
+                  </div>
+
                   <PricingAndCommissionSection
                     value={pricingCommission}
                     onChange={setPricingCommission}
@@ -2352,6 +2389,12 @@ function NewCustomerInner() {
                             : 'Default Branch'}
                         </strong>
                       </div>
+                      {paymentCategory.trim() && (
+                        <div>
+                          <span className="text-slate-500">Payment Category:</span>{' '}
+                          <strong className="text-[#E2136E]">{paymentCategory.trim()}</strong>
+                        </div>
+                      )}
                       <div>
                         <span className="text-slate-500">Applicants &amp; Files:</span>{' '}
                         <strong className="text-[#E2136E]">

@@ -5,8 +5,22 @@ import { useParams } from 'next/navigation';
 import { CheckCircle2, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useCompanySettings } from '@/lib/company-settings';
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+function resolveVerifyApiBase(): string {
+  const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (typeof window !== 'undefined') {
+    const isLocalHost =
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
+    // On any hosted domain (Vercel / custom domain), automatically verify via the hosted domain's /api/v1 proxy
+    if (!isLocalHost) {
+      if (configured && !configured.includes('localhost') && !configured.includes('127.0.0.1')) {
+        return configured.replace(/\/+$/, '');
+      }
+      return `${window.location.origin}/api/v1`;
+    }
+  }
+  return (configured || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
+}
 
 interface VerifyPayload {
   authenticityStatus: 'VALID' | 'CANCELLED';
@@ -19,6 +33,7 @@ interface VerifyPayload {
   customerCode: string | null;
   maskedCustomerName: string;
   serviceCategory: string | null;
+  paymentCategory?: string | null;
   applicationCode: string | null;
   currency: string;
   totalAmount: string;
@@ -38,7 +53,8 @@ export default function PublicVerifyPage() {
   useEffect(() => {
     if (!token) return;
     setLoading(true);
-    fetch(`${API_BASE}/finance/verify/${encodeURIComponent(token)}`)
+    const apiBase = resolveVerifyApiBase();
+    fetch(`${apiBase}/finance/verify/${encodeURIComponent(token)}`)
       .then(async (res) => {
         if (!res.ok) {
           throw new Error('This verification link is invalid or expired.');
@@ -129,7 +145,7 @@ export default function PublicVerifyPage() {
               <div>
                 <p className="text-slate-400">Service Category</p>
                 <p className="font-semibold text-slate-800">
-                  {data.serviceCategory ?? 'Travel & Visa Service'}
+                  {data.paymentCategory || data.serviceCategory || 'Travel & Visa Service'}
                 </p>
               </div>
               <div>

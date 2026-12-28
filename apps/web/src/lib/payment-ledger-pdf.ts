@@ -112,6 +112,7 @@ export interface PaymentLedgerPdfRow {
   dateStr: string;
   invoiceNumber: string;
   method: string;
+  paymentCategory?: string | null;
   referenceNo?: string | null;
   previousDue: number;
   paidAmount: number;
@@ -345,7 +346,7 @@ export async function downloadPaymentLedgerPdf(input: PaymentLedgerPdfInput) {
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(7.8);
         doc.setTextColor(51, 65, 85);
-        const desc = `${r.dateStr} - ${r.method === 'SUM' ? 'Summary' : r.method}${r.referenceNo ? ` (${r.referenceNo})` : ''}`;
+        const desc = `${r.dateStr} - ${r.method === 'SUM' ? 'Summary' : r.method}${r.paymentCategory ? ` • ${r.paymentCategory}` : ''}${r.referenceNo ? ` (${r.referenceNo})` : ''}`;
         doc.text(doc.splitTextToSize(desc, 68)[0] ?? '', margin + 13, ry);
 
         doc.setFont('helvetica', 'normal');

@@ -430,6 +430,7 @@ export function AirTicketPricePanel({
                   inputMode="numeric"
                   value={editOneWay}
                   onChange={(e) => setEditOneWay(e.target.value.replace(/[^\d.]/g, ''))}
+                  placeholder="Enter one-way price (e.g. 45000)"
                   className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-bold tabular-nums outline-none focus:border-[#E2136E]"
                   required
                 />
@@ -443,6 +444,7 @@ export function AirTicketPricePanel({
                   inputMode="numeric"
                   value={editReturn}
                   onChange={(e) => setEditReturn(e.target.value.replace(/[^\d.]/g, ''))}
+                  placeholder="Enter return price (e.g. 82000)"
                   className="h-10 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 text-sm font-bold tabular-nums outline-none focus:border-[#E2136E]"
                   required
                 />

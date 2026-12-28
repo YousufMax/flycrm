@@ -494,6 +494,7 @@ export class OperationsService {
       applicationMode?: 'SINGLE' | 'MULTIPLE';
       createOrder?: boolean;
       orderCategory?: string;
+      paymentCategory?: string;
       orderDestination?: string;
       regularPrice?: string;
       discount?: string;
@@ -811,6 +812,11 @@ export class OperationsService {
           }
           const profit = price.sub(cost);
 
+          const cleanPaymentCategory = (input.paymentCategory ?? '').trim().slice(0, 200);
+          if (cleanPaymentCategory) {
+            detailsJson.paymentCategory = cleanPaymentCategory;
+          }
+
           const sc = await tx.serviceCase.create({
             data: {
               tenantId,
@@ -820,6 +826,9 @@ export class OperationsService {
               orderCode,
               customerId: created.id,
               category: input.orderCategory || 'TOURIST_VISA',
+              ...(cleanPaymentCategory
+                ? { subCategory: cleanPaymentCategory.slice(0, 80) }
+                : {}),
               applicationType:
                 input.applicationMode === 'MULTIPLE' || createdApplicants.length > 1
                   ? 'MULTIPLE'
@@ -1568,6 +1577,7 @@ export class OperationsService {
       customerId: string;
       category: string;
       subCategory?: string;
+      paymentCategory?: string;
       applicationType?: string;
       destination?: string;
       priority?: string;
@@ -1694,6 +1704,13 @@ export class OperationsService {
     }
     const profit = price.sub(cost);
 
+    const cleanPaymentCategory = (input.paymentCategory ?? input.subCategory ?? '')
+      .trim()
+      .slice(0, 200);
+    if (cleanPaymentCategory) {
+      nextDetails = { ...nextDetails, paymentCategory: cleanPaymentCategory };
+    }
+
     const token = randomBytes(3).toString('hex').toUpperCase();
     const caseCode = `FF-APP-${token}`;
     const orderCode = `FF-ORD-${token}`;
@@ -1708,7 +1725,9 @@ export class OperationsService {
           orderCode,
           customerId: input.customerId,
           category: input.category,
-          subCategory: input.subCategory,
+          subCategory: cleanPaymentCategory
+            ? cleanPaymentCategory.slice(0, 80)
+            : input.subCategory,
           applicationType: input.applicationType ?? 'SINGLE',
           destination: nextDestination,
           status: 'New Application',

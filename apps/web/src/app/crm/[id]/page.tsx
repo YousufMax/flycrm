@@ -10,6 +10,7 @@ import { QrCodeImage } from '@/components/ui/QrCodeImage';
 import { downloadCustomerStatementPdf } from '@/lib/customer-statement-pdf';
 import { downloadCorporateInvoicePdf } from '@/lib/invoice-pdf';
 import { downloadPaymentLedgerPdf } from '@/lib/payment-ledger-pdf';
+import { formatDisplayPhone } from '@/lib/whatsapp';
 import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
 import { ProfessionSelect } from '@/components/crm/ProfessionSelect';
 import { SearchableNationalitySelect } from '@/components/ui/country-phone-input';
@@ -320,6 +321,7 @@ export default function CustomerProfilePage() {
   const [wsPayAmt, setWsPayAmt] = useState('0');
   const [wsPayMethod, setWsPayMethod] = useState('CASH');
   const [wsPayCustomMethod, setWsPayCustomMethod] = useState('');
+  const [wsPayCategory, setWsPayCategory] = useState('');
   const [wsPayRef, setWsPayRef] = useState('');
   const [wsPaying, setWsPaying] = useState(false);
 
@@ -339,6 +341,7 @@ export default function CustomerProfilePage() {
     setWsPayAmt(String(due));
     setWsPayMethod('CASH');
     setWsPayCustomMethod('');
+    setWsPayCategory(inv.paymentCategory ?? '');
     setWsPayRef('');
   };
 
@@ -360,6 +363,7 @@ export default function CustomerProfilePage() {
           idempotencyKey: `WS-PAY-${wsPayInv.id}-${Date.now()}`,
           method: resolvedMethod,
           amount: wsPayAmt,
+          paymentCategory: wsPayCategory.trim() || undefined,
           referenceNo: wsPayRef.trim() || undefined,
         }),
       });
@@ -639,16 +643,28 @@ export default function CustomerProfilePage() {
 
   const allInvoices = useMemo(() => {
     if (!profile) return [];
-    return profile.serviceCases.flatMap((sc) =>
-      (sc.invoices ?? []).map((inv) => ({
+    return profile.serviceCases.flatMap((sc) => {
+      const scDetails = (sc as unknown as {
+        subCategory?: string | null;
+        details?: {
+          paymentCategory?: string;
+          paymentCategories?: Record<string, string>;
+        } | null;
+      });
+      const casePayCategory =
+        scDetails.details?.paymentCategory || scDetails.subCategory || '';
+      const paymentCategoriesMap = scDetails.details?.paymentCategories ?? {};
+      return (sc.invoices ?? []).map((inv) => ({
         ...inv,
         caseCode: sc.caseCode,
         orderCode: sc.orderCode ?? sc.caseCode,
         category: sc.category,
+        paymentCategory: casePayCategory,
+        paymentCategoriesMap,
         destination: sc.destination ?? 'Global',
         companyId: (inv as unknown as { companyId?: string }).companyId ?? (sc as unknown as { companyId?: string }).companyId ?? (profile as unknown as { companyId?: string }).companyId ?? '',
-      })),
-    );
+      }));
+    });
   }, [profile]);
 
   const allPayments = useMemo(() => {
@@ -669,6 +685,7 @@ export default function CustomerProfilePage() {
       caseCode: string;
       method: string;
       amount: string;
+      paymentCategory?: string;
       referenceNo?: string | null;
       receivedAt: string;
       previousDue: number;
@@ -692,6 +709,8 @@ export default function CustomerProfilePage() {
           installmentNo: idx + 1,
           invoiceNumber: inv.invoiceNumber,
           caseCode: inv.caseCode,
+          paymentCategory:
+            inv.paymentCategoriesMap?.[pay.id] || inv.paymentCategory || undefined,
           previousDue: prevDue,
           paidNum,
           balanceAfter: balAfter,
@@ -1429,6 +1448,7 @@ export default function CustomerProfilePage() {
                 <input
                   disabled
                   value={`${editTitle ?? ''} ${`${editFirstName} ${editLastName}`.trim() || profile.fullName}`.trim()}
+                  placeholder="Client Full Name"
                   className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-bold text-slate-700"
                 />
               </div>
@@ -1467,6 +1487,7 @@ export default function CustomerProfilePage() {
                   <input
                     disabled
                     value={editNationality || '—'}
+                    placeholder="Nationality"
                     className="h-9 w-full rounded-xl border border-slate-200 px-3"
                   />
                 )}
@@ -2425,14 +2446,18 @@ export default function CustomerProfilePage() {
                           customerCode: profile.customerCode,
                           barcodeCode: profile.barcodeCode ?? inv.invoiceNumber,
                           customerName: `${profile.title ? `${profile.title} ` : ''}${profile.fullName}`,
-                          customerPhone: `${profile.countryCode ?? ''} ${profile.phone.replace(/\D/g, '')}`.trim(),
-                          customerWhatsapp: (profile.whatsappNumber ?? profile.phone).replace(/\D/g, ''),
+                          customerPhone: formatDisplayPhone(profile.phone, profile.countryCode),
+                          customerWhatsapp: formatDisplayPhone(
+                            profile.whatsappNumber ?? profile.phone,
+                            profile.whatsappCountryCode ?? profile.countryCode,
+                          ),
                           customerAddress:
                             [profile.presentAddress, profile.city, profile.districtState, profile.postalZipCode, profile.country]
                               .filter(Boolean)
                               .join(', ') || '—',
                           orderCode: inv.orderCode,
                           categoryLabel: humanizeWsEnum(inv.category),
+                          paymentCategory: inv.paymentCategory || null,
                           destination: inv.destination,
                           branchName: profile.branchName || 'Head Office',
                           branchCode: profile.branchCode || 'HQ',
@@ -2505,6 +2530,7 @@ export default function CustomerProfilePage() {
                         }),
                         invoiceNumber: r.invoiceNumber,
                         method: r.method,
+                        paymentCategory: r.paymentCategory ?? null,
                         referenceNo: r.referenceNo,
                         previousDue: r.previousDue,
                         paidAmount: r.paidNum,
@@ -2648,6 +2674,11 @@ export default function CustomerProfilePage() {
                                 • {p.invoiceNumber}
                               </span>
                             </div>
+                            {p.paymentCategory && (
+                              <div className="text-[11px] font-semibold text-[#E2136E]">
+                                {p.paymentCategory}
+                              </div>
+                            )}
                             <div className="text-[10.5px] text-slate-400">
                               {new Date(p.receivedAt).toLocaleString('en-GB')}
                               {p.referenceNo ? ` • Ref: ${p.referenceNo}` : ''}
@@ -2852,6 +2883,16 @@ export default function CustomerProfilePage() {
                   className="mt-1.5 h-9 w-full rounded-xl border border-[#E2136E] px-3"
                 />
               )}
+            </div>
+            <div>
+              <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Payment Category</label>
+              <input
+                value={wsPayCategory}
+                onChange={(e) => setWsPayCategory(e.target.value)}
+                maxLength={200}
+                placeholder="e.g. Air Ticket, Student Visa, Tour & Tourist, International Student, Other Service"
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              />
             </div>
             <div>
               <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Transaction / Reference No</label>
@@ -3482,8 +3523,11 @@ export default function CustomerProfilePage() {
                     customerCode: profile.customerCode,
                     barcodeCode: profile.barcodeCode ?? profile.customerCode,
                     customerName: `${profile.title ? `${profile.title} ` : ''}${profile.fullName}`,
-                    customerPhone: `${profile.countryCode ?? ''} ${profile.phone.replace(/\D/g, '')}`.trim(),
-                    customerWhatsapp: (profile.whatsappNumber ?? profile.phone).replace(/\D/g, ''),
+                    customerPhone: formatDisplayPhone(profile.phone, profile.countryCode),
+                    customerWhatsapp: formatDisplayPhone(
+                      profile.whatsappNumber ?? profile.phone,
+                      profile.whatsappCountryCode ?? profile.countryCode,
+                    ),
                     customerEmail: profile.email,
                     customerAddress: [profile.presentAddress, profile.city, profile.districtState, profile.postalZipCode, profile.country].filter(Boolean).join(', ') || '—',
                     branchName: profile.branchName || 'Head Office',
@@ -3588,8 +3632,8 @@ export default function CustomerProfilePage() {
                         {profile.title} {profile.fullName}
                       </div>
                       <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-600">
-                        <div>Phone: <span className="font-semibold text-slate-800">{profile.countryCode} {profile.phone.replace(/\D/g, '')}</span></div>
-                        <div>WhatsApp: <span className="font-semibold text-slate-800">{(profile.whatsappNumber ?? profile.phone).replace(/\D/g, '')}</span></div>
+                        <div>Phone: <span className="font-semibold text-slate-800">{formatDisplayPhone(profile.phone, profile.countryCode)}</span></div>
+                        <div>WhatsApp: <span className="font-semibold text-slate-800">{formatDisplayPhone(profile.whatsappNumber ?? profile.phone, profile.whatsappCountryCode ?? profile.countryCode)}</span></div>
                         <div>Address: {[profile.presentAddress, profile.city, profile.districtState, profile.postalZipCode, profile.country].filter(Boolean).join(', ') || '—'}</div>
                       </div>
                     </div>

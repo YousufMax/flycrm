@@ -2,23 +2,33 @@ import QRCode from 'qrcode';
 import { getCompanySettingsSnapshot } from './company-settings';
 
 /**
- * Generates an Apple-level, brand-colored (#E2136E -> #0f172a) scannable QR code
- * with High Error Correction ('H'), 4 corner viewfinder brackets, and a center Fly Foreign badge.
+ * Generates a high-contrast, universally scannable branded QR code
+ * with a clean 4-module white quiet zone, High Error Correction ('H'),
+ * and a compact center company badge well within the 30% recovery budget.
  */
 export async function generateBrandedQrDataUrl(
   value: string,
   sizePx = 320,
 ): Promise<string> {
+  const resolvedValue =
+    typeof window !== 'undefined'
+      ? !value
+        ? window.location.origin
+        : value.startsWith('/')
+          ? `${window.location.origin}${value}`
+          : value
+      : value || '/';
+
   if (typeof window === 'undefined' || typeof document === 'undefined') {
-    return QRCode.toDataURL(value, {
+    return QRCode.toDataURL(resolvedValue, {
       width: sizePx,
-      margin: 1,
+      margin: 4,
       errorCorrectionLevel: 'H',
-      color: { dark: '#E2136E', light: '#ffffff' },
+      color: { dark: '#0f172a', light: '#ffffff' },
     });
   }
 
-  const qr = QRCode.create(value || 'https://www.flyforeign.info', {
+  const qr = QRCode.create(resolvedValue, {
     errorCorrectionLevel: 'H',
   });
   const count = qr.modules.size;
@@ -29,33 +39,30 @@ export async function generateBrandedQrDataUrl(
   canvas.height = sizePx;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    return QRCode.toDataURL(value, {
+    return QRCode.toDataURL(resolvedValue, {
       width: sizePx,
-      margin: 1,
+      margin: 4,
       errorCorrectionLevel: 'H',
-      color: { dark: '#E2136E', light: '#ffffff' },
+      color: { dark: '#0f172a', light: '#ffffff' },
     });
   }
 
-  // White background
+  // Pure white background with standard >= 4-module quiet zone (never draw brackets inside quiet zone)
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, sizePx, sizePx);
 
-  // Outer padding for 4 corner viewfinder brackets
-  const outerPad = Math.round(sizePx * 0.085);
-  const qrArea = sizePx - outerPad * 2;
-  const cell = qrArea / count;
+  const quietModules = 4;
+  const totalModules = count + quietModules * 2;
+  const cell = sizePx / totalModules;
+  const outerPad = cell * quietModules;
+  const qrArea = cell * count;
 
-  // Brand gradient (#0f172a bottom-left -> #E2136E top-right)
-  const grad = ctx.createLinearGradient(outerPad, sizePx - outerPad, sizePx - outerPad, outerPad);
-  grad.addColorStop(0, '#0f172a');
-  grad.addColorStop(0.45, '#be123c');
-  grad.addColorStop(1, '#E2136E');
-  ctx.fillStyle = grad;
+  // High-contrast crisp dark ink so every phone camera scans instantaneously (screen & print)
+  ctx.fillStyle = '#0f172a';
 
-  // Center emblem exclusion box (small ~18% of QR area so Error Correction H scans 100% reliably)
-  const centerIdxStart = Math.floor(count * 0.39);
-  const centerIdxEnd = Math.ceil(count * 0.61);
+  // Compact center exclusion (~16% of QR modules) so Level H (30%) recovers 100% reliably
+  const centerIdxStart = Math.floor(count * 0.42);
+  const centerIdxEnd = Math.ceil(count * 0.58);
 
   for (let r = 0; r < count; r++) {
     for (let c = 0; c < count; c++) {
@@ -68,63 +75,28 @@ export async function generateBrandedQrDataUrl(
       ) {
         continue;
       }
-      const x = outerPad + c * cell;
-      const y = outerPad + r * cell;
-      ctx.fillRect(x, y, Math.ceil(cell), Math.ceil(cell));
+      const x = Math.floor(outerPad + c * cell);
+      const y = Math.floor(outerPad + r * cell);
+      const w = Math.ceil(outerPad + (c + 1) * cell) - x;
+      const h = Math.ceil(outerPad + (r + 1) * cell) - y;
+      ctx.fillRect(x, y, w, h);
     }
   }
 
-  // 4 Corner Viewfinder Brackets in #E2136E
-  const bLen = Math.round(sizePx * 0.14);
-  const bThick = Math.max(3, Math.round(sizePx * 0.022));
-  const bOff = Math.round(sizePx * 0.03);
-  ctx.strokeStyle = '#E2136E';
-  ctx.lineWidth = bThick;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  // Top-Left
-  ctx.beginPath();
-  ctx.moveTo(bOff, bOff + bLen);
-  ctx.lineTo(bOff, bOff);
-  ctx.lineTo(bOff + bLen, bOff);
-  ctx.stroke();
-
-  // Top-Right
-  ctx.beginPath();
-  ctx.moveTo(sizePx - bOff - bLen, bOff);
-  ctx.lineTo(sizePx - bOff, bOff);
-  ctx.lineTo(sizePx - bOff, bOff + bLen);
-  ctx.stroke();
-
-  // Bottom-Left
-  ctx.beginPath();
-  ctx.moveTo(bOff, sizePx - bOff - bLen);
-  ctx.lineTo(bOff, sizePx - bOff);
-  ctx.lineTo(bOff + bLen, sizePx - bOff);
-  ctx.stroke();
-
-  // Bottom-Right
-  ctx.beginPath();
-  ctx.moveTo(sizePx - bOff - bLen, sizePx - bOff);
-  ctx.lineTo(sizePx - bOff, sizePx - bOff);
-  ctx.lineTo(sizePx - bOff, sizePx - bOff - bLen);
-  ctx.stroke();
-
-  // Center Brand Emblem: White rounded box + actual Fly Foreign company logo
-  const boxW = Math.round(qrArea * 0.30);
-  const boxH = Math.round(qrArea * 0.21);
+  // Compact Center Brand Emblem: White rounded box + company logo
+  const boxW = Math.round(qrArea * 0.21);
+  const boxH = Math.round(qrArea * 0.16);
   const bx = (sizePx - boxW) / 2;
   const by = (sizePx - boxH) / 2;
   const rad = Math.round(boxH * 0.24);
 
   ctx.fillStyle = '#ffffff';
   ctx.beginPath();
-  ctx.roundRect(bx - 3, by - 3, boxW + 6, boxH + 6, rad + 2);
+  ctx.roundRect(bx - 2, by - 2, boxW + 4, boxH + 4, rad + 2);
   ctx.fill();
 
-  ctx.strokeStyle = 'rgba(226, 19, 110, 0.25)';
-  ctx.lineWidth = Math.max(1.5, sizePx * 0.005);
+  ctx.strokeStyle = 'rgba(226, 19, 110, 0.35)';
+  ctx.lineWidth = Math.max(1.2, sizePx * 0.004);
   ctx.beginPath();
   ctx.roundRect(bx, by, boxW, boxH, rad);
   ctx.stroke();
@@ -139,8 +111,8 @@ export async function generateBrandedQrDataUrl(
   });
 
   if (loadedLogo && loadedLogo.naturalWidth > 0) {
-    const padX = boxW * 0.1;
-    const padY = boxH * 0.1;
+    const padX = boxW * 0.12;
+    const padY = boxH * 0.12;
     const maxW = boxW - padX * 2;
     const maxH = boxH - padY * 2;
     const ratio = Math.min(maxW / loadedLogo.naturalWidth, maxH / loadedLogo.naturalHeight);

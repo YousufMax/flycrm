@@ -15,8 +15,21 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 
-const API_BASE =
-  process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+function resolveTrackApiBase(): string {
+  const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
+  if (typeof window !== 'undefined') {
+    const isLocalHost =
+      window.location.hostname === 'localhost' ||
+      window.location.hostname === '127.0.0.1';
+    if (!isLocalHost) {
+      if (configured && !configured.includes('localhost') && !configured.includes('127.0.0.1')) {
+        return configured.replace(/\/+$/, '');
+      }
+      return `${window.location.origin}/api/v1`;
+    }
+  }
+  return (configured || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
+}
 
 const PIPELINE_STEPS = [
   'NEW_APPLICATION',
@@ -87,7 +100,7 @@ function PublicTrackerInner() {
         const params = new URLSearchParams({ code: lookupCode.trim() });
         if (lookupPhone?.trim()) params.set('phone', lookupPhone.trim());
         const res = await fetch(
-          `${API_BASE}/operations/public-track?${params.toString()}`,
+          `${resolveTrackApiBase()}/operations/public-track?${params.toString()}`,
         );
         const body = await res.json().catch(() => null);
         if (!res.ok) {

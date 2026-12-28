@@ -1861,13 +1861,6 @@ function TravelOpsInner() {
                   >
                     Timeline
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => setPrintCase(c)}
-                    className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700"
-                  >
-                    Print
-                  </button>
                 </div>
               </div>
             );
@@ -2072,16 +2065,6 @@ function TravelOpsInner() {
                               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                             >
                               <PackageCheck className="h-3.5 w-3.5 text-slate-500" /> Passport
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenRowMenuId(null);
-                                setPrintCase(c);
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              <Printer className="h-3.5 w-3.5 text-slate-500" /> Print Receipt
                             </button>
                             <button
                               type="button"
@@ -2628,13 +2611,13 @@ function TravelOpsInner() {
               <input
                 value={custodyName}
                 onChange={(e) => setCustodyName(e.target.value)}
-                placeholder="Applicant Full Name *"
+                placeholder="Enter Applicant Full Name *"
                 className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
               />
               <input
                 value={custodyPassport}
                 onChange={(e) => setCustodyPassport(e.target.value)}
-                placeholder="Passport Number"
+                placeholder="Enter Passport Number (e.g. A01234567)"
                 className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3"
               />
               <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
@@ -2747,13 +2730,13 @@ function TravelOpsInner() {
                     <input
                       value={custodyReceiverName}
                       onChange={(e) => setCustodyReceiverName(e.target.value)}
-                      placeholder="Receiver Name"
+                      placeholder="Enter Receiver Full Name"
                       className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
                     />
                     <input
                       value={custodyReceiverPhone}
                       onChange={(e) => setCustodyReceiverPhone(e.target.value)}
-                      placeholder="Receiver Phone"
+                      placeholder="Enter Receiver Phone Number"
                       className="h-9 rounded-lg border border-slate-200 bg-white px-2.5 text-xs"
                     />
                   </div>

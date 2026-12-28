@@ -59,3 +59,32 @@ export function buildWhatsAppUrl(
   const base = `https://wa.me/${num}`;
   return text ? `${base}?text=${encodeURIComponent(text)}` : base;
 }
+
+/**
+ * Formats a customer phone or WhatsApp number with its international country dial code
+ * for display on invoices, receipts, and statements without duplicating the dial code.
+ */
+export function formatDisplayPhone(
+  rawNumber: string | null | undefined,
+  dialCode?: string | null,
+): string {
+  const raw = String(rawNumber ?? '').trim();
+  if (!raw) return '—';
+  if (raw.startsWith('+')) return raw;
+
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return raw;
+
+  const rawDial = String(dialCode ?? '').trim();
+  if (!rawDial) return digits;
+
+  const dialDigits = rawDial.replace(/\D/g, '');
+  if (!dialDigits) return digits;
+  const normalizedDial = `+${dialDigits}`;
+
+  if (digits.startsWith(dialDigits) && digits.length >= dialDigits.length + 6) {
+    const localPart = digits.slice(dialDigits.length);
+    return `${normalizedDial} ${localPart}`;
+  }
+  return `${normalizedDial} ${digits}`;
+}

@@ -874,6 +874,7 @@ export function ContourLineChart({
                             min={0}
                             value={Math.round(pt.top)}
                             onChange={(e) => handleValueEdit(idx, 'top', e.target.value)}
+                            placeholder="Enter upper value"
                             className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right font-semibold tabular-nums"
                           />
                         </td>
@@ -883,6 +884,7 @@ export function ContourLineChart({
                             min={0}
                             value={Math.round(pt.base)}
                             onChange={(e) => handleValueEdit(idx, 'base', e.target.value)}
+                            placeholder="Enter base value"
                             className="w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-right font-semibold tabular-nums text-emerald-700"
                           />
                         </td>

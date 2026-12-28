@@ -19,6 +19,7 @@ import { downloadCorporateInvoicePdf } from '@/lib/invoice-pdf';
 import { ContourLineChart } from '@/components/ui/contour-line-chart';
 import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
 import { amountToWords } from '@/lib/number-to-words';
+import { formatDisplayPhone } from '@/lib/whatsapp';
 import {
   BadgePercent,
   CheckCircle2,
@@ -90,6 +91,11 @@ interface InvoiceRow {
     caseCode: string;
     orderCode?: string | null;
     category: string;
+    subCategory?: string | null;
+    details?: {
+      paymentCategory?: string;
+      paymentCategories?: Record<string, string>;
+    } | null;
     destination?: string | null;
     customer: {
       id: string;
@@ -100,6 +106,7 @@ interface InvoiceRow {
       fullName: string;
       countryCode?: string | null;
       phone: string;
+      whatsappCountryCode?: string | null;
       whatsappNumber?: string | null;
       email?: string | null;
       presentAddress?: string | null;
@@ -182,6 +189,7 @@ export default function FinancePage() {
   const [payAmount, setPayAmount] = useState('0');
   const [payMethod, setPayMethod] = useState('CASH');
   const [payCustomMethod, setPayCustomMethod] = useState('');
+  const [payCategory, setPayCategory] = useState('');
   const [payRef, setPayRef] = useState('');
   const [payIdempotencyKey, setPayIdempotencyKey] = useState('');
   const [submittingAction, setSubmittingAction] = useState(false);
@@ -189,6 +197,11 @@ export default function FinancePage() {
   const openPayModal = (inv: InvoiceRow, due: number) => {
     setPayInv(inv);
     setPayAmount(String(due));
+    setPayCategory(
+      inv.serviceCase.details?.paymentCategory ||
+        inv.serviceCase.subCategory ||
+        '',
+    );
     const nonce =
       typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
         ? crypto.randomUUID()
@@ -459,6 +472,7 @@ export default function FinancePage() {
           idempotencyKey: payIdempotencyKey || `PAY-${payInv.id}-${Date.now()}`,
           method: resolvedPayMethod,
           amount: payAmount,
+          paymentCategory: payCategory.trim() || undefined,
           referenceNo: payRef.trim() || undefined,
         }),
       });
@@ -467,6 +481,7 @@ export default function FinancePage() {
         setNotice(`Payment of ${payAmount} recorded for ${payInv.invoiceNumber}.`);
         setPayInv(null);
         setPayCustomMethod('');
+        setPayCategory('');
         setPayRef('');
         await loadAll();
       } else {
@@ -1152,6 +1167,18 @@ export default function FinancePage() {
             )}
             <div>
               <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
+                Payment Category
+              </label>
+              <input
+                value={payCategory}
+                onChange={(e) => setPayCategory(e.target.value)}
+                maxLength={200}
+                placeholder="e.g. Air Ticket, Student Visa, Tour & Tourist, International Student, Other Service"
+                className="h-9 w-full rounded-xl border border-slate-200 px-3"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-[10.5px] font-bold text-slate-600">
                 Transaction / Receipt Ref{' '}
                 <span className="font-normal text-slate-400">(optional)</span>
               </label>
@@ -1545,11 +1572,18 @@ export default function FinancePage() {
                     customerCode: cust.customerCode,
                     barcodeCode: cust.barcodeCode ?? printInv.invoiceNumber,
                     customerName: `${cust.title ? `${cust.title} ` : ''}${cust.fullName}`,
-                    customerPhone: `${cust.countryCode ?? ''} ${cust.phone}`.trim(),
-                    customerWhatsapp: cust.whatsappNumber ?? cust.phone,
+                    customerPhone: formatDisplayPhone(cust.phone, cust.countryCode),
+                    customerWhatsapp: formatDisplayPhone(
+                      cust.whatsappNumber ?? cust.phone,
+                      cust.whatsappCountryCode ?? cust.countryCode,
+                    ),
                     customerAddress: [cust.presentAddress, cust.city, cust.country].filter(Boolean).join(', ') || '—',
                     orderCode: printInv.serviceCase.orderCode ?? printInv.serviceCase.caseCode,
                     categoryLabel: formatFinEnum(printInv.serviceCase.category),
+                    paymentCategory:
+                      printInv.serviceCase.details?.paymentCategory ||
+                      printInv.serviceCase.subCategory ||
+                      null,
                     destination: printInv.serviceCase.destination ?? 'Global',
                     branchName: invBranch?.name || 'Head Office',
                     branchCode: invBranch?.code || 'HQ',
@@ -1692,10 +1726,10 @@ export default function FinancePage() {
                       </div>
                       <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-600">
                         <div>
-                          Phone: <span className="font-semibold text-slate-800">{cust.countryCode} {cust.phone}</span>
+                          Phone: <span className="font-semibold text-slate-800">{formatDisplayPhone(cust.phone, cust.countryCode)}</span>
                         </div>
                         <div>
-                          WhatsApp: <span className="font-semibold text-slate-800">{cust.whatsappNumber ?? cust.phone}</span>
+                          WhatsApp: <span className="font-semibold text-slate-800">{formatDisplayPhone(cust.whatsappNumber ?? cust.phone, cust.whatsappCountryCode ?? cust.countryCode)}</span>
                         </div>
                         <div>
                           Address: {[cust.presentAddress, cust.city, cust.country].filter(Boolean).join(', ') || '—'}
@@ -1745,9 +1779,22 @@ export default function FinancePage() {
                       <tbody className="divide-y divide-slate-100 bg-white">
                         <tr>
                           <td className="px-4 py-3">
-                            <div className="font-bold text-slate-900">
-                              {formatFinEnum(printInv.serviceCase.category)}
-                            </div>
+                            {printInv.serviceCase.details?.paymentCategory ||
+                            printInv.serviceCase.subCategory ? (
+                              <>
+                                <div className="font-bold text-slate-900">
+                                  {printInv.serviceCase.details?.paymentCategory ||
+                                    printInv.serviceCase.subCategory}
+                                </div>
+                                <div className="text-[10px] font-medium text-slate-600">
+                                  Payment Category • Service: {formatFinEnum(printInv.serviceCase.category)}
+                                </div>
+                              </>
+                            ) : (
+                              <div className="font-bold text-slate-900">
+                                {formatFinEnum(printInv.serviceCase.category)}
+                              </div>
+                            )}
                             <div className="text-[10px] text-slate-500">
                               Order Ref: {printInv.serviceCase.orderCode ?? printInv.serviceCase.caseCode}
                             </div>
