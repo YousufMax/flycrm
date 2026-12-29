@@ -126,6 +126,8 @@ export interface CommissionSlipPdfInput {
   branchCode?: string | null;
   branchAddress?: string | null;
   branchCity?: string | null;
+  branchPhone?: string | null;
+  branchEmail?: string | null;
 }
 
 /**
@@ -182,20 +184,29 @@ export async function downloadCommissionSlipPdf(input: CommissionSlipPdfInput) {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  doc.text(branchTitle, margin, 30);
+  doc.text(doc.splitTextToSize(branchTitle, 118)[0] ?? branchTitle, margin, 29.8);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.6);
+  doc.setFontSize(7.4);
   doc.setTextColor(71, 85, 105);
+  const resolvedAddr = (branchAddrLine || company.address || '').trim();
+  const resolvedPhone = (input.branchPhone || company.phone || '').trim();
+  const resolvedEmail = (input.branchEmail || company.email || '').trim();
+  if (resolvedAddr) {
+    doc.text(doc.splitTextToSize(resolvedAddr, 118)[0] ?? resolvedAddr, margin, 33.4);
+  }
   const contactLine = [
-    branchAddrLine || company.address,
-    company.phone ? `Tel: ${company.phone}` : '',
-    company.email,
+    resolvedPhone ? `Tel: ${resolvedPhone}` : '',
+    resolvedEmail,
   ]
     .filter(Boolean)
     .join('  •  ');
   if (contactLine) {
-    doc.text(doc.splitTextToSize(contactLine, 118)[0] ?? '', margin, 34.2);
+    doc.text(
+      doc.splitTextToSize(contactLine, 118)[0] ?? '',
+      margin,
+      resolvedAddr ? 36.8 : 33.4,
+    );
   }
 
   // 3. Header Right: Scannable Code-39 Barcode

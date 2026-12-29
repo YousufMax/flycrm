@@ -1111,7 +1111,7 @@ interface PayrollRunRow {
       isActive?: boolean;
       isDeleted?: boolean;
       contractStatus?: string | null;
-      branch?: { id?: string; name?: string; code?: string; address?: string } | null;
+      branch?: { id?: string; name?: string; code?: string; address?: string; phone?: string | null; email?: string | null } | null;
     } | null;
   }>;
 }
@@ -1219,7 +1219,7 @@ export function PayrollGeneratorPanel({
     const isPaid = snap.payoutStatus === 'PAID';
     const empBranch = (
       entry.item.employee as unknown as {
-        branch?: { name?: string; code?: string; address?: string; phone?: string } | null;
+        branch?: { name?: string; code?: string; address?: string; phone?: string | null; email?: string | null } | null;
       }
     )?.branch;
     return {
@@ -1232,6 +1232,7 @@ export function PayrollGeneratorPanel({
       branchCode: empBranch?.code ?? 'HQ',
       branchAddress: empBranch?.address ?? null,
       branchPhone: empBranch?.phone ?? null,
+      branchEmail: empBranch?.email ?? null,
       basicSalary: Number(entry.item.basicSalary ?? 0),
       performanceAllowance: Number(entry.item.performanceAllowance ?? 0),
       advanceDeduction: Number(entry.item.advanceDeduction ?? 0),
@@ -2207,6 +2208,8 @@ interface CommissionRow {
     address?: string | null;
     city?: string | null;
     country?: string | null;
+    phone?: string | null;
+    email?: string | null;
   } | null;
 }
 
@@ -2276,6 +2279,8 @@ export function CommissionEnginePanel({
         branchCode: c.branch?.code ?? null,
         branchAddress: c.branch?.address ?? null,
         branchCity: c.branch?.city ?? null,
+        branchPhone: c.branch?.phone ?? null,
+        branchEmail: c.branch?.email ?? null,
       });
     } finally {
       setDownloadingSlip(false);

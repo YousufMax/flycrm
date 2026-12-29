@@ -504,27 +504,52 @@ export class OrganizationService {
       resolvedManagerName = null;
     }
 
+    // Strip undefined keys (class-transformer DTO instances include omitted optional keys as `undefined`)
+    const cleanPayload: Partial<BranchCustomizationConfig> = {};
+    for (const [key, val] of Object.entries(payload ?? {})) {
+      if (val !== undefined) {
+        (cleanPayload as Record<string, unknown>)[key] = val;
+      }
+    }
+
+    if (cleanPayload.contactEmail !== undefined) {
+      const cleanEmail = String(cleanPayload.contactEmail ?? '').trim();
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+        throw new BadRequestException('Enter a valid branch email address.');
+      }
+      cleanPayload.contactEmail = cleanEmail;
+    }
+    if (cleanPayload.contactPhone !== undefined) {
+      cleanPayload.contactPhone = String(cleanPayload.contactPhone ?? '').trim().slice(0, 40);
+    }
+
     const mergedCfg: BranchCustomizationConfig = {
       ...DEFAULT_BRANCH_CUSTOMIZATION,
       ...prevBranchCfg,
-      ...payload,
+      ...cleanPayload,
       managerName: resolvedManagerName,
+      officeStartTime: String(
+        cleanPayload.officeStartTime ?? prevBranchCfg.officeStartTime ?? DEFAULT_BRANCH_CUSTOMIZATION.officeStartTime,
+      ).slice(0, 10),
+      officeEndTime: String(
+        cleanPayload.officeEndTime ?? prevBranchCfg.officeEndTime ?? DEFAULT_BRANCH_CUSTOMIZATION.officeEndTime,
+      ).slice(0, 10),
       monthlyRevenueTarget:
-        payload.monthlyRevenueTarget !== undefined
-          ? Math.max(0, Number(payload.monthlyRevenueTarget) || 0)
+        cleanPayload.monthlyRevenueTarget !== undefined
+          ? Math.max(0, Number(cleanPayload.monthlyRevenueTarget) || 0)
           : (prevBranchCfg.monthlyRevenueTarget ?? DEFAULT_BRANCH_CUSTOMIZATION.monthlyRevenueTarget),
       breakMinutes:
-        payload.breakMinutes !== undefined
-          ? Math.max(0, Math.min(240, Number(payload.breakMinutes) || 0))
+        cleanPayload.breakMinutes !== undefined
+          ? Math.max(0, Math.min(240, Number(cleanPayload.breakMinutes) || 0))
           : (prevBranchCfg.breakMinutes ?? DEFAULT_BRANCH_CUSTOMIZATION.breakMinutes),
       graceMinutes:
-        payload.graceMinutes !== undefined
-          ? Math.max(0, Math.min(120, Number(payload.graceMinutes) || 0))
+        cleanPayload.graceMinutes !== undefined
+          ? Math.max(0, Math.min(120, Number(cleanPayload.graceMinutes) || 0))
           : (prevBranchCfg.graceMinutes ?? DEFAULT_BRANCH_CUSTOMIZATION.graceMinutes),
-      weeklyHoliday: (payload.weeklyHoliday ?? prevBranchCfg.weeklyHoliday ?? 'FRIDAY').toString().slice(0, 20),
+      weeklyHoliday: String(cleanPayload.weeklyHoliday ?? prevBranchCfg.weeklyHoliday ?? 'FRIDAY').slice(0, 20),
       enabledCategories:
-        Array.isArray(payload.enabledCategories) && payload.enabledCategories.length > 0
-          ? payload.enabledCategories
+        Array.isArray(cleanPayload.enabledCategories) && cleanPayload.enabledCategories.length > 0
+          ? cleanPayload.enabledCategories
           : (prevBranchCfg.enabledCategories ?? ['ALL']),
     };
 

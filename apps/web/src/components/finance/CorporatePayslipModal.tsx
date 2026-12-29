@@ -21,6 +21,7 @@ export interface CorporatePayslipData {
   branchCode?: string | null;
   branchAddress?: string | null;
   branchPhone?: string | null;
+  branchEmail?: string | null;
   basicSalary: number;
   performanceAllowance: number;
   advanceDeduction: number;
@@ -368,6 +369,7 @@ export function CorporatePayslipModal({
                   branchCode: slip.branchCode || 'HQ',
                   branchAddress: slip.branchAddress || company.address || '',
                   branchPhone: slip.branchPhone || company.phone || '',
+                  branchEmail: slip.branchEmail || company.email || '',
                   basicSalary: slip.basicSalary,
                   performanceAllowance: slip.performanceAllowance,
                   customBonus: slip.customBonus ?? 0,

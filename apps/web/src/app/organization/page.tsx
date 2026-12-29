@@ -7,6 +7,7 @@ import {
   Clock,
   Edit3,
   FileText,
+  Mail,
   MapPin,
   Phone,
   Plus,
@@ -17,8 +18,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { COUNTRIES } from '@fly-foreign/shared';
+import { COUNTRIES, findCountryByNameOrCode } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
+import { formatDisplayPhone } from '@/lib/whatsapp';
 import { Button } from '@/components/ui/button';
 import {
   CountryFlag,
@@ -128,6 +130,7 @@ export default function BranchesPage() {
   const [bCity, setBCity] = useState('');
   const [bAddress, setBAddress] = useState('');
   const [bPhone, setBPhone] = useState('');
+  const [bEmail, setBEmail] = useState('');
   const [bManagerId, setBManagerId] = useState('');
   const [bStartTime, setBStartTime] = useState('10:00');
   const [bEndTime, setBEndTime] = useState('20:00');
@@ -201,8 +204,11 @@ export default function BranchesPage() {
       return (
         b.name.toLowerCase().includes(q) ||
         b.code.toLowerCase().includes(q) ||
+        (b.country ?? '').toLowerCase().includes(q) ||
         b.city.toLowerCase().includes(q) ||
         b.address.toLowerCase().includes(q) ||
+        (b.customization?.contactPhone ?? '').toLowerCase().includes(q) ||
+        (b.customization?.contactEmail ?? '').toLowerCase().includes(q) ||
         (b.customization?.managerName ?? '').toLowerCase().includes(q)
       );
     });
@@ -216,6 +222,7 @@ export default function BranchesPage() {
     setBCity('');
     setBAddress('');
     setBPhone('');
+    setBEmail('');
     setBManagerId('');
     setBStartTime('10:00');
     setBEndTime('20:00');
@@ -235,6 +242,7 @@ export default function BranchesPage() {
     setBCity(b.city || '');
     setBAddress(b.address || '');
     setBPhone(c.contactPhone ?? '');
+    setBEmail(c.contactEmail ?? '');
     setBManagerId(c.managerEmployeeId ?? '');
     setBStartTime(c.officeStartTime || '10:00');
     setBEndTime(c.officeEndTime || '20:00');
@@ -273,6 +281,18 @@ export default function BranchesPage() {
       return;
     }
 
+    const cleanEmail = bEmail.trim();
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      setModalError('Enter a valid branch email address.');
+      return;
+    }
+
+    const branchCountryMeta = findCountryByNameOrCode(bCountry);
+    const rawPhone = bPhone.trim();
+    const normalizedPhone = rawPhone
+      ? formatDisplayPhone(rawPhone, branchCountryMeta?.dialCode)
+      : '';
+
     const selectedManager = bManagerId
       ? employees.find((emp) => emp.id === bManagerId) ?? null
       : null;
@@ -281,7 +301,8 @@ export default function BranchesPage() {
       ...(editingBranch?.customization ?? {}),
       managerEmployeeId: selectedManager ? selectedManager.id : null,
       managerName: selectedManager ? selectedManager.fullName : null,
-      contactPhone: bPhone.trim(),
+      contactPhone: normalizedPhone,
+      contactEmail: cleanEmail,
       officeStartTime: bStartTime || '10:00',
       officeEndTime: bEndTime || '20:00',
       breakMinutes: editingBranch?.customization?.breakMinutes ?? 60,
@@ -312,12 +333,17 @@ export default function BranchesPage() {
           return;
         }
 
-        await fetch(`${API_BASE}/organization/branches/${editingBranch.id}/customization`, {
+        const custRes = await fetch(`${API_BASE}/organization/branches/${editingBranch.id}/customization`, {
           method: 'PUT',
           credentials: 'include',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(customizationPayload),
         });
+        if (!custRes.ok) {
+          const custErr = await custRes.json().catch(() => ({}));
+          setModalError(custErr?.message || 'Failed to save branch contact details.');
+          return;
+        }
 
         notify('ok', `"${cleanName}" updated.`);
       } else {
@@ -630,6 +656,13 @@ export default function BranchesPage() {
                         </div>
                       )}
 
+                      {cfg.contactEmail && (
+                        <div className="flex items-center gap-2">
+                          <Mail className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                          <span className="truncate font-medium text-slate-700">{cfg.contactEmail}</span>
+                        </div>
+                      )}
+
                       <div className="flex items-center gap-2">
                         <Clock className="h-3.5 w-3.5 shrink-0 text-[#E2136E]" />
                         <span className="font-medium text-slate-700">
@@ -759,29 +792,62 @@ export default function BranchesPage() {
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="space-y-1">
-                  <Label className="text-xs font-semibold text-slate-700">Phone</Label>
+                  <Label className="text-xs font-semibold text-slate-700">
+                    Phone{' '}
+                    {findCountryByNameOrCode(bCountry)?.dialCode && (
+                      <span className="font-mono text-[10.5px] font-bold text-[#E2136E]">
+                        ({findCountryByNameOrCode(bCountry)?.dialCode})
+                      </span>
+                    )}
+                  </Label>
+                  <div className="flex items-center gap-1.5">
+                    {findCountryByNameOrCode(bCountry) && (
+                      <span className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 text-xs font-bold text-slate-700">
+                        <CountryFlag
+                          code={findCountryByNameOrCode(bCountry)!.code}
+                          className="h-3.5 w-5"
+                        />
+                        {findCountryByNameOrCode(bCountry)!.dialCode}
+                      </span>
+                    )}
+                    <Input
+                      value={bPhone}
+                      onChange={(e) => setBPhone(e.target.value)}
+                      placeholder={
+                        findCountryByNameOrCode(bCountry)
+                          ? `${findCountryByNameOrCode(bCountry)!.dialCode} ${findCountryByNameOrCode(bCountry)!.placeholder}`
+                          : '+880 17...'
+                      }
+                      className={inputCls}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-xs font-semibold text-slate-700">Branch Email</Label>
                   <Input
-                    value={bPhone}
-                    onChange={(e) => setBPhone(e.target.value)}
-                    placeholder="+880 17..."
+                    type="email"
+                    value={bEmail}
+                    onChange={(e) => setBEmail(e.target.value)}
+                    placeholder="e.g. branch@company.com"
                     className={inputCls}
                   />
                 </div>
-                <div className="space-y-1">
-                  <Label className="text-xs font-semibold text-slate-700">Branch Manager</Label>
-                  <select
-                    value={bManagerId}
-                    onChange={(e) => setBManagerId(e.target.value)}
-                    className={selectCls}
-                  >
-                    <option value="">Unassigned</option>
-                    {employees.map((emp) => (
-                      <option key={emp.id} value={emp.id}>
-                        {emp.fullName} ({emp.employeeCode})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              </div>
+
+              <div className="space-y-1">
+                <Label className="text-xs font-semibold text-slate-700">Branch Manager</Label>
+                <select
+                  value={bManagerId}
+                  onChange={(e) => setBManagerId(e.target.value)}
+                  className={selectCls}
+                >
+                  <option value="">Unassigned</option>
+                  {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                      {emp.fullName} ({emp.employeeCode})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {/* Clean Office Hours & Weekly Off Section */}

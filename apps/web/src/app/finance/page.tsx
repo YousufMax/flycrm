@@ -2,8 +2,19 @@
 
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { PermissionAction } from '@fly-foreign/shared';
+import {
+  PermissionAction,
+  findCurrencyByCode,
+  formatCurrencyAmountUi,
+} from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
+import {
+  AdditionalCurrencyDisplaySection,
+  DEFAULT_ADDITIONAL_CURRENCY,
+  toEditableAdditionalCurrency,
+  validateAdditionalCurrencyClient,
+  type AdditionalCurrencyValue,
+} from '@/components/crm/AdditionalCurrencyDisplaySection';
 import { useI18n } from '@/lib/i18n';
 import { useCompanySettings } from '@/lib/company-settings';
 import { usePermissions } from '@/lib/permissions';
@@ -70,6 +81,10 @@ interface InvoiceRow {
   totalAmount: string;
   paidAmount: string;
   currency: string;
+  showBdt?: boolean;
+  showAdditionalCurrency?: boolean;
+  additionalCurrencyCode?: string | null;
+  additionalCurrencyAmount?: string | number | null;
   status: string;
   consultantName?: string | null;
   ceoName?: string | null;
@@ -183,6 +198,8 @@ export default function FinancePage() {
   const [consultantName, setConsultantName] = useState('Fly Foreign Consultant');
   const [ceoName, setCeoName] = useState('CEO — Fly Foreign');
   const [officeAdminName, setOfficeAdminName] = useState('Office Admin / Authority');
+  const [createCurrencyDisplay, setCreateCurrencyDisplay] =
+    useState<AdditionalCurrencyValue>(DEFAULT_ADDITIONAL_CURRENCY);
 
   // Record Payment Modal
   const [payInv, setPayInv] = useState<InvoiceRow | null>(null);
@@ -228,6 +245,8 @@ export default function FinancePage() {
   const [editPaid, setEditPaid] = useState('0');
   const [editConsultant, setEditConsultant] = useState('');
   const [editCancelled, setEditCancelled] = useState(false);
+  const [editCurrencyDisplay, setEditCurrencyDisplay] =
+    useState<AdditionalCurrencyValue>(DEFAULT_ADDITIONAL_CURRENCY);
   const [savingEditInv, setSavingEditInv] = useState(false);
   const [editingPayId, setEditingPayId] = useState<string | null>(null);
   const [editingPayAmt, setEditingPayAmt] = useState('');
@@ -256,12 +275,18 @@ export default function FinancePage() {
     setEditPaid(String(Number(inv.paidAmount) || 0));
     setEditConsultant(inv.consultantName ?? '');
     setEditCancelled(Boolean(inv.isCancelled || inv.status === 'CANCELLED'));
+    setEditCurrencyDisplay(toEditableAdditionalCurrency(inv));
     setEditingPayId(null);
   };
 
   const submitEditInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editInv) return;
+    const currencyErr = validateAdditionalCurrencyClient(editCurrencyDisplay);
+    if (currencyErr) {
+      setError(currencyErr);
+      return;
+    }
     setSavingEditInv(true);
     setError(null);
     try {
@@ -276,6 +301,10 @@ export default function FinancePage() {
           paidAmount: editPaid,
           consultantName: editConsultant.trim() || undefined,
           isCancelled: editCancelled,
+          showBdt: editCurrencyDisplay.showBdt,
+          showAdditionalCurrency: editCurrencyDisplay.showAdditionalCurrency,
+          additionalCurrencyCode: editCurrencyDisplay.additionalCurrencyCode || null,
+          additionalCurrencyAmount: editCurrencyDisplay.additionalCurrencyAmount || null,
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -428,6 +457,11 @@ export default function FinancePage() {
   const createInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCaseId || submittingAction) return;
+    const currencyErr = validateAdditionalCurrencyClient(createCurrencyDisplay);
+    if (currencyErr) {
+      setError(currencyErr);
+      return;
+    }
     setError(null);
     setSubmittingAction(true);
     const resolvedInvType =
@@ -446,6 +480,10 @@ export default function FinancePage() {
           discount: discount || '0',
           paidAmount: advancePaid || '0',
           currency: 'BDT',
+          showBdt: createCurrencyDisplay.showBdt,
+          showAdditionalCurrency: createCurrencyDisplay.showAdditionalCurrency,
+          additionalCurrencyCode: createCurrencyDisplay.additionalCurrencyCode || null,
+          additionalCurrencyAmount: createCurrencyDisplay.additionalCurrencyAmount || null,
           consultantName,
           ceoName,
           officeAdminName,
@@ -454,6 +492,7 @@ export default function FinancePage() {
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         setShowCreate(false);
+        setCreateCurrencyDisplay(DEFAULT_ADDITIONAL_CURRENCY);
         setNotice(`Invoice ${data.invoiceNumber} issued.`);
         await loadAll();
       } else {
@@ -699,10 +738,10 @@ export default function FinancePage() {
           )}
 
           {showCreate && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs print:hidden">
+            <div className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4 backdrop-blur-xs print:hidden">
               <form
                 onSubmit={createInvoice}
-                className="w-full max-w-2xl space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
+                className="my-6 w-full max-w-2xl space-y-5 rounded-3xl border border-slate-200 bg-white p-6 shadow-2xl"
               >
                 <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
                   <div>
@@ -819,6 +858,13 @@ export default function FinancePage() {
                     />
                   </div>
                 </div>
+
+                <AdditionalCurrencyDisplaySection
+                  compact
+                  value={createCurrencyDisplay}
+                  onChange={setCreateCurrencyDisplay}
+                  bdtPreviewAmount={Math.max(0, (Number(regularPrice) || 0) - (Number(discount) || 0))}
+                />
 
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-100 bg-slate-50 px-4 py-3 text-xs">
                   <div>
@@ -1341,6 +1387,13 @@ export default function FinancePage() {
                 </label>
               </div>
 
+              <AdditionalCurrencyDisplaySection
+                compact
+                value={editCurrencyDisplay}
+                onChange={setEditCurrencyDisplay}
+                bdtPreviewAmount={Math.max(0, Number(editSubtotal || 0) - Number(editDiscount || 0) + Number(editTax || 0))}
+              />
+
               <div className="flex justify-end gap-2 pt-1">
                 <button
                   type="button"
@@ -1553,10 +1606,10 @@ export default function FinancePage() {
                   const paid = Number(printInv.paidAmount);
                   const due = Math.max(0, total - paid);
                   const cust = printInv.serviceCase.customer as typeof printInv.serviceCase.customer & {
-                    branch?: { name?: string; code?: string; address?: string; phone?: string } | null;
+                    branch?: { name?: string; code?: string; address?: string; phone?: string | null; email?: string | null } | null;
                   };
                   const invBranch =
-                    (printInv as unknown as { branch?: { name?: string; code?: string; address?: string; phone?: string } | null }).branch ??
+                    (printInv as unknown as { branch?: { name?: string; code?: string; address?: string; phone?: string | null; email?: string | null } | null }).branch ??
                     cust.branch;
                   await fetch(`${API_BASE}/finance/print-log`, {
                     method: 'POST',
@@ -1606,6 +1659,15 @@ export default function FinancePage() {
                     branchCode: invBranch?.code || 'HQ',
                     branchAddress: invBranch?.address || company.address || '',
                     branchPhone: invBranch?.phone || company.phone || '',
+                    branchEmail: invBranch?.email || company.email || '',
+                    showBdt: printInv.showBdt !== undefined ? Boolean(printInv.showBdt) : true,
+                    showAdditionalCurrency: Boolean(printInv.showAdditionalCurrency),
+                    additionalCurrencyCode: printInv.additionalCurrencyCode ?? null,
+                    additionalCurrencyAmount:
+                      printInv.additionalCurrencyAmount !== undefined &&
+                      printInv.additionalCurrencyAmount !== null
+                        ? Number(printInv.additionalCurrencyAmount)
+                        : null,
                   });
                 }}
                 className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f]"
@@ -1643,15 +1705,34 @@ export default function FinancePage() {
               const paid = Number(printInv.paidAmount);
               const due = Math.max(0, total - paid);
               const cust = printInv.serviceCase.customer as typeof printInv.serviceCase.customer & {
-                branch?: { name?: string; code?: string; address?: string; phone?: string } | null;
+                branch?: { name?: string; code?: string; address?: string; phone?: string | null; email?: string | null } | null;
               };
               const invBranch =
-                (printInv as unknown as { branch?: { name?: string; code?: string; address?: string; phone?: string } | null }).branch ??
+                (printInv as unknown as { branch?: { name?: string; code?: string; address?: string; phone?: string | null; email?: string | null } | null }).branch ??
                 cust.branch;
               const verifyUrl =
                 typeof window !== 'undefined'
                   ? `${window.location.origin}/verify/${printInv.qrVerifyToken}`
                   : `/verify/${printInv.qrVerifyToken}`;
+              const addMeta = printInv.additionalCurrencyCode
+                ? findCurrencyByCode(printInv.additionalCurrencyCode)
+                : null;
+              const addAmt =
+                printInv.additionalCurrencyAmount !== undefined &&
+                printInv.additionalCurrencyAmount !== null
+                  ? Number(printInv.additionalCurrencyAmount)
+                  : NaN;
+              const showAddCurrency = Boolean(
+                printInv.showAdditionalCurrency && addMeta && Number.isFinite(addAmt) && addAmt > 0,
+              );
+              const showBdtAmount =
+                printInv.showBdt !== undefined && printInv.showBdt !== null
+                  ? Boolean(printInv.showBdt) || !showAddCurrency
+                  : true;
+              const formattedAddUi =
+                showAddCurrency && addMeta
+                  ? formatCurrencyAmountUi(addAmt, addMeta.code)
+                  : '';
               return (
                 <div
                   key={idx}
@@ -1688,6 +1769,9 @@ export default function FinancePage() {
                         {invBranch?.address || company.address || ''}
                         {invBranch?.phone || company.phone
                           ? ` • Tel: ${invBranch?.phone || company.phone}`
+                          : ''}
+                        {invBranch?.email || company.email
+                          ? ` • ${invBranch?.email || company.email}`
                           : ''}
                       </div>
                     </div>
@@ -1790,7 +1874,13 @@ export default function FinancePage() {
                           <th className="px-4 py-2.5">Description of Services</th>
                           <th className="px-4 py-2.5">Destination</th>
                           <th className="px-4 py-2.5">Status</th>
-                          <th className="px-4 py-2.5 text-right">Amount (BDT)</th>
+                          <th className="px-4 py-2.5 text-right">
+                            {showBdtAmount && showAddCurrency
+                              ? 'Amount'
+                              : !showBdtAmount && showAddCurrency && addMeta
+                                ? `Amount (${addMeta.code})`
+                                : 'Amount (BDT)'}
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 bg-white">
@@ -1820,10 +1910,17 @@ export default function FinancePage() {
                             {printInv.serviceCase.destination ?? 'Global'}
                           </td>
                           <td className="px-4 py-3 font-semibold text-slate-700">
-                            {due <= 0 ? 'Completed' : 'In Progress'}
+                            {due <= 0 && total > 0 ? 'Completed' : 'In Progress'}
                           </td>
                           <td className="px-4 py-3 text-right font-extrabold tabular-nums text-slate-900">
-                            {subtotal.toLocaleString()}
+                            {showBdtAmount && (
+                              <div>৳{subtotal.toLocaleString()}</div>
+                            )}
+                            {showAddCurrency && addMeta && (
+                              <div className={showBdtAmount ? 'text-[10.5px] font-bold text-[#E2136E]' : 'text-slate-900'}>
+                                {showBdtAmount ? `${addMeta.code}: ${formattedAddUi}` : formattedAddUi}
+                              </div>
+                            )}
                           </td>
                         </tr>
                       </tbody>
@@ -1855,28 +1952,54 @@ export default function FinancePage() {
 
                     <div className="flex flex-col justify-between">
                       <div className="rounded-2xl border border-slate-200/80 bg-slate-50/80 p-4 text-[11px]">
-                        <div className="flex justify-between py-1 text-slate-600">
-                          <span>Regular Amount</span>
-                          <span className="font-bold tabular-nums text-slate-900">{subtotal.toLocaleString()}</span>
-                        </div>
-                        {displayDisc > 0 && (
-                          <div className="flex justify-between py-1 text-amber-700">
-                            <span>Corporate Discount</span>
-                            <span className="font-bold tabular-nums">-{displayDisc.toLocaleString()}</span>
+                        {!showBdtAmount && showAddCurrency && addMeta ? (
+                          <div>
+                            <div className="border-b border-slate-200 pb-2 text-[9.5px] font-extrabold uppercase tracking-wider text-slate-400">
+                              Invoice Total
+                            </div>
+                            <div className="mt-2.5 flex items-center justify-between text-sm font-extrabold">
+                              <span className="text-slate-800">{addMeta.code}:</span>
+                              <span className="tabular-nums text-[#E2136E]">{formattedAddUi}</span>
+                            </div>
                           </div>
+                        ) : (
+                          <>
+                            <div className="flex justify-between py-1 text-slate-600">
+                              <span>Regular Amount</span>
+                              <span className="font-bold tabular-nums text-slate-900">৳{subtotal.toLocaleString()}</span>
+                            </div>
+                            {displayDisc > 0 && (
+                              <div className="flex justify-between py-1 text-amber-700">
+                                <span>Corporate Discount</span>
+                                <span className="font-bold tabular-nums">-৳{displayDisc.toLocaleString()}</span>
+                              </div>
+                            )}
+                            <div className="flex justify-between py-1 text-slate-700">
+                              <span className="font-semibold">Total Payable (BDT)</span>
+                              <span className="font-extrabold tabular-nums text-slate-900">৳{total.toLocaleString()}</span>
+                            </div>
+                            {showAddCurrency && addMeta && (
+                              <div className="flex justify-between py-1 text-xs font-extrabold">
+                                <span className="text-slate-800">{addMeta.code} ({addMeta.name})</span>
+                                <span className="tabular-nums text-[#E2136E]">{formattedAddUi}</span>
+                              </div>
+                            )}
+                            <div
+                              className={`flex justify-between py-1 text-emerald-700 ${
+                                due <= 0 ? 'mt-2 border-t border-slate-200 pt-2 text-xs font-extrabold' : ''
+                              }`}
+                            >
+                              <span>Paid Amount</span>
+                              <span className="font-bold tabular-nums">৳{paid.toLocaleString()}</span>
+                            </div>
+                            {due > 0 && (
+                              <div className="mt-2 flex justify-between border-t border-slate-200 pt-2 text-xs font-extrabold text-rose-600">
+                                <span>Remaining Balance</span>
+                                <span className="tabular-nums">৳{due.toLocaleString()}</span>
+                              </div>
+                            )}
+                          </>
                         )}
-                        <div className="flex justify-between py-1 text-slate-700">
-                          <span className="font-semibold">Total Payable</span>
-                          <span className="font-extrabold tabular-nums text-slate-900">{total.toLocaleString()}</span>
-                        </div>
-                        <div className="flex justify-between py-1 text-emerald-700">
-                          <span>Paid Amount</span>
-                          <span className="font-bold tabular-nums">{paid.toLocaleString()}</span>
-                        </div>
-                        <div className="mt-2 flex justify-between border-t border-slate-200 pt-2 text-xs font-extrabold text-rose-600">
-                          <span>Remaining Balance</span>
-                          <span className="tabular-nums">{due.toLocaleString()}</span>
-                        </div>
                       </div>
                       <div className="mt-6 text-right">
                         <div className="ml-auto w-48 border-t border-slate-400 pt-2 text-[10px] font-bold tracking-wide text-slate-800">
@@ -1886,33 +2009,49 @@ export default function FinancePage() {
                     </div>
                   </div>
 
-                  {/* Pricing Breakdown */}
-                  <div className="mb-4 grid grid-cols-5 gap-2 rounded-xl border border-slate-200 p-3 text-center">
-                    <div>
-                      <div className="text-[10px] text-slate-500">Regular Price</div>
-                      <div className="font-bold">{subtotal.toLocaleString()}</div>
+                  {/* Pricing Breakdown (hidden when BDT display is disabled on client invoice) */}
+                  {showBdtAmount && (
+                    <div className="mb-4 grid grid-cols-5 gap-2 rounded-xl border border-slate-200 p-3 text-center">
+                      <div>
+                        <div className="text-[10px] text-slate-500">Regular Price</div>
+                        <div className="font-bold">৳{subtotal.toLocaleString()}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">Discount</div>
+                        <div className="font-bold text-amber-700">-৳{displayDisc.toLocaleString()}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">Total Payable</div>
+                        <div className="font-extrabold text-slate-900">৳{total.toLocaleString()}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">Advance / Paid</div>
+                        <div className="font-bold text-emerald-700">৳{paid.toLocaleString()}</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-slate-500">Due Balance</div>
+                        <div className="font-extrabold text-[#E2136E]">৳{due.toLocaleString()}</div>
+                      </div>
                     </div>
-                    <div>
-                      <div className="text-[10px] text-slate-500">Discount</div>
-                      <div className="font-bold text-amber-700">-{displayDisc.toLocaleString()}</div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] text-slate-500">Total Payable</div>
-                      <div className="font-extrabold text-slate-900">{total.toLocaleString()}</div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] text-slate-500">Advance / Paid</div>
-                      <div className="font-bold text-emerald-700">{paid.toLocaleString()}</div>
-                    </div>
-                    <div>
-                      <div className="text-[10px] text-slate-500">Due Balance</div>
-                      <div className="font-extrabold text-[#E2136E]">{due.toLocaleString()}</div>
-                    </div>
-                  </div>
+                  )}
 
-                  <div className="mb-4 text-[11px]">
-                    <strong>Total Amount (In Words):</strong>{' '}
-                    {amountToWords(total, printInv.currency)}
+                  <div className="mb-4 space-y-1 text-[11px]">
+                    {showBdtAmount && (
+                      <div>
+                        <strong>
+                          {showAddCurrency ? 'Total Amount (BDT In Words):' : 'Total Amount (In Words):'}
+                        </strong>{' '}
+                        {amountToWords(total, printInv.currency)}
+                      </div>
+                    )}
+                    {showAddCurrency && addMeta && (
+                      <div>
+                        <strong>
+                          {showBdtAmount ? `${addMeta.code} Amount (In Words):` : 'Total Amount (In Words):'}
+                        </strong>{' '}
+                        {amountToWords(addAmt, addMeta.code)}
+                      </div>
+                    )}
                   </div>
 
                   {/* Terms & Conditions */}

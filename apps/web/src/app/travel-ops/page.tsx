@@ -2973,6 +2973,7 @@ function TravelOpsInner() {
               branchCode: printCase.branchCode,
               branchAddress: printCase.branchAddress,
               branchPhone: printCase.branchPhone,
+              branchEmail: (printCase as unknown as { branchEmail?: string | null }).branchEmail,
               regularPrice: Number(printCase.regularPrice || selling),
               discount: Number(printCase.discount || 0),
               sellingPrice: selling,

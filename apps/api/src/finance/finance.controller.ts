@@ -16,7 +16,10 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
-import { PermissionAction } from '@fly-foreign/shared';
+import {
+  PermissionAction,
+  validateInvoiceCurrencyDisplay,
+} from '@fly-foreign/shared';
 import { Prisma } from '@prisma/client';
 import { randomBytes, randomUUID } from 'crypto';
 import { Request, Response } from 'express';
@@ -24,6 +27,7 @@ import { AuditService } from '../audit/audit.service';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { getDhakaMonthStr } from '../common/dhaka-time.util';
+import { getBranchContactMap } from '../organization/branch-contact.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
@@ -393,7 +397,7 @@ export class FinanceController {
     @Query('dateTo') dateTo?: string,
   ) {
     const scope = resolveResourceScope(req.user, 'invoices', branchId);
-    const [invoices, branches] = await Promise.all([
+    const [invoices, branches, branchContacts] = await Promise.all([
       this.prisma.invoice.findMany({
         where: {
           tenantId: req.user.tenantId,
@@ -441,10 +445,23 @@ export class FinanceController {
       }),
       this.prisma.branch.findMany({
         where: { tenantId: req.user.tenantId },
-        select: { id: true, name: true, code: true, address: true },
+        select: { id: true, name: true, code: true, address: true, city: true, country: true },
       }),
+      getBranchContactMap(this.prisma, req.user.tenantId),
     ]);
-    const branchMap = new Map(branches.map((b) => [b.id, b]));
+    const branchMap = new Map(
+      branches.map((b) => {
+        const contact = branchContacts.get(b.id);
+        return [
+          b.id,
+          {
+            ...b,
+            phone: contact?.phone ?? null,
+            email: contact?.email ?? null,
+          },
+        ];
+      }),
+    );
     return invoices.map((inv) => ({
       ...inv,
       branch: inv.branchId ? branchMap.get(inv.branchId) ?? null : null,
@@ -467,6 +484,10 @@ export class FinanceController {
       taxAmount?: string;
       paidAmount?: string;
       currency?: string;
+      showBdt?: boolean;
+      showAdditionalCurrency?: boolean;
+      additionalCurrencyCode?: string | null;
+      additionalCurrencyAmount?: string | number | null;
       consultantName?: string;
       ceoName?: string;
       officeAdminName?: string;
@@ -497,6 +518,15 @@ export class FinanceController {
     }
     if (paid.gt(total)) {
       throw new BadRequestException('Paid amount cannot exceed invoice total.');
+    }
+    const currencyValidation = validateInvoiceCurrencyDisplay({
+      showBdt: body.showBdt,
+      showAdditionalCurrency: body.showAdditionalCurrency,
+      additionalCurrencyCode: body.additionalCurrencyCode,
+      additionalCurrencyAmount: body.additionalCurrencyAmount,
+    });
+    if (!currencyValidation.valid) {
+      throw new BadRequestException(currencyValidation.error);
     }
     const invoiceType = body.invoiceType ?? 'MAIN';
     const invoiceNumber = `FF-INV-${new Date().getFullYear()}-${randomBytes(4).toString('hex').toUpperCase()}`;
@@ -534,6 +564,13 @@ export class FinanceController {
           totalAmount: total,
           paidAmount: paid,
           currency: body.currency ?? 'BDT',
+          showBdt: currencyValidation.value.showBdt,
+          showAdditionalCurrency: currencyValidation.value.showAdditionalCurrency,
+          additionalCurrencyCode: currencyValidation.value.additionalCurrencyCode,
+          additionalCurrencyAmount:
+            currencyValidation.value.additionalCurrencyAmount !== null
+              ? new Prisma.Decimal(currencyValidation.value.additionalCurrencyAmount)
+              : null,
           status: paid.gte(total) && total.gt(0) ? 'PAID' : paid.gt(0) ? 'PARTIALLY_PAID' : 'ISSUED',
           consultantName: body.consultantName ?? req.user.username,
           ceoName: body.ceoName ?? 'CEO — Fly Foreign',
@@ -639,6 +676,10 @@ export class FinanceController {
       invoiceType?: string;
       consultantName?: string;
       isCancelled?: boolean;
+      showBdt?: boolean;
+      showAdditionalCurrency?: boolean;
+      additionalCurrencyCode?: string | null;
+      additionalCurrencyAmount?: string | number | null;
     },
   ) {
     const existing = await this.prisma.invoice.findFirst({
@@ -677,6 +718,50 @@ export class FinanceController {
     if (paid.gt(total)) {
       throw new BadRequestException('Paid amount cannot exceed invoice total.');
     }
+    const touchesCurrencyDisplay =
+      body.showBdt !== undefined ||
+      body.showAdditionalCurrency !== undefined ||
+      body.additionalCurrencyCode !== undefined ||
+      body.additionalCurrencyAmount !== undefined;
+    let nextCurrencyDisplay:
+      | {
+          showBdt: boolean;
+          showAdditionalCurrency: boolean;
+          additionalCurrencyCode: string | null;
+          additionalCurrencyAmount: Prisma.Decimal | null;
+        }
+      | undefined;
+    if (touchesCurrencyDisplay) {
+      const currencyValidation = validateInvoiceCurrencyDisplay({
+        showBdt: body.showBdt !== undefined ? body.showBdt : existing.showBdt,
+        showAdditionalCurrency:
+          body.showAdditionalCurrency !== undefined
+            ? body.showAdditionalCurrency
+            : existing.showAdditionalCurrency,
+        additionalCurrencyCode:
+          body.additionalCurrencyCode !== undefined
+            ? body.additionalCurrencyCode
+            : existing.additionalCurrencyCode,
+        additionalCurrencyAmount:
+          body.additionalCurrencyAmount !== undefined
+            ? body.additionalCurrencyAmount
+            : existing.additionalCurrencyAmount !== null
+              ? existing.additionalCurrencyAmount.toString()
+              : null,
+      });
+      if (!currencyValidation.valid) {
+        throw new BadRequestException(currencyValidation.error);
+      }
+      nextCurrencyDisplay = {
+        showBdt: currencyValidation.value.showBdt,
+        showAdditionalCurrency: currencyValidation.value.showAdditionalCurrency,
+        additionalCurrencyCode: currencyValidation.value.additionalCurrencyCode,
+        additionalCurrencyAmount:
+          currencyValidation.value.additionalCurrencyAmount !== null
+            ? new Prisma.Decimal(currencyValidation.value.additionalCurrencyAmount)
+            : null,
+      };
+    }
     const cancelled = body.isCancelled ?? existing.isCancelled;
     const nextStatus = cancelled
       ? 'CANCELLED'
@@ -700,6 +785,7 @@ export class FinanceController {
           consultantName: body.consultantName ?? existing.consultantName,
           isCancelled: cancelled,
           status: nextStatus,
+          ...(nextCurrencyDisplay ? nextCurrencyDisplay : {}),
         },
       });
 
@@ -1084,7 +1170,7 @@ export class FinanceController {
   @RequirePermission('payroll', PermissionAction.VIEW)
   async listPayrollRuns(@Req() req: Request & { user: AuthenticatedUser }) {
     const scope = resolveResourceScope(req.user, 'payroll');
-    const [runs, employees, branches, scheduleCfg] = await Promise.all([
+    const [runs, employees, branches, scheduleCfg, branchContacts] = await Promise.all([
       this.prisma.payrollRun.findMany({
         where: { tenantId: req.user.tenantId },
         include: { items: true },
@@ -1111,9 +1197,10 @@ export class FinanceController {
       }),
       this.prisma.branch.findMany({
         where: { tenantId: req.user.tenantId },
-        select: { id: true, name: true, code: true, address: true },
+        select: { id: true, name: true, code: true, address: true, city: true, country: true },
       }),
       this.getPayrollScheduleConfig(req.user.tenantId),
+      getBranchContactMap(this.prisma, req.user.tenantId),
     ]);
     const empUserIds = employees.map((e) => e.userId).filter(Boolean);
     const empUsers =
@@ -1124,7 +1211,19 @@ export class FinanceController {
           })
         : [];
     const empUserMap = new Map(empUsers.map((u) => [u.id, u]));
-    const branchMap = new Map(branches.map((b) => [b.id, b]));
+    const branchMap = new Map(
+      branches.map((b) => {
+        const contact = branchContacts.get(b.id);
+        return [
+          b.id,
+          {
+            ...b,
+            phone: contact?.phone ?? null,
+            email: contact?.email ?? null,
+          },
+        ];
+      }),
+    );
     const empMap = new Map(
       employees.map((e) => {
         const u = empUserMap.get(e.userId);
@@ -1768,7 +1867,7 @@ export class FinanceController {
       ownEmpProfileId = ep?.id ?? scope.ownUserIdOnly;
     }
 
-    const [list, employees, branches] = await Promise.all([
+    const [list, employees, branches, branchContacts] = await Promise.all([
       this.prisma.commissionSnapshot.findMany({
         where: {
           tenantId: req.user.tenantId,
@@ -1818,9 +1917,22 @@ export class FinanceController {
           country: true,
         },
       }),
+      getBranchContactMap(this.prisma, req.user.tenantId),
     ]);
     const empMap = new Map(employees.map((e) => [e.id, e]));
-    const branchMap = new Map(branches.map((b) => [b.id, b]));
+    const branchMap = new Map(
+      branches.map((b) => {
+        const contact = branchContacts.get(b.id);
+        return [
+          b.id,
+          {
+            ...b,
+            phone: contact?.phone ?? null,
+            email: contact?.email ?? null,
+          },
+        ];
+      }),
+    );
     return list
       .filter((c) => {
         const invs = c.serviceCase?.invoices ?? [];

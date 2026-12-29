@@ -5,12 +5,18 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { UserCategory, findCountryByNameOrCode } from '@fly-foreign/shared';
+import {
+  NormalizedInvoiceCurrencyDisplay,
+  UserCategory,
+  findCountryByNameOrCode,
+  validateInvoiceCurrencyDisplay,
+} from '@fly-foreign/shared';
 import { randomBytes, randomUUID } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { getBranchContactMap } from '../organization/branch-contact.util';
 import { PrismaService } from '../prisma/prisma.service';
 import {
   canViewSensitiveMedical,
@@ -533,6 +539,10 @@ export class OperationsService {
       supplierCost?: string;
       commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
       commissionValue?: string;
+      showBdt?: boolean;
+      showAdditionalCurrency?: boolean;
+      additionalCurrencyCode?: string | null;
+      additionalCurrencyAmount?: string | number | null;
       airTicket?: {
         fromCountry: string;
         toCountry: string;
@@ -842,6 +852,16 @@ export class OperationsService {
           }
           const profit = price.sub(cost);
 
+          const currencyValidation = validateInvoiceCurrencyDisplay({
+            showBdt: input.showBdt,
+            showAdditionalCurrency: input.showAdditionalCurrency,
+            additionalCurrencyCode: input.additionalCurrencyCode,
+            additionalCurrencyAmount: input.additionalCurrencyAmount,
+          });
+          if (!currencyValidation.valid) {
+            throw new BadRequestException(currencyValidation.error);
+          }
+
           const cleanPaymentCategory = (input.paymentCategory ?? '').trim().slice(0, 200);
           if (cleanPaymentCategory) {
             detailsJson.paymentCategory = cleanPaymentCategory;
@@ -896,6 +916,7 @@ export class OperationsService {
             discount: disc,
             sellingPrice: price,
             advancePayment: advance,
+            currencyDisplay: currencyValidation.value,
           });
           if (createdApplicants.length > 0) {
             await tx.applicationApplicant.createMany({
@@ -1227,10 +1248,13 @@ export class OperationsService {
       );
     }
 
+    const scope = resolveResourceScope(user, 'crm');
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, tenantId },
       select: {
         id: true,
+        assignedBranchId: true,
+        assignedEmployeeId: true,
         photoStorageKey: true,
         photoMimeType: true,
         photoUrl: true,
@@ -1238,6 +1262,35 @@ export class OperationsService {
     });
     if (!customer || (!customer.photoStorageKey && !customer.photoUrl)) {
       throw new NotFoundException('Customer photo not found');
+    }
+    if (
+      scope.enforcedBranchId &&
+      customer.assignedBranchId &&
+      customer.assignedBranchId !== scope.enforcedBranchId
+    ) {
+      throw new ForbiddenException('Customer belongs to a different branch.');
+    }
+    if (scope.ownUserIdOnly) {
+      const empProfile = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId, userId: scope.ownUserIdOnly },
+        select: { id: true },
+      });
+      const ownIds = Array.from(new Set([scope.ownUserIdOnly, empProfile?.id].filter((v): v is string => Boolean(v))));
+      const ownSet = new Set(ownIds);
+      const hasOwnCase = await this.prisma.serviceCase.findFirst({
+        where: {
+          tenantId,
+          customerId: customer.id,
+          OR: [
+            { assignedStaffId: { in: ownIds } },
+            { assignedAgentId: { in: ownIds } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (!ownSet.has(customer.assignedEmployeeId ?? '') && !hasOwnCase) {
+        throw new ForbiddenException('You do not have permission to access this customer photo.');
+      }
     }
 
     if (customer.photoUrl && customer.photoUrl.startsWith('data:image/')) {
@@ -1308,6 +1361,25 @@ export class OperationsService {
     ) {
       throw new ForbiddenException('Customer belongs to a different branch.');
     }
+    if (scope.ownUserIdOnly) {
+      const empProfile = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId, userId: scope.ownUserIdOnly },
+        select: { id: true },
+      });
+      const ownSet = new Set([scope.ownUserIdOnly, empProfile?.id].filter((v): v is string => Boolean(v)));
+      const isAssignedToSelf =
+        (customer.assignedEmployeeId && ownSet.has(customer.assignedEmployeeId)) ||
+        customer.serviceCases.some(
+          (sc) =>
+            (sc.assignedStaffId && ownSet.has(sc.assignedStaffId)) ||
+            (sc.assignedAgentId && ownSet.has(sc.assignedAgentId)),
+        );
+      if (!isAssignedToSelf) {
+        throw new ForbiddenException(
+          'Access denied: you are not authorized to access this customer record.',
+        );
+      }
+    }
 
     let barcodeCode = customer.barcodeCode;
     if (!barcodeCode) {
@@ -1343,12 +1415,38 @@ export class OperationsService {
 
     const resolvedBranchId =
       customer.assignedBranchId ?? customer.serviceCases[0]?.branchId ?? null;
-    const branch = resolvedBranchId
-      ? await this.prisma.branch.findUnique({
-          where: { id: resolvedBranchId },
-          select: { id: true, name: true, code: true, address: true, city: true, country: true },
-        })
-      : null;
+    const allRelatedBranchIds = Array.from(
+      new Set(
+        [
+          resolvedBranchId,
+          ...customer.serviceCases.map((sc) => sc.branchId),
+          ...customer.serviceCases.flatMap((sc) => sc.invoices.map((inv) => inv.branchId)),
+        ].filter((id): id is string => Boolean(id)),
+      ),
+    );
+    const [relatedBranches, branchContacts] = await Promise.all([
+      allRelatedBranchIds.length > 0
+        ? this.prisma.branch.findMany({
+            where: { id: { in: allRelatedBranchIds } },
+            select: { id: true, name: true, code: true, address: true, city: true, country: true },
+          })
+        : Promise.resolve([]),
+      getBranchContactMap(this.prisma, tenantId),
+    ]);
+    const relatedBranchMap = new Map(
+      relatedBranches.map((b) => {
+        const contact = branchContacts.get(b.id);
+        return [
+          b.id,
+          {
+            ...b,
+            phone: contact?.phone ?? null,
+            email: contact?.email ?? null,
+          },
+        ];
+      }),
+    );
+    const branch = resolvedBranchId ? relatedBranchMap.get(resolvedBranchId) ?? null : null;
 
     const caseIds = customer.serviceCases.map((s) => s.id);
     const [documents, communications, auditTimeline] = await Promise.all([
@@ -1383,6 +1481,11 @@ export class OperationsService {
     const allowMedical = canViewSensitiveMedical(user);
     const safeServiceCases = customer.serviceCases.map((sc) => ({
       ...sc,
+      branch: relatedBranchMap.get(sc.branchId) ?? branch,
+      invoices: sc.invoices.map((inv) => ({
+        ...inv,
+        branch: relatedBranchMap.get(inv.branchId) ?? relatedBranchMap.get(sc.branchId) ?? branch,
+      })),
       internalNotes:
         sc.category === 'FOREIGN_MEDICAL' && !allowMedical
           ? '[Restricted Medical Record]'
@@ -1415,6 +1518,8 @@ export class OperationsService {
       branchAddress: branch?.address ?? null,
       branchCity: branch?.city ?? null,
       branchCountry: branch?.country ?? null,
+      branchPhone: branch?.phone ?? null,
+      branchEmail: branch?.email ?? null,
       documents: allowMedical
         ? documents
         : documents.filter((d) => !d.documentType.toUpperCase().includes('MEDICAL')),
@@ -1623,6 +1728,10 @@ export class OperationsService {
       assignedAgentId?: string;
       commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
       commissionValue?: string;
+      showBdt?: boolean;
+      showAdditionalCurrency?: boolean;
+      additionalCurrencyCode?: string | null;
+      additionalCurrencyAmount?: string | number | null;
       applicantIds?: string[];
       internalNotes?: string;
       details?: Record<string, unknown>;
@@ -1788,6 +1897,16 @@ export class OperationsService {
         profit,
       });
 
+      const currencyValidation = validateInvoiceCurrencyDisplay({
+        showBdt: input.showBdt,
+        showAdditionalCurrency: input.showAdditionalCurrency,
+        additionalCurrencyCode: input.additionalCurrencyCode,
+        additionalCurrencyAmount: input.additionalCurrencyAmount,
+      });
+      if (!currencyValidation.valid) {
+        throw new BadRequestException(currencyValidation.error);
+      }
+
       await this.recordAutoInvoiceTx(tx, {
         tenantId,
         companyId: companyId!,
@@ -1798,6 +1917,7 @@ export class OperationsService {
         discount: disc,
         sellingPrice: price,
         advancePayment: advance,
+        currencyDisplay: currencyValidation.value,
       });
 
       if (input.applicantIds && input.applicantIds.length > 0) {
@@ -1849,9 +1969,11 @@ export class OperationsService {
       discount: Prisma.Decimal;
       sellingPrice: Prisma.Decimal;
       advancePayment: Prisma.Decimal;
+      currencyDisplay?: NormalizedInvoiceCurrencyDisplay;
     },
   ) {
-    if (params.sellingPrice.lte(0)) return null;
+    const hasDisplayOnlyCurrency = Boolean(params.currencyDisplay?.showAdditionalCurrency);
+    if (params.sellingPrice.lte(0) && !hasDisplayOnlyCurrency) return null;
     const sub = params.regularPrice.gt(0) ? params.regularPrice : params.sellingPrice;
     const disc = params.discount.gt(0)
       ? params.discount
@@ -1897,7 +2019,20 @@ export class OperationsService {
         totalAmount: total,
         paidAmount: paid,
         currency: 'BDT',
-        status: paid.gte(total) ? 'PAID' : paid.gt(0) ? 'PARTIALLY_PAID' : 'ISSUED',
+        showBdt: params.currencyDisplay?.showBdt ?? true,
+        showAdditionalCurrency: params.currencyDisplay?.showAdditionalCurrency ?? false,
+        additionalCurrencyCode: params.currencyDisplay?.additionalCurrencyCode ?? null,
+        additionalCurrencyAmount:
+          params.currencyDisplay?.additionalCurrencyAmount !== null &&
+          params.currencyDisplay?.additionalCurrencyAmount !== undefined
+            ? new Prisma.Decimal(params.currencyDisplay.additionalCurrencyAmount)
+            : null,
+        status:
+          total.gt(0) && paid.gte(total)
+            ? 'PAID'
+            : paid.gt(0)
+              ? 'PARTIALLY_PAID'
+              : 'ISSUED',
         consultantName: 'Fly Foreign Desk',
         ceoName: 'CEO — Fly Foreign',
         officeAdminName: 'Office Admin / Authority',

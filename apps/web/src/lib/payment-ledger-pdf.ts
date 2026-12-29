@@ -128,6 +128,8 @@ export interface PaymentLedgerPdfInput {
   branchName: string;
   branchCode: string;
   branchAddress: string;
+  branchPhone?: string | null;
+  branchEmail?: string | null;
   totalBilled: number;
   totalPaid: number;
   outstandingDue: number;
@@ -181,16 +183,21 @@ export async function downloadPaymentLedgerPdf(input: PaymentLedgerPdfInput) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(
-      `${input.branchName}${input.branchCode ? ` (${input.branchCode})` : ''}`,
-      margin,
-      30.5,
-    );
+    const branchHeading = `${input.branchName}${input.branchCode ? ` (${input.branchCode})` : ''}`;
+    doc.text(doc.splitTextToSize(branchHeading, 120)[0] ?? branchHeading, margin, 29.8);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
+    doc.setFontSize(7.4);
     doc.setTextColor(71, 85, 105);
-    const headerAddr = input.branchAddress || company.address;
-    doc.text([headerAddr, company.phone ? `Tel: ${company.phone}` : ''].filter(Boolean).join(' • '), margin, 34.5);
+    const headerAddr = (input.branchAddress || company.address || '').trim();
+    const headerPhone = (input.branchPhone || company.phone || '').trim();
+    const headerEmail = (input.branchEmail || company.email || '').trim();
+    if (headerAddr) {
+      doc.text(doc.splitTextToSize(headerAddr, 120)[0] ?? headerAddr, margin, 33.4);
+    }
+    const contactStr = [headerPhone ? `Tel: ${headerPhone}` : '', headerEmail].filter(Boolean).join(' • ');
+    if (contactStr) {
+      doc.text(doc.splitTextToSize(contactStr, 120)[0] ?? contactStr, margin, headerAddr ? 36.8 : 33.4);
+    }
 
     const bcW = 54;
     const bcX = pageW - margin - bcW;

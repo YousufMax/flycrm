@@ -137,6 +137,7 @@ export interface ServiceFile2CopyPdfInput {
   branchCode?: string | null;
   branchAddress?: string | null;
   branchPhone?: string | null;
+  branchEmail?: string | null;
   regularPrice?: number;
   discount?: number;
   sellingPrice: number;
@@ -210,19 +211,21 @@ export async function downloadServiceFile2CopyPdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(
-      `${branchLabel}${input.branchCode ? ` (${input.branchCode})` : ''}`,
-      margin,
-      30.5,
-    );
+    const branchHeading = `${branchLabel}${input.branchCode ? ` (${input.branchCode})` : ''}`;
+    doc.text(doc.splitTextToSize(branchHeading, 122)[0] ?? branchHeading, margin, 29.8);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
+    doc.setFontSize(7.4);
     doc.setTextColor(71, 85, 105);
-    doc.text(
-      `${input.branchAddress || 'Corporate Head Office'}${input.branchPhone ? ` • Tel: ${input.branchPhone}` : ''}`,
-      margin,
-      34.5,
-    );
+    const resolvedAddr = (input.branchAddress || company.address || '').trim();
+    const resolvedPhone = (input.branchPhone || company.phone || '').trim();
+    const resolvedEmail = (input.branchEmail || company.email || '').trim();
+    if (resolvedAddr) {
+      doc.text(doc.splitTextToSize(resolvedAddr, 122)[0] ?? resolvedAddr, margin, 33.4);
+    }
+    const contactStr = [resolvedPhone ? `Tel: ${resolvedPhone}` : '', resolvedEmail].filter(Boolean).join(' • ');
+    if (contactStr) {
+      doc.text(doc.splitTextToSize(contactStr, 122)[0] ?? contactStr, margin, resolvedAddr ? 36.8 : 33.4);
+    }
 
     // 3. Header Right: Scannable Code-39 Barcode
     const bcW = 52;
@@ -585,7 +588,12 @@ export async function downloadServiceFile2CopyPdf(
     doc.setTextColor(100, 116, 139);
     const footerLine = company.footerText
       ? company.footerText
-      : [company.address || input.branchAddress || 'Corporate Head Office', company.website, company.email]
+      : [
+          input.branchAddress || company.address,
+          input.branchPhone || company.phone,
+          input.branchEmail || company.email,
+          company.website,
+        ]
           .filter(Boolean)
           .join(' • ');
     const footerLines = doc.splitTextToSize(footerLine, contentW - 35);

@@ -25,6 +25,7 @@ import { Request, Response } from 'express';
 import { DOCUMENTS_UPLOAD_ROOT } from '../documents/documents.service';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
+import { getBranchContactMap } from '../organization/branch-contact.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
@@ -348,6 +349,10 @@ export class OperationsController {
       supplierCost?: string;
       commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
       commissionValue?: string;
+      showBdt?: boolean;
+      showAdditionalCurrency?: boolean;
+      additionalCurrencyCode?: string | null;
+      additionalCurrencyAmount?: string | number | null;
       airTicket?: {
         fromCountry: string;
         toCountry: string;
@@ -1078,7 +1083,7 @@ export class OperationsController {
       });
       ownIds = [scope.ownUserIdOnly, ...(emp ? [emp.id] : [])];
     }
-    const [cases, branches] = await Promise.all([
+    const [cases, branches, branchContacts] = await Promise.all([
       this.prisma.serviceCase.findMany({
         where: {
           tenantId: req.user.tenantId,
@@ -1120,16 +1125,20 @@ export class OperationsController {
         where: { tenantId: req.user.tenantId },
         select: { id: true, name: true, code: true, city: true, address: true },
       }),
+      getBranchContactMap(this.prisma, req.user.tenantId),
     ]);
 
     const brMap = new Map(branches.map((b) => [b.id, b]));
     return cases.map((sc) => {
       const br = brMap.get(sc.branchId);
+      const contact = branchContacts.get(sc.branchId);
       return {
         ...sc,
         branchName: br?.name ?? null,
         branchCode: br?.code ?? null,
         branchAddress: br?.address ?? null,
+        branchPhone: contact?.phone ?? null,
+        branchEmail: contact?.email ?? null,
         passportCustody: (sc.passportCustody ?? []).map((pc) => ({
           ...pc,
           receivedPhotoUrl: this.opsService.findReceivedPhotoUrl(
@@ -1169,6 +1178,10 @@ export class OperationsController {
       assignedAgentId?: string;
       commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
       commissionValue?: string;
+      showBdt?: boolean;
+      showAdditionalCurrency?: boolean;
+      additionalCurrencyCode?: string | null;
+      additionalCurrencyAmount?: string | number | null;
       applicantIds?: string[];
       internalNotes?: string;
       details?: Record<string, unknown>;

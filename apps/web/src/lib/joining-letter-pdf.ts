@@ -5,6 +5,9 @@ export interface JoiningLetterData {
   fullName: string;
   roleLabel: string;
   branchName: string;
+  branchAddress?: string | null;
+  branchPhone?: string | null;
+  branchEmail?: string | null;
   joiningDate: string;
   probationMonths: string;
   basicSalary: string;
@@ -82,8 +85,11 @@ export async function buildJoiningLetterPdf(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(71, 85, 105);
+  const letterheadAddr = (data.branchAddress || company.address || '').trim();
+  const letterheadPhone = (data.branchPhone || company.phone || '').trim();
+  const letterheadEmail = (data.branchEmail || company.email || '').trim();
   doc.text(
-    company.address || '',
+    doc.splitTextToSize(letterheadAddr, 118)[0] ?? letterheadAddr,
     margin,
     29.5,
   );
@@ -92,10 +98,10 @@ export async function buildJoiningLetterPdf(
   doc.setFontSize(8);
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
-  doc.text(company.phone ? `Phone: ${company.phone}` : '', pageW - margin, 14, { align: 'right' });
+  doc.text(letterheadPhone ? `Phone: ${letterheadPhone}` : '', pageW - margin, 14, { align: 'right' });
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
-  doc.text(company.email ? `Email: ${company.email}` : '', pageW - margin, 19, {
+  doc.text(letterheadEmail ? `Email: ${letterheadEmail}` : '', pageW - margin, 19, {
     align: 'right',
   });
   doc.setTextColor(226, 19, 110);

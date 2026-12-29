@@ -1,3 +1,5 @@
+import { findCountryByNameOrCode } from '@fly-foreign/shared';
+
 /**
  * Normalizes any local or international phone number for WhatsApp `wa.me` links.
  * - Handles `+` and `00` international prefixes (UAE, Saudi, UK, US, Malaysia, etc.)
@@ -70,15 +72,44 @@ export function formatDisplayPhone(
 ): string {
   const raw = String(rawNumber ?? '').trim();
   if (!raw) return '—';
-  if (raw.startsWith('+')) return raw;
-
-  const digits = raw.replace(/\D/g, '');
-  if (!digits) return raw;
 
   const rawDial = String(dialCode ?? '').trim();
-  if (!rawDial) return digits;
+  const countryFallback =
+    rawDial && !/^\+?\d+$/.test(rawDial) ? findCountryByNameOrCode(rawDial) : null;
+  const resolvedDial = countryFallback ? countryFallback.dialCode : rawDial;
+  const dialDigits = resolvedDial.replace(/\D/g, '');
 
-  const dialDigits = rawDial.replace(/\D/g, '');
+  // Input already starts with '+' (e.g. "+8801400000001", "+60 12-000-0002", "+971 50 000 003")
+  if (raw.startsWith('+')) {
+    const allDigits = raw.replace(/\D/g, '');
+    if (!allDigits) return raw;
+    if (dialDigits && allDigits.startsWith(dialDigits)) {
+      let local = allDigits.slice(dialDigits.length);
+      if (dialDigits !== '39' && local.startsWith('0') && local.length >= 8) {
+        local = local.replace(/^0+/, '');
+      }
+      return local ? `+${dialDigits} ${local}` : `+${dialDigits}`;
+    }
+    const match = raw.match(/^\+(\d{1,4})[\s\-]*(.+)$/);
+    if (match) {
+      const code = match[1];
+      let rest = match[2].replace(/\D/g, '');
+      if (code !== '39' && rest.startsWith('0') && rest.length >= 8) {
+        rest = rest.replace(/^0+/, '');
+      }
+      return rest ? `+${code} ${rest}` : `+${code}`;
+    }
+    return `+${allDigits}`;
+  }
+
+  let digits = raw.replace(/\D/g, '');
+  if (!digits) return raw;
+
+  // Strip international exit code '00'
+  if (digits.startsWith('00') && digits.length > 10) {
+    digits = digits.slice(2);
+  }
+
   if (!dialDigits) return digits;
   const normalizedDial = `+${dialDigits}`;
 

@@ -13,6 +13,13 @@ import { downloadPaymentLedgerPdf } from '@/lib/payment-ledger-pdf';
 import { downloadClientIdCardPdf } from '@/lib/service-file-pdf';
 import { buildWhatsAppUrl, formatDisplayPhone } from '@/lib/whatsapp';
 import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
+import {
+  AdditionalCurrencyDisplaySection,
+  DEFAULT_ADDITIONAL_CURRENCY,
+  toEditableAdditionalCurrency,
+  validateAdditionalCurrencyClient,
+  type AdditionalCurrencyValue,
+} from '@/components/crm/AdditionalCurrencyDisplaySection';
 import { ProfessionSelect } from '@/components/crm/ProfessionSelect';
 import { SearchableNationalitySelect } from '@/components/ui/country-phone-input';
 import {
@@ -226,6 +233,8 @@ interface CustomerProfile {
   branchAddress?: string | null;
   branchCity?: string | null;
   branchCountry?: string | null;
+  branchPhone?: string | null;
+  branchEmail?: string | null;
   createdAt: string;
   applicants: WorkspaceApplicant[];
   serviceCases: WorkspaceCase[];
@@ -330,6 +339,8 @@ export default function CustomerProfilePage() {
   const [wsEditInv, setWsEditInv] = useState<(typeof allInvoices)[number] | null>(null);
   const [wsEditTotal, setWsEditTotal] = useState('0');
   const [wsEditPaid, setWsEditPaid] = useState('0');
+  const [wsEditCurrencyDisplay, setWsEditCurrencyDisplay] =
+    useState<AdditionalCurrencyValue>(DEFAULT_ADDITIONAL_CURRENCY);
   const [wsSavingInv, setWsSavingInv] = useState(false);
 
   const [wsEditingPayId, setWsEditingPayId] = useState<string | null>(null);
@@ -385,6 +396,11 @@ export default function CustomerProfilePage() {
   const submitWsEditInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!wsEditInv) return;
+    const currencyErr = validateAdditionalCurrencyClient(wsEditCurrencyDisplay);
+    if (currencyErr) {
+      setError(currencyErr);
+      return;
+    }
     setWsSavingInv(true);
     setError(null);
     try {
@@ -397,10 +413,15 @@ export default function CustomerProfilePage() {
           discount: 0,
           totalAmount: wsEditTotal,
           paidAmount: wsEditPaid,
+          showBdt: wsEditCurrencyDisplay.showBdt,
+          showAdditionalCurrency: wsEditCurrencyDisplay.showAdditionalCurrency,
+          additionalCurrencyCode: wsEditCurrencyDisplay.additionalCurrencyCode || null,
+          additionalCurrencyAmount: wsEditCurrencyDisplay.additionalCurrencyAmount || null,
         }),
       });
       if (!res.ok) {
-        setError('Failed to update invoice.');
+        const errBody = await res.json().catch(() => null);
+        setError(errBody?.message || 'Failed to update invoice.');
         return;
       }
       setNotice(`Invoice ${wsEditInv.invoiceNumber} updated.`);
@@ -2381,11 +2402,34 @@ export default function CustomerProfilePage() {
                   className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/70 p-3.5"
                 >
                   <div>
-                    <span className="font-mono font-bold text-slate-900">
-                      {inv.invoiceNumber}
-                    </span>{' '}
-                    <span className="text-slate-500">({inv.caseCode})</span>
-                    <div className="mt-0.5 tabular-nums text-slate-600">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-mono font-bold text-slate-900">
+                        {inv.invoiceNumber}
+                      </span>
+                      <span className="text-slate-500">({inv.caseCode})</span>
+                      {inv.paymentCategory?.trim() ? (
+                        <span className="rounded-md bg-pink-50 px-2 py-0.5 text-[10.5px] font-bold text-[#E2136E] ring-1 ring-pink-200/70">
+                          {inv.paymentCategory.trim()}
+                        </span>
+                      ) : null}
+                      <span className="rounded-md bg-white px-2 py-0.5 text-[10.5px] font-semibold text-slate-700 ring-1 ring-slate-200/80">
+                        {humanizeWsEnum(inv.category)}
+                      </span>
+                      {inv.destination && inv.destination !== 'Global' && (
+                        <span className="text-[11px] font-medium text-slate-600">
+                          • {inv.destination}
+                        </span>
+                      )}
+                      <span className="text-[10.5px] text-slate-400">
+                        •{' '}
+                        {new Date(inv.createdAt).toLocaleDateString('en-GB', {
+                          day: '2-digit',
+                          month: 'short',
+                          year: 'numeric',
+                        })}
+                      </span>
+                    </div>
+                    <div className="mt-1 tabular-nums text-slate-600">
                       Total: <strong>{totalAmt.toLocaleString()}</strong> • Paid:{' '}
                       <strong className="text-emerald-700">{paidAmt.toLocaleString()}</strong> • Due:{' '}
                       <strong className="text-rose-600">{due.toLocaleString()}</strong>
@@ -2411,6 +2455,16 @@ export default function CustomerProfilePage() {
                           setWsEditInv(inv);
                           setWsEditTotal(String(totalAmt));
                           setWsEditPaid(String(paidAmt));
+                          setWsEditCurrencyDisplay(
+                            toEditableAdditionalCurrency(
+                              inv as unknown as {
+                                showBdt?: boolean | null;
+                                showAdditionalCurrency?: boolean | null;
+                                additionalCurrencyCode?: string | null;
+                                additionalCurrencyAmount?: string | number | null;
+                              },
+                            ),
+                          );
                         }}
                         className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
                       >
@@ -2420,6 +2474,15 @@ export default function CustomerProfilePage() {
                     <button
                       type="button"
                       onClick={async () => {
+                        const invBranch = (inv as unknown as {
+                          branch?: {
+                            name?: string | null;
+                            code?: string | null;
+                            address?: string | null;
+                            phone?: string | null;
+                            email?: string | null;
+                          } | null;
+                        }).branch;
                         await downloadCorporateInvoicePdf({
                           invoiceNumber: inv.invoiceNumber,
                           issuedAt: new Date(inv.createdAt).toLocaleDateString('en-GB', {
@@ -2453,11 +2516,27 @@ export default function CustomerProfilePage() {
                           categoryLabel: humanizeWsEnum(inv.category),
                           paymentCategory: inv.paymentCategory || null,
                           destination: inv.destination,
-                          branchName: profile.branchName || 'Head Office',
-                          branchCode: profile.branchCode || 'HQ',
+                          branchName: invBranch?.name || profile.branchName || 'Head Office',
+                          branchCode: invBranch?.code || profile.branchCode || 'HQ',
                           branchAddress:
-                            profile.branchAddress || company.address || '',
-                          branchPhone: company.phone || '',
+                            invBranch?.address || profile.branchAddress || company.address || '',
+                          branchPhone: invBranch?.phone || profile.branchPhone || company.phone || '',
+                          branchEmail: invBranch?.email || profile.branchEmail || company.email || '',
+                          showBdt:
+                            (inv as unknown as { showBdt?: boolean | null }).showBdt !== undefined &&
+                            (inv as unknown as { showBdt?: boolean | null }).showBdt !== null
+                              ? Boolean((inv as unknown as { showBdt?: boolean | null }).showBdt)
+                              : true,
+                          showAdditionalCurrency: Boolean(
+                            (inv as unknown as { showAdditionalCurrency?: boolean | null }).showAdditionalCurrency,
+                          ),
+                          additionalCurrencyCode:
+                            (inv as unknown as { additionalCurrencyCode?: string | null }).additionalCurrencyCode ?? null,
+                          additionalCurrencyAmount:
+                            (inv as unknown as { additionalCurrencyAmount?: string | number | null }).additionalCurrencyAmount !== undefined &&
+                            (inv as unknown as { additionalCurrencyAmount?: string | number | null }).additionalCurrencyAmount !== null
+                              ? Number((inv as unknown as { additionalCurrencyAmount?: string | number | null }).additionalCurrencyAmount)
+                              : null,
                         });
                       }}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 font-semibold text-slate-800 hover:border-[#E2136E] hover:text-[#E2136E]"
@@ -2499,7 +2578,7 @@ export default function CustomerProfilePage() {
                     customerCode: profile.customerCode,
                     barcodeCode: profile.barcodeCode ?? profile.customerCode,
                     customerName: `${profile.title ? `${profile.title} ` : ''}${profile.fullName}`,
-                    customerPhone: `${profile.countryCode ?? ''} ${profile.phone.replace(/\D/g, '')}`.trim(),
+                    customerPhone: formatDisplayPhone(profile.phone, profile.countryCode),
                     customerAddress:
                       [profile.presentAddress, profile.city, profile.districtState, profile.postalZipCode, profile.country]
                         .filter(Boolean)
@@ -2507,6 +2586,8 @@ export default function CustomerProfilePage() {
                     branchName: profile.branchName || 'Head Office',
                     branchCode: profile.branchCode || 'HQ',
                     branchAddress: profile.branchAddress || company.address || '',
+                    branchPhone: profile.branchPhone || company.phone || '',
+                    branchEmail: profile.branchEmail || company.email || '',
                     totalBilled: fin.totalInvoiced,
                     totalPaid: fin.totalPaid,
                     outstandingDue: fin.outstandingDue,
@@ -2770,11 +2851,24 @@ export default function CustomerProfilePage() {
                   key={inv.id}
                   className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-100 bg-rose-50/50 px-4 py-3"
                 >
-                  <div>
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <span className="font-mono font-bold text-slate-900">
                       {inv.invoiceNumber}
-                    </span>{' '}
-                    • {humanizeWsEnum(inv.category)}
+                    </span>
+                    <span className="text-slate-500">({inv.caseCode})</span>
+                    {inv.paymentCategory?.trim() ? (
+                      <span className="rounded-md bg-pink-50 px-2 py-0.5 text-[10.5px] font-bold text-[#E2136E] ring-1 ring-pink-200/70">
+                        {inv.paymentCategory.trim()}
+                      </span>
+                    ) : null}
+                    <span className="rounded-md bg-white px-2 py-0.5 text-[10.5px] font-semibold text-slate-700 ring-1 ring-rose-200/80">
+                      {humanizeWsEnum(inv.category)}
+                    </span>
+                    {inv.destination && inv.destination !== 'Global' && (
+                      <span className="text-[11px] font-medium text-slate-600">
+                        • {inv.destination}
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-3">
                     <span className="font-extrabold tabular-nums text-rose-700">
@@ -2923,11 +3017,11 @@ export default function CustomerProfilePage() {
           onKeyDown={(e) => {
             if (e.key === 'Escape') setWsEditInv(null);
           }}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 print:hidden"
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4 print:hidden"
         >
           <form
             onSubmit={submitWsEditInvoice}
-            className="w-full max-w-md space-y-3 rounded-2xl bg-white p-6 text-xs shadow-xl"
+            className="my-6 w-full max-w-xl space-y-3 rounded-2xl bg-white p-6 text-xs shadow-xl"
           >
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="text-sm font-extrabold text-slate-900">
@@ -2966,6 +3060,12 @@ export default function CustomerProfilePage() {
             <div className="rounded-xl bg-slate-50 px-3 py-2 text-right font-bold text-rose-600">
               Remaining Due: {Math.max(0, Number(wsEditTotal || 0) - Number(wsEditPaid || 0)).toLocaleString()}
             </div>
+            <AdditionalCurrencyDisplaySection
+              compact
+              value={wsEditCurrencyDisplay}
+              onChange={setWsEditCurrencyDisplay}
+              bdtPreviewAmount={Math.max(0, Number(wsEditTotal || 0))}
+            />
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
@@ -3605,6 +3705,8 @@ export default function CustomerProfilePage() {
                     branchName: profile.branchName || 'Head Office',
                     branchCode: profile.branchCode || 'HQ',
                     branchAddress: profile.branchAddress || company.address || '',
+                    branchPhone: profile.branchPhone || company.phone || '',
+                    branchEmail: profile.branchEmail || company.email || '',
                     assignedStaff: profile.assignedEmployeeName ?? null,
                     status: profile.status || 'ACTIVE',
                     totalBilled: fin.totalInvoiced,
@@ -3665,7 +3767,12 @@ export default function CustomerProfilePage() {
                       </div>
                       <div className="text-[10.5px] text-slate-500">
                         {profile.branchAddress || company.address || ''}
-                        {company.phone ? ` • Tel: ${company.phone}` : ''}
+                        {profile.branchPhone || company.phone
+                          ? ` • Tel: ${profile.branchPhone || company.phone}`
+                          : ''}
+                        {profile.branchEmail || company.email
+                          ? ` • ${profile.branchEmail || company.email}`
+                          : ''}
                       </div>
                     </div>
                     <div className="flex flex-col items-end text-right">

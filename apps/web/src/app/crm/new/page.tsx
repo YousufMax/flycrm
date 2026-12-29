@@ -39,6 +39,12 @@ import {
   type EmployeeSelectOption,
   type PricingCommissionValue,
 } from '@/components/crm/PricingAndCommissionSection';
+import {
+  AdditionalCurrencyDisplaySection,
+  DEFAULT_ADDITIONAL_CURRENCY,
+  validateAdditionalCurrencyClient,
+  type AdditionalCurrencyValue,
+} from '@/components/crm/AdditionalCurrencyDisplaySection';
 import { Button } from '@/components/ui/button';
 import {
   CountryPhoneInput,
@@ -254,6 +260,8 @@ function NewCustomerInner() {
   const [employees, setEmployees] = useState<EmployeeSelectOption[]>([]);
   const [pricingCommission, setPricingCommission] =
     useState<PricingCommissionValue>(EMPTY_PRICING_COMMISSION);
+  const [additionalCurrency, setAdditionalCurrency] =
+    useState<AdditionalCurrencyValue>(DEFAULT_ADDITIONAL_CURRENCY);
 
   // Step 3: Applicants & 2MB Docs
   const [primaryRelationship, setPrimaryRelationship] = useState('Self');
@@ -812,6 +820,13 @@ function NewCustomerInner() {
         return;
       }
     }
+    if (step === 2) {
+      const currencyErr = validateAdditionalCurrencyClient(additionalCurrency);
+      if (currencyErr) {
+        setError(currencyErr);
+        return;
+      }
+    }
     if (step === 3 && applicationMode === 'MULTIPLE') {
       for (let i = 0; i < extraApplicants.length; i++) {
         if (!extraApplicants[i].firstName.trim() || !extraApplicants[i].lastName.trim()) {
@@ -847,6 +862,12 @@ function NewCustomerInner() {
     setError(null);
     setSubmitting(true);
     try {
+      const currencyErr = validateAdditionalCurrencyClient(additionalCurrency);
+      if (currencyErr) {
+        setError(currencyErr);
+        scrollToAlert();
+        return;
+      }
       if (orderCategory === 'AIR_TICKET') {
         if (!airTicket.fromCountry || !airTicket.toCountry) {
           setError('Please select Departure and Arrival countries for Air Ticket.');
@@ -986,6 +1007,10 @@ function NewCustomerInner() {
           assignedEmployeeId: pricingCommission.assignedEmployeeId || undefined,
           commissionType: pricingCommission.commissionType,
           commissionValue: pricingCommission.commissionValue || undefined,
+          showBdt: additionalCurrency.showBdt,
+          showAdditionalCurrency: additionalCurrency.showAdditionalCurrency,
+          additionalCurrencyCode: additionalCurrency.additionalCurrencyCode || null,
+          additionalCurrencyAmount: additionalCurrency.additionalCurrencyAmount || null,
           applicants: applicantsPayload,
         }),
       });
@@ -1098,6 +1123,12 @@ function NewCustomerInner() {
   const handleSubmitExistingOrder = async () => {
     if (!selectedExisting) return;
     setError(null);
+    const currencyErr = validateAdditionalCurrencyClient(additionalCurrency);
+    if (currencyErr) {
+      setError(currencyErr);
+      scrollToAlert();
+      return;
+    }
     if (existingCategory === 'AIR_TICKET') {
       if (!existingAirTicket.fromCountry || !existingAirTicket.toCountry) {
         setError('Please select both Departure and Arrival countries for Air Ticket.');
@@ -1181,6 +1212,10 @@ function NewCustomerInner() {
           assignedEmployeeId: pricingCommission.assignedEmployeeId || undefined,
           commissionType: pricingCommission.commissionType,
           commissionValue: pricingCommission.commissionValue || undefined,
+          showBdt: additionalCurrency.showBdt,
+          showAdditionalCurrency: additionalCurrency.showAdditionalCurrency,
+          additionalCurrencyCode: additionalCurrency.additionalCurrencyCode || null,
+          additionalCurrencyAmount: additionalCurrency.additionalCurrencyAmount || null,
           applicantIds: existingSelectedIds,
         }),
       });
@@ -1678,6 +1713,11 @@ function NewCustomerInner() {
                     employees={employees}
                     lockRegularPrice={existingCategory === 'AIR_TICKET'}
                   />
+                  <AdditionalCurrencyDisplaySection
+                    value={additionalCurrency}
+                    onChange={setAdditionalCurrency}
+                    bdtPreviewAmount={Number(pricingCommission.sellingPrice) || 0}
+                  />
                   <div className="flex justify-end">
                     <Button
                       type="button"
@@ -2133,6 +2173,11 @@ function NewCustomerInner() {
                     employees={employees}
                     lockRegularPrice={orderCategory === 'AIR_TICKET'}
                   />
+                  <AdditionalCurrencyDisplaySection
+                    value={additionalCurrency}
+                    onChange={setAdditionalCurrency}
+                    bdtPreviewAmount={Number(pricingCommission.sellingPrice) || 0}
+                  />
                 </motion.div>
               )}
 
@@ -2548,6 +2593,11 @@ function NewCustomerInner() {
                     value={pricingCommission}
                     onChange={setPricingCommission}
                     employees={employees}
+                  />
+                  <AdditionalCurrencyDisplaySection
+                    value={additionalCurrency}
+                    onChange={setAdditionalCurrency}
+                    bdtPreviewAmount={Number(pricingCommission.sellingPrice) || 0}
                   />
                 </motion.div>
               )}

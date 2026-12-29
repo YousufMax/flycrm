@@ -1,4 +1,8 @@
 import { jsPDF } from 'jspdf';
+import {
+  findCurrencyByCode,
+  formatCurrencyAmountPdf,
+} from '@fly-foreign/shared';
 import { generateBrandedQrDataUrl } from './branded-qr';
 import { getCompanySettingsSnapshot } from './company-settings';
 import { amountToWords } from './number-to-words';
@@ -134,6 +138,11 @@ export interface CorporateInvoicePdfInput {
   branchCode: string;
   branchAddress: string;
   branchPhone: string;
+  branchEmail?: string | null;
+  showBdt?: boolean;
+  showAdditionalCurrency?: boolean;
+  additionalCurrencyCode?: string | null;
+  additionalCurrencyAmount?: number | null;
 }
 
 export async function downloadCorporateInvoicePdf(
@@ -163,7 +172,33 @@ export async function downloadCorporateInvoicePdf(
     : null;
 
   const statusLabel =
-    inv.dueAmount <= 0 ? 'PAID' : inv.paidAmount > 0 ? 'PARTIAL' : 'UNPAID';
+    inv.dueAmount <= 0 && inv.totalAmount > 0
+      ? 'PAID'
+      : inv.paidAmount > 0
+        ? 'PARTIAL'
+        : 'UNPAID';
+
+  // Display-only invoice currency configuration (never alters BDT accounting)
+  const addCode = inv.additionalCurrencyCode
+    ? String(inv.additionalCurrencyCode).trim().toUpperCase()
+    : null;
+  const addAmount =
+    inv.additionalCurrencyAmount !== undefined && inv.additionalCurrencyAmount !== null
+      ? Number(inv.additionalCurrencyAmount)
+      : NaN;
+  const addCurrencyMeta = addCode ? findCurrencyByCode(addCode) : null;
+  const showAdditional = Boolean(
+    inv.showAdditionalCurrency && addCurrencyMeta && Number.isFinite(addAmount) && addAmount > 0,
+  );
+  // Safe fallback: if both options are somehow disabled, retain BDT display
+  const showBdt =
+    inv.showBdt !== undefined && inv.showBdt !== null
+      ? Boolean(inv.showBdt) || !showAdditional
+      : true;
+  const formattedAdditional =
+    showAdditional && addCurrencyMeta
+      ? formatCurrencyAmountPdf(addAmount, addCurrencyMeta.code)
+      : '';
 
   const copies = [0, 1];
 
@@ -183,21 +218,29 @@ export async function downloadCorporateInvoicePdf(
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8.5);
     doc.setTextColor(15, 23, 42);
-    doc.text(
-      `${inv.branchName}${inv.branchCode ? ` (${inv.branchCode})` : ''}`,
-      margin,
-      30.5,
-    );
+    const branchHeading = `${inv.branchName}${inv.branchCode ? ` (${inv.branchCode})` : ''}`;
+    doc.text(doc.splitTextToSize(branchHeading, 122)[0] ?? branchHeading, margin, 29.8);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.6);
+    doc.setFontSize(7.4);
     doc.setTextColor(71, 85, 105);
-    const headerAddr = inv.branchAddress || company.address;
-    const headerPhone = inv.branchPhone || company.phone;
-    doc.text(
-      [headerAddr, headerPhone ? `Tel: ${headerPhone}` : ''].filter(Boolean).join(' • '),
-      margin,
-      34.5,
-    );
+    const headerAddr = (inv.branchAddress || company.address || '').trim();
+    const headerPhone = (inv.branchPhone || company.phone || '').trim();
+    const headerEmail = (inv.branchEmail || company.email || '').trim();
+    const contactParts = [
+      headerPhone ? `Tel: ${headerPhone}` : '',
+      headerEmail,
+    ].filter(Boolean);
+    if (headerAddr) {
+      doc.text(doc.splitTextToSize(headerAddr, 122)[0] ?? headerAddr, margin, 33.4);
+    }
+    if (contactParts.length > 0) {
+      const contactStr = contactParts.join(' • ');
+      doc.text(
+        doc.splitTextToSize(contactStr, 122)[0] ?? contactStr,
+        margin,
+        headerAddr ? 36.8 : 33.4,
+      );
+    }
 
     // Header Right: Deterministic Scannable Code-39 Barcode
     const bcW = 52;
@@ -216,7 +259,7 @@ export async function downloadCorporateInvoicePdf(
 
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.35);
-    doc.line(margin, 37.5, pageW - margin, 37.5);
+    doc.line(margin, 39.2, pageW - margin, 39.2);
 
     // Title Row + Status Pill
     doc.setFont('helvetica', 'bold');
@@ -317,7 +360,13 @@ export async function downloadCorporateInvoicePdf(
     doc.text('DESCRIPTION OF SERVICES', margin + 5, tblY + 6.5);
     doc.text('DESTINATION', margin + 95, tblY + 6.5);
     doc.text('STATUS', margin + 128, tblY + 6.5);
-    doc.text('AMOUNT (BDT)', pageW - margin - 5, tblY + 6.5, { align: 'right' });
+    const amountColHeading =
+      showBdt && showAdditional
+        ? 'AMOUNT'
+        : !showBdt && showAdditional && addCurrencyMeta
+          ? `AMOUNT (${addCurrencyMeta.code})`
+          : 'AMOUNT (BDT)';
+    doc.text(amountColHeading, pageW - margin - 5, tblY + 6.5, { align: 'right' });
     doc.line(margin, tblY + 9.5, pageW - margin, tblY + 9.5);
 
     doc.setFont('helvetica', 'bold');
@@ -345,17 +394,44 @@ export async function downloadCorporateInvoicePdf(
     doc.setTextColor(15, 23, 42);
     doc.text(inv.destination || 'Global', margin + 95, tblY + 17.5);
     doc.text(
-      inv.dueAmount <= 0 ? 'Completed' : 'In Progress',
+      inv.dueAmount <= 0 && inv.totalAmount > 0 ? 'Completed' : 'In Progress',
       margin + 128,
       tblY + 17.5,
     );
     doc.setFont('helvetica', 'bold');
-    doc.text(
-      `BDT ${inv.subtotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
-      pageW - margin - 5,
-      tblY + 17.5,
-      { align: 'right' },
-    );
+    if (showBdt && showAdditional && addCurrencyMeta) {
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        `BDT ${inv.subtotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+        pageW - margin - 5,
+        tblY + 16,
+        { align: 'right' },
+      );
+      doc.setFontSize(8);
+      doc.setTextColor(226, 19, 110);
+      doc.text(
+        `${addCurrencyMeta.code}: ${formattedAdditional}`,
+        pageW - margin - 5,
+        tblY + 21.5,
+        { align: 'right' },
+      );
+    } else if (!showBdt && showAdditional && addCurrencyMeta) {
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        formattedAdditional,
+        pageW - margin - 5,
+        tblY + 17.5,
+        { align: 'right' },
+      );
+    } else {
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        `BDT ${inv.subtotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+        pageW - margin - 5,
+        tblY + 17.5,
+        { align: 'right' },
+      );
+    }
 
     // Bottom Split: Official Notice + Summary Card
     const sumY = 140;
@@ -378,74 +454,147 @@ export async function downloadCorporateInvoicePdf(
     );
 
     const sCardX = margin + cardW + 6;
-    const sCardH = inv.discount > 0 ? 40 : 34;
-    doc.setFillColor(248, 250, 252);
-    doc.setDrawColor(226, 232, 240);
-    doc.roundedRect(sCardX, sumY, cardW, sCardH, 3, 3, 'FD');
-    let sy = sumY + 8;
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(8.5);
-    doc.setTextColor(71, 85, 105);
-    doc.text('Total Payable', sCardX + 5, sy);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(15, 23, 42);
-    doc.text(
-      `BDT ${inv.totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
-      pageW - margin - 5,
-      sy,
-      { align: 'right' },
-    );
-    sy += 6.5;
-    if (inv.discount > 0) {
-      doc.setFont('helvetica', 'normal');
-      doc.setTextColor(180, 83, 9);
-      doc.text('Corporate Discount', sCardX + 5, sy);
+    let sCardH = 34;
+    if (!showBdt && showAdditional && addCurrencyMeta) {
+      // Scenario C: Additional Currency Only — zero BDT exposed
+      sCardH = 26;
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(sCardX, sumY, cardW, sCardH, 3, 3, 'FD');
       doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.2);
+      doc.setTextColor(148, 163, 184);
+      doc.text('INVOICE TOTAL', sCardX + 5, sumY + 7.5);
+      doc.setDrawColor(226, 232, 240);
+      doc.line(sCardX + 5, sumY + 10.5, pageW - margin - 5, sumY + 10.5);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(`${addCurrencyMeta.code}:`, sCardX + 5, sumY + 19.5);
+      doc.setTextColor(226, 19, 110);
+      doc.text(formattedAdditional, pageW - margin - 5, sumY + 19.5, {
+        align: 'right',
+      });
+    } else {
+      // Scenario A (Both Currencies) or Scenario B (BDT Only)
+      const hasDiscount = inv.discount > 0;
+      const hasDue = inv.dueAmount > 0;
+      let rowCount = 2; // Total Payable + Paid Amount
+      if (showAdditional && addCurrencyMeta) rowCount += 1;
+      if (hasDiscount) rowCount += 1;
+      if (hasDue) rowCount += 1;
+      sCardH = 14 + rowCount * 6.8 + (hasDue ? 4.5 : 2.5);
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(226, 232, 240);
+      doc.roundedRect(sCardX, sumY, cardW, sCardH, 3, 3, 'FD');
+      let sy = sumY + 8;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text('Total Payable (BDT)', sCardX + 5, sy);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
       doc.text(
-        `-BDT ${inv.discount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+        `BDT ${inv.totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
         pageW - margin - 5,
         sy,
         { align: 'right' },
       );
-      sy += 6.5;
+      sy += 6.8;
+      if (showAdditional && addCurrencyMeta) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.6);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${addCurrencyMeta.code} (${addCurrencyMeta.name})`, sCardX + 5, sy);
+        doc.setTextColor(226, 19, 110);
+        doc.text(formattedAdditional, pageW - margin - 5, sy, { align: 'right' });
+        sy += 6.8;
+      }
+      if (hasDiscount) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.5);
+        doc.setTextColor(180, 83, 9);
+        doc.text('Corporate Discount', sCardX + 5, sy);
+        doc.setFont('helvetica', 'bold');
+        doc.text(
+          `-BDT ${inv.discount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+          pageW - margin - 5,
+          sy,
+          { align: 'right' },
+        );
+        sy += 6.8;
+      }
+      if (!hasDue) {
+        doc.setDrawColor(226, 232, 240);
+        doc.line(sCardX + 5, sy - 2.2, pageW - margin - 5, sy - 2.2);
+        sy += 3;
+      }
+      doc.setFont('helvetica', hasDue ? 'normal' : 'bold');
+      doc.setFontSize(hasDue ? 8.5 : 9.2);
+      doc.setTextColor(hasDue ? 71 : 5, hasDue ? 85 : 150, hasDue ? 105 : 105);
+      doc.text('Paid Amount', sCardX + 5, sy);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(5, 150, 105);
+      doc.text(
+        `BDT ${inv.paidAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+        pageW - margin - 5,
+        sy,
+        { align: 'right' },
+      );
+      if (hasDue) {
+        sy += 4.5;
+        doc.setDrawColor(226, 232, 240);
+        doc.line(sCardX + 5, sy, pageW - margin - 5, sy);
+        sy += 6.5;
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(9.5);
+        doc.setTextColor(225, 29, 72);
+        doc.text('Remaining Balance', sCardX + 5, sy);
+        doc.text(
+          `BDT ${inv.dueAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+          pageW - margin - 5,
+          sy,
+          { align: 'right' },
+        );
+      }
     }
-    doc.setFont('helvetica', 'normal');
-    doc.setTextColor(71, 85, 105);
-    doc.text('Paid Amount', sCardX + 5, sy);
-    doc.setFont('helvetica', 'bold');
-    doc.setTextColor(5, 150, 105);
-    doc.text(
-      `BDT ${inv.paidAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
-      pageW - margin - 5,
-      sy,
-      { align: 'right' },
-    );
-    sy += 4.5;
-    doc.setDrawColor(226, 232, 240);
-    doc.line(sCardX + 5, sy, pageW - margin - 5, sy);
-    sy += 6.5;
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(9.5);
-    doc.setTextColor(225, 29, 72);
-    doc.text('Remaining Balance', sCardX + 5, sy);
-    doc.text(
-      `BDT ${inv.dueAmount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
-      pageW - margin - 5,
-      sy,
-      { align: 'right' },
-    );
 
     // Total Amount (In Words) + Bengali & English Terms & Conditions Box
+    const wordsY = Math.max(188, sumY + sCardH + 6);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
     doc.setTextColor(15, 23, 42);
-    doc.text(
-      `Total Amount (In Words): ${amountToWords(inv.totalAmount, 'BDT')}`,
-      margin,
-      188,
-    );
+    let termsY = wordsY + 4.5;
+    if (!showBdt && showAdditional && addCurrencyMeta) {
+      doc.text(
+        `Total Amount (In Words): ${amountToWords(addAmount, addCurrencyMeta.code)}`,
+        margin,
+        wordsY,
+      );
+    } else if (showBdt && showAdditional && addCurrencyMeta) {
+      doc.text(
+        `Total Amount (BDT In Words): ${amountToWords(inv.totalAmount, 'BDT')}`,
+        margin,
+        wordsY,
+      );
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.6);
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        `${addCurrencyMeta.code} Amount (In Words): ${amountToWords(addAmount, addCurrencyMeta.code)}`,
+        margin,
+        wordsY + 4.5,
+      );
+      termsY = wordsY + 8;
+    } else {
+      doc.text(
+        `Total Amount (In Words): ${amountToWords(inv.totalAmount, 'BDT')}`,
+        margin,
+        wordsY,
+      );
+    }
     if (termsBoxUrl) {
-      doc.addImage(termsBoxUrl, 'PNG', margin, 192, contentW, 16);
+      doc.addImage(termsBoxUrl, 'PNG', margin, Math.min(termsY, 200), contentW, 15);
     }
 
     // Bottom QR Card (Apple-style framed) + Signature (ONLY Authorized Corporate Signatory)

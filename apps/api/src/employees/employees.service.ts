@@ -15,6 +15,7 @@ import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { removeUnpaidPayrollItemsForEmployee } from '../finance/payroll.util';
+import { getBranchContactMap } from '../organization/branch-contact.util';
 import { PrismaService } from '../prisma/prisma.service';
 
 const ADMIN_CATEGORIES = new Set<string>([
@@ -53,7 +54,7 @@ export class EmployeesService {
       if (scope.enforcedBranchId) empWhere.branchId = scope.enforcedBranchId;
       else if (scope.ownUserIdOnly) empWhere.userId = scope.ownUserIdOnly;
     }
-    const [employees, branches, contractTypes, photos, commissionSums] = await Promise.all([
+    const [employees, branches, contractTypes, photos, commissionSums, branchContacts] = await Promise.all([
       this.prisma.employeeProfile.findMany({
         where: empWhere,
         orderBy: { createdAt: 'desc' },
@@ -73,6 +74,7 @@ export class EmployeesService {
         where: { tenantId, status: { in: ['PENDING', 'APPROVED', 'SETTLED'] } },
         _sum: { commissionAmt: true },
       }),
+      getBranchContactMap(this.prisma, tenantId),
     ]);
 
     const userIds = employees.map((e) => e.userId);
@@ -109,7 +111,12 @@ export class EmployeesService {
     );
     const visibleEmployees = employees.filter((e) => !deletedUserIds.has(e.userId));
 
-    const branchMap = new Map(branches.map((b) => [b.id, b]));
+    const branchMap = new Map(
+      branches.map((b) => {
+        const contact = branchContacts.get(b.id);
+        return [b.id, { ...b, phone: contact?.phone ?? null, email: contact?.email ?? null }];
+      }),
+    );
     const contractTypeMap = new Map(contractTypes.map((c) => [c.id, c]));
     const photoMap = new Map(photos.map((p) => [p.ownerId, p.id]));
     const commMap = new Map(
@@ -186,7 +193,7 @@ export class EmployeesService {
       throw new ForbiddenException('You can only view your own employee profile');
     }
 
-    const [branch, contractType, onboarding, roleAssignments, roleHistory, documents, commissions] = await Promise.all([
+    const [branchRaw, contractType, onboarding, roleAssignments, roleHistory, documents, commissions, branchContacts] = await Promise.all([
       this.prisma.branch.findFirst({ where: { id: emp.branchId, tenantId } }),
       emp.contractTypeId
         ? this.prisma.contractType.findFirst({ where: { id: emp.contractTypeId, tenantId } })
@@ -246,7 +253,12 @@ export class EmployeesService {
         },
         orderBy: { createdAt: 'desc' },
       }),
+      getBranchContactMap(this.prisma, tenantId),
     ]);
+    const branchContact = branchRaw ? branchContacts.get(branchRaw.id) : undefined;
+    const branch = branchRaw
+      ? { ...branchRaw, phone: branchContact?.phone ?? null, email: branchContact?.email ?? null }
+      : null;
 
     const actorIds = Array.from(
       new Set([
