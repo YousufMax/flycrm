@@ -68,7 +68,7 @@ interface ReportsKpiData {
   personalCommission?: number;
   viewerCategory?: string;
   enforcedBranchId?: string | null;
-  branches?: Array<{ id: string; code: string; name: string; city: string }>;
+  branches?: Array<{ id: string; code: string; name: string; city: string; isArchived?: boolean }>;
   countryServiceBase: Array<{
     destination: string | null;
     category: string;
@@ -96,14 +96,18 @@ interface DashboardStatements {
 type FilterStatus = 'all' | 'paid' | 'pending';
 
 function getPaymentStatus(c: LiveCaseRow): 'paid' | 'pending' {
-  const mainInv = c.invoices?.[0];
-  if (mainInv) {
-    const invStatus = (mainInv.status || '').trim().toUpperCase();
-    if (invStatus === 'PAID') return 'paid';
-    if (invStatus === 'REFUNDED' || invStatus === 'CANCELLED') return 'pending';
-    const invTotal = Number(mainInv.totalAmount) || 0;
-    const invPaid = Number(mainInv.paidAmount) || 0;
-    return invTotal > 0 && invPaid >= invTotal ? 'paid' : 'pending';
+  const allInvs = c.invoices ?? [];
+  const activeInvs = allInvs.filter((inv) => {
+    const st = (inv.status || '').trim().toUpperCase();
+    return st !== 'CANCELLED' && st !== 'REFUNDED';
+  });
+  if (activeInvs.length > 0) {
+    const totalBilled = activeInvs.reduce((s, i) => s + (Number(i.totalAmount) || 0), 0);
+    const totalPaid = activeInvs.reduce((s, i) => s + (Number(i.paidAmount) || 0), 0);
+    return totalBilled > 0 && totalPaid >= totalBilled ? 'paid' : 'pending';
+  }
+  if (allInvs.length > 0) {
+    return 'pending';
   }
   const selling = Number(c.sellingPrice) || 0;
   const adv = Number(c.advancePayment) || 0;
@@ -134,18 +138,18 @@ export default function ManagementDashboardPage() {
   const canViewExecMetrics =
     !permsLoading &&
     !!ctx &&
-    (ctx.isOwnership || canAny(['reports', 'finance', 'accounting'], PermissionAction.VIEW));
+    (ctx.isOwnership || canAny(['reports', 'accounting'], PermissionAction.VIEW));
   const canAddClient =
     permsLoading || !ctx ? true : canAny(['crm', 'customers'], PermissionAction.CREATE);
   const canViewExpenses =
     permsLoading || !ctx
       ? true
-      : canAny(['income_expenses', 'accounting', 'finance'], PermissionAction.VIEW);
+      : canAny(['income_expenses', 'accounting'], PermissionAction.VIEW);
   const [cases, setCases] = useState<LiveCaseRow[]>([]);
   const [kpis, setKpis] = useState<ReportsKpiData | null>(null);
   const [statements, setStatements] = useState<DashboardStatements | null>(null);
   const [branchOptions, setBranchOptions] = useState<
-    Array<{ id: string; code: string; name: string; city: string }>
+    Array<{ id: string; code: string; name: string; city: string; isArchived?: boolean }>
   >([]);
   const [customerCount, setCustomerCount] = useState<number>(0);
   const [filter, setFilter] = useState<FilterStatus>('all');
@@ -159,6 +163,10 @@ export default function ManagementDashboardPage() {
     !permsLoading &&
     !!ctx &&
     (ctx.isOwnership || canAny(['reports'], PermissionAction.VIEW));
+  const canViewStatements =
+    !permsLoading &&
+    !!ctx &&
+    (ctx.isOwnership || canAny(['accounting'], PermissionAction.VIEW));
 
   useEffect(() => {
     if (permsLoading || !ctx) return;
@@ -179,10 +187,10 @@ export default function ManagementDashboardPage() {
             r.ok ? r.json() : null,
           )
         : Promise.resolve(null),
-      fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }).then((r) =>
+      fetch(`${API_BASE}/operations/customers${qs}`, { credentials: 'include' }).then((r) =>
         r.ok ? r.json() : [],
       ),
-      canViewReports
+      canViewStatements
         ? fetch(`${API_BASE}/finance/statements${qs}`, { credentials: 'include' })
             .then((r) => (r.ok ? r.json() : null))
             .catch(() => null)
@@ -210,7 +218,7 @@ export default function ManagementDashboardPage() {
     return () => {
       cancelled = true;
     };
-  }, [branchId, dateFrom, dateTo, permsLoading, ctx, canViewReports]);
+  }, [branchId, dateFrom, dateTo, permsLoading, ctx, canViewReports, canViewStatements]);
 
   const pl = statements?.profitAndLoss;
   // Refunds are contra-revenue and NEVER included in operating costs.
@@ -233,7 +241,7 @@ export default function ManagementDashboardPage() {
     () => [
       { label: t.dash.netProfitLbl, value: Math.max(0, profit), color: '#10b981' },
       {
-        label: t.dash.supplierCostLbl,
+        label: t.dash.totalCost,
         value: Math.max(0, totalCost),
         color: '#2563eb',
       },
@@ -415,7 +423,7 @@ export default function ManagementDashboardPage() {
             <option value="ALL">{t.dash.allBranches}</option>
             {(branchOptions.length > 0 ? branchOptions : (kpis?.branches ?? [])).map((b) => (
               <option key={b.id} value={b.id}>
-                {b.name} ({b.city})
+                {b.name} ({b.city}){b.isArchived ? ' (Archived)' : ''}
               </option>
             ))}
           </select>

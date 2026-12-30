@@ -164,19 +164,33 @@ export function DoubleEntryGlPanel({
   const canViewStatements =
     !permsLoading &&
     Boolean(ctx) &&
-    (ctx!.isOwnership || canAny(['finance', 'accounting', 'reports'], PermissionAction.VIEW));
+    (ctx!.isOwnership || canAny(['accounting'], PermissionAction.VIEW));
+
+  const selectedFilterBranchId = useMemo(() => {
+    if (ledgerBranchFilter === 'ALL') return null;
+    const found = branches.find((b) => b.code === ledgerBranchFilter);
+    return found?.id ?? null;
+  }, [branches, ledgerBranchFilter]);
 
   const loadData = useCallback(async () => {
     if (permsLoading || !ctx) return;
+    const branchQs = selectedFilterBranchId
+      ? `?branchId=${encodeURIComponent(selectedFilterBranchId)}`
+      : '';
     const [jRes, catRes, brRes, stRes] = await Promise.all([
-      fetch(`${API_BASE}/finance/journals`, { credentials: 'include' }),
+      fetch(`${API_BASE}/finance/journals${branchQs}`, { credentials: 'include' }),
       fetch(`${API_BASE}/finance/ledger-categories`, { credentials: 'include' }),
       fetch(`${API_BASE}/organization/branches`, { credentials: 'include' }),
       canViewStatements
-        ? fetch(`${API_BASE}/finance/statements`, { credentials: 'include' })
+        ? fetch(`${API_BASE}/finance/statements${branchQs}`, { credentials: 'include' })
         : Promise.resolve(null),
     ]);
-    if (jRes.ok) setJournals(await jRes.json());
+    if (jRes.ok) {
+      setJournals(await jRes.json());
+    } else {
+      const err = await jRes.json().catch(() => null);
+      onError(err?.message ?? `Unable to load cash flow ledger (HTTP ${jRes.status}).`);
+    }
     if (stRes && stRes.ok) {
       const st = await stRes.json();
       setInvoiceCollected(Number(st?.cashAndBank?.totalCollected ?? 0));
@@ -198,7 +212,7 @@ export function DoubleEntryGlPanel({
       setBranches(active);
       if (active.length > 0) setSelectedBranchId((prev) => prev || active[0].id);
     }
-  }, [permsLoading, ctx, canViewStatements]);
+  }, [permsLoading, ctx, canViewStatements, selectedFilterBranchId, onError]);
 
   useEffect(() => {
     void loadData();
@@ -404,11 +418,18 @@ export function DoubleEntryGlPanel({
     let ref = 0;
     const byCat = new Map<string, number>();
     for (const j of journals) {
+      const isNonCashCreditNote =
+        String(j.description || '').trim().toUpperCase().startsWith('[CREDIT_NOTE]') ||
+        String(j.description || '').trim().toUpperCase().startsWith('[ADJUSTMENT]') ||
+        (j.lines ?? []).some((x) => x.account?.code === '1020-AR' && Number(x.credit || 0) > 0);
       for (const l of j.lines ?? []) {
         const code = l.account?.code || '';
         // Treat 4900-REFUNDS as contra-revenue regardless of legacy DB account type.
+        // Only count actual cash refunds here; non-cash credit note adjustments reduce AR, not cash.
         if (code === '4900-REFUNDS') {
-          ref += Number(l.debit || 0) - Number(l.credit || 0);
+          if (!isNonCashCreditNote) {
+            ref += Number(l.debit || 0) - Number(l.credit || 0);
+          }
           continue;
         }
         if (l.account?.type === 'REVENUE') {
@@ -1185,7 +1206,7 @@ export function PayrollGeneratorPanel({
   const [activeMonth, setActiveMonth] = useState(() =>
     new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date()).slice(0, 7),
   );
-  const [activeMonthInitialized, setActiveMonthInitialized] = useState(false);
+  const activeMonthInitializedRef = React.useRef(false);
   const [generateOpen, setGenerateOpen] = useState(false);
   const [scheduleCfg, setScheduleCfg] = useState<PayrollScheduleConfig>({
     payDayOfMonth: 5,
@@ -1306,11 +1327,14 @@ export function PayrollGeneratorPanel({
     if (runsRes.ok) {
       const data: PayrollRunRow[] = await runsRes.json();
       setRuns(data);
-      if (!activeMonthInitialized && data.length > 0) {
+      if (!activeMonthInitializedRef.current && data.length > 0) {
         const sorted = [...data].sort((a, b) => b.periodMonth.localeCompare(a.periodMonth));
         setActiveMonth((cur) => (data.some((r) => r.periodMonth === cur) ? cur : sorted[0].periodMonth));
-        setActiveMonthInitialized(true);
+        activeMonthInitializedRef.current = true;
       }
+    } else {
+      const err = await runsRes.json().catch(() => null);
+      onError(err?.message ?? `Unable to load payroll runs (HTTP ${runsRes.status}).`);
     }
     if (schRes.ok) setScheduleCfg(await schRes.json());
     if (brRes.ok) {
@@ -1321,7 +1345,7 @@ export function PayrollGeneratorPanel({
           : [],
       );
     }
-  }, []);
+  }, [onError]);
 
   const saveScheduleConfig = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1418,6 +1442,7 @@ export function PayrollGeneratorPanel({
     let totalItems = 0;
     if (activeRun) {
       for (const it of activeRun.items) {
+        if (branchFilter !== 'ALL' && it.employee?.branchId !== branchFilter) continue;
         totalItems += 1;
         const net = Number(it.netPayable ?? 0);
         totalNet += net;
@@ -1435,7 +1460,7 @@ export function PayrollGeneratorPanel({
       paidCount,
       totalItems,
     };
-  }, [activeRun]);
+  }, [activeRun, branchFilter]);
 
   return (
     <div className="space-y-4">
@@ -2291,8 +2316,13 @@ export function CommissionEnginePanel({
     const res = await fetch(`${API_BASE}/finance/commissions`, {
       credentials: 'include',
     });
-    if (res.ok) setCommissions(await res.json());
-  }, []);
+    if (res.ok) {
+      setCommissions(await res.json());
+    } else {
+      const err = await res.json().catch(() => null);
+      onError(err?.message ?? `Unable to load commissions (HTTP ${res.status}).`);
+    }
+  }, [onError]);
 
   useEffect(() => {
     loadCommissions();

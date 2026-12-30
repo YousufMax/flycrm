@@ -28,6 +28,7 @@ export class DocumentsController {
   constructor(private readonly documentsService: DocumentsService) {}
 
   @Get()
+  @RequirePermission('documents', PermissionAction.VIEW)
   list(
     @Req() req: Request & { user: AuthenticatedUser },
     @Query('ownerId') ownerId?: string,
@@ -55,8 +56,23 @@ export class DocumentsController {
       id,
       includeTrashed === '1' || includeTrashed === 'true',
     );
-    res!.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
-    const disp = download === '1' || download === 'true' ? 'attachment' : 'inline';
+    const safeInlineMimes = new Set([
+      'application/pdf',
+      'image/jpeg',
+      'image/jpg',
+      'image/png',
+      'image/webp',
+      'image/gif',
+    ]);
+    const normalizedMime = (doc.mimeType || '').trim().toLowerCase();
+    const isSafeInline = safeInlineMimes.has(normalizedMime);
+    res!.setHeader('X-Content-Type-Options', 'nosniff');
+    res!.setHeader(
+      'Content-Type',
+      isSafeInline ? (normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime) : 'application/octet-stream',
+    );
+    const forceAttachment = !isSafeInline || download === '1' || download === 'true';
+    const disp = forceAttachment ? 'attachment' : 'inline';
     res!.setHeader('Content-Disposition', `${disp}; filename="${encodeURIComponent(doc.fileName)}"`);
     return res!.sendFile(absPath);
   }
@@ -93,7 +109,7 @@ export class DocumentsController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
-    return this.documentsService.moveToTrash(req.user.tenantId, req.user.userId, id);
+    return this.documentsService.moveToTrash(req.user.tenantId, req.user.userId, id, req.user);
   }
 
   @Post(':id/restore')
@@ -102,7 +118,7 @@ export class DocumentsController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
-    return this.documentsService.restoreFromTrash(req.user.tenantId, req.user.userId, id);
+    return this.documentsService.restoreFromTrash(req.user.tenantId, req.user.userId, id, req.user);
   }
 
   @Delete(':id/permanent')
@@ -111,7 +127,7 @@ export class DocumentsController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
-    return this.documentsService.purgeFromTrash(req.user.tenantId, req.user.userId, id);
+    return this.documentsService.purgeFromTrash(req.user.tenantId, req.user.userId, id, req.user);
   }
 
   @Patch(':id/review-status')
@@ -126,6 +142,7 @@ export class DocumentsController {
       req.user.userId,
       id,
       body,
+      req.user,
     );
   }
 
@@ -135,7 +152,7 @@ export class DocumentsController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
-    return this.documentsService.listVersionHistory(req.user.tenantId, id);
+    return this.documentsService.listVersionHistory(req.user.tenantId, id, req.user);
   }
 
   @Post(':id/restore-version')
@@ -150,6 +167,7 @@ export class DocumentsController {
       req.user.userId,
       id,
       body?.reason,
+      req.user,
     );
   }
 }

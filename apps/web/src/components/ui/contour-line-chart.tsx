@@ -71,6 +71,8 @@ export interface ContourLineChartProps {
   metricLabel?: string;
   /** What each plotted point represents (e.g. Categories or Invoices). */
   countUnit?: string;
+  /** Singular entity label for the Top summary card (e.g. Sector or Invoice). */
+  topEntityLabel?: string;
   data: ContourDataPoint[];
   className?: string;
 }
@@ -83,9 +85,12 @@ export function ContourLineChart({
   spreadLabel = 'Cost & Due Band',
   metricLabel = 'Profit Margin',
   countUnit = 'Categories',
+  topEntityLabel,
   data,
   className,
 }: ContourLineChartProps) {
+  const resolvedTopEntity =
+    topEntityLabel ?? (countUnit.toLowerCase() === 'invoices' ? 'Invoice' : 'Sector');
   const normalizedInitial = useMemo<ContourDataPoint[]>(() => {
     if (data && data.length >= 3) {
       return data.map((d) => ({
@@ -580,7 +585,7 @@ export function ContourLineChart({
             )}
           >
             <div className="text-[10.5px] font-semibold uppercase tracking-wider text-slate-400">
-              Top {topLabel} Sector
+              Top {topLabel} {resolvedTopEntity}
             </div>
             <div className="mt-0.5 flex items-baseline justify-between gap-2">
               <span className="truncate text-xs font-bold text-slate-900">

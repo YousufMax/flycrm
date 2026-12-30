@@ -10,7 +10,11 @@ import { QrCodeImage } from '@/components/ui/QrCodeImage';
 import { downloadCustomerStatementPdf } from '@/lib/customer-statement-pdf';
 import { downloadCorporateInvoicePdf } from '@/lib/invoice-pdf';
 import { downloadPaymentLedgerPdf } from '@/lib/payment-ledger-pdf';
-import { downloadClientIdCardPdf } from '@/lib/service-file-pdf';
+import {
+  downloadBarcodeOnlyPdf,
+  downloadClientIdCardPdf,
+  downloadPassportDeliveryRecordPdf,
+} from '@/lib/service-file-pdf';
 import { buildWhatsAppUrl, formatDisplayPhone } from '@/lib/whatsapp';
 import { CustomerPhotoCapture } from '@/components/crm/CustomerPhotoCapture';
 import {
@@ -156,6 +160,14 @@ interface WorkspaceCase {
   sellingPrice: string;
   advancePayment?: string;
   createdAt: string;
+  branch?: {
+    id?: string;
+    name?: string | null;
+    code?: string | null;
+    address?: string | null;
+    phone?: string | null;
+    email?: string | null;
+  } | null;
   invoices?: WorkspaceInvoice[];
   statusHistory?: Array<{
     id: string;
@@ -257,11 +269,13 @@ export default function CustomerProfilePage() {
   const isStaff = ctx?.category !== 'CUSTOMER';
   const canEdit = can('crm', PermissionAction.EDIT);
   const canDelete = can('crm', PermissionAction.DELETE);
+  const canCreateInvoice = can('invoices', PermissionAction.CREATE);
+  const canEditInvoice = can('invoices', PermissionAction.EDIT);
+  const canDeletePayment =
+    Boolean(ctx?.isOwnership) ||
+    (can('invoices', PermissionAction.DELETE) &&
+      ['SUPER_ADMIN', 'CEO', 'FINANCE_ADMIN'].includes(ctx?.category ?? ''));
   const canPrint = can('crm', PermissionAction.PRINT) || isStaff;
-  const canViewReports =
-    !permsLoading &&
-    Boolean(ctx) &&
-    (ctx!.isOwnership || canAny(['reports'], PermissionAction.VIEW));
 
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>('overview');
   const [profile, setProfile] = useState<CustomerProfile | null>(null);
@@ -571,7 +585,7 @@ export default function CustomerProfilePage() {
     if (!customerId) return;
     setLoading(true);
     try {
-      const [wsRes, relRes, empRes, kpiRes, custListRes] = await Promise.all([
+      const [wsRes, relRes, empRes, branchRes, custListRes] = await Promise.all([
         fetch(`${API_BASE}/operations/customers/${customerId}`, {
           credentials: 'include',
         }),
@@ -579,9 +593,7 @@ export default function CustomerProfilePage() {
           credentials: 'include',
         }),
         fetch(`${API_BASE}/employees/assignable`, { credentials: 'include' }),
-        canViewReports
-          ? fetch(`${API_BASE}/reports/kpis`, { credentials: 'include' })
-          : Promise.resolve(null),
+        fetch(`${API_BASE}/organization/branches`, { credentials: 'include' }),
         fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }),
       ]);
       if (wsRes.ok) {
@@ -640,9 +652,12 @@ export default function CustomerProfilePage() {
       }
       if (relRes.ok) setRelationships(await relRes.json());
       if (empRes.ok) setEmployees(await empRes.json());
-      if (kpiRes && kpiRes.ok) {
-        const kd = await kpiRes.json();
-        if (Array.isArray(kd.branches)) setBranches(kd.branches);
+      if (branchRes.ok) {
+        const bd = await branchRes.json();
+        const rows = Array.isArray(bd) ? bd : Array.isArray(bd?.items) ? bd.items : [];
+        setBranches(
+          rows.filter((b: { isActive?: boolean; deletedAt?: string | null }) => b.isActive !== false && !b.deletedAt),
+        );
       }
       if (custListRes.ok) {
         const cl = await custListRes.json();
@@ -658,7 +673,7 @@ export default function CustomerProfilePage() {
     } finally {
       setLoading(false);
     }
-  }, [customerId, canViewReports]);
+  }, [customerId]);
 
   useEffect(() => {
     loadProfile();
@@ -717,6 +732,11 @@ export default function CustomerProfilePage() {
     }> = [];
 
     for (const inv of allInvoices) {
+      const isInactive =
+        Boolean((inv as unknown as { isCancelled?: boolean }).isCancelled) ||
+        inv.status === 'REFUNDED' ||
+        inv.status === 'CANCELLED';
+      if (isInactive) continue;
       const invTotal = Number(inv.totalAmount) || 0;
       const sorted = [...(inv.payments ?? [])].sort(
         (a, b) => new Date(a.receivedAt).getTime() - new Date(b.receivedAt).getTime(),
@@ -814,6 +834,9 @@ export default function CustomerProfilePage() {
     if (res.ok) {
       setNotice('Client details saved.');
       await loadProfile();
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.message ?? 'Could not save client details.');
     }
   };
 
@@ -897,6 +920,9 @@ export default function CustomerProfilePage() {
     if (res.ok) {
       setNotice(`Document marked as ${humanizeWsEnum(reviewStatus)}.`);
       await loadProfile();
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.message ?? 'Could not update document status.');
     }
   };
 
@@ -928,6 +954,9 @@ export default function CustomerProfilePage() {
       setNotice('Restored selected document version.');
       setVersionDoc(null);
       await loadProfile();
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.message ?? 'Could not restore document version.');
     }
   };
 
@@ -952,6 +981,9 @@ export default function CustomerProfilePage() {
       setCommCustomChannel('');
       setNotice('Communication log recorded.');
       await loadProfile();
+    } else {
+      const data = await res.json().catch(() => null);
+      setError(data?.message ?? 'Could not record communication log.');
     }
   };
 
@@ -1149,6 +1181,7 @@ export default function CustomerProfilePage() {
                 <button
                   key={tabId}
                   type="button"
+                  aria-current={activeTab === tabId ? 'page' : undefined}
                   onClick={() => setActiveTab(tabId)}
                   className={`rounded-lg px-3 py-1 text-[11px] font-semibold transition ${
                     activeTab === tabId
@@ -1301,16 +1334,32 @@ export default function CustomerProfilePage() {
                 <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
                   <div className="text-[10.5px] font-semibold text-slate-500">Latest Status</div>
                   <div className="mt-0.5 truncate text-xs font-extrabold text-[#E2136E]">
-                    {profile.serviceCases[0]?.status ?? 'No Service'}
+                    {profile.serviceCases[0]?.status
+                      ? humanizeWsEnum(profile.serviceCases[0].status)
+                      : 'No Service'}
                   </div>
                 </div>
               </div>
 
               <div className="space-y-2">
                 {profile.serviceCases.slice(0, 5).map((sc) => {
-                  const scPrice = Number(sc.sellingPrice || 0);
-                  const scPaid = Number(sc.advancePayment || 0);
-                  const scDue = Math.max(0, scPrice - scPaid);
+                  const scInvs = sc.invoices ?? [];
+                  const activeScInvs = scInvs.filter(
+                    (i) =>
+                      !Boolean((i as unknown as { isCancelled?: boolean }).isCancelled) &&
+                      i.status !== 'REFUNDED' &&
+                      i.status !== 'CANCELLED',
+                  );
+                  const allRefundedOrCancelled = scInvs.length > 0 && activeScInvs.length === 0;
+                  const scPrice =
+                    activeScInvs.length > 0
+                      ? activeScInvs.reduce((s, i) => s + (Number(i.totalAmount) || 0), 0)
+                      : Number(sc.sellingPrice || 0);
+                  const scPaid =
+                    activeScInvs.length > 0
+                      ? activeScInvs.reduce((s, i) => s + (Number(i.paidAmount) || 0), 0)
+                      : Number(sc.advancePayment || 0);
+                  const scDue = allRefundedOrCancelled ? 0 : Math.max(0, scPrice - scPaid);
                   return (
                     <div
                       key={sc.id}
@@ -1318,12 +1367,15 @@ export default function CustomerProfilePage() {
                     >
                       <div>
                         <span className="font-mono font-bold text-[#E2136E]">{sc.caseCode}</span>{' '}
-                        • <strong>{sc.category.replace(/_/g, ' ')}</strong>{' '}
+                        • <strong>{humanizeWsEnum(sc.category)}</strong>{' '}
                         {sc.destination ? `(${sc.destination})` : ''}
                         <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
                           Price: <strong className="text-slate-800">{scPrice.toLocaleString()}</strong> •
                           Paid: <strong className="text-emerald-700">{scPaid.toLocaleString()}</strong> •
                           Due: <strong className="text-rose-700">{scDue.toLocaleString()}</strong>
+                          {allRefundedOrCancelled ? (
+                            <span className="ml-1.5 font-semibold text-amber-700">• Refunded / Cancelled</span>
+                          ) : null}
                         </div>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -1338,7 +1390,7 @@ export default function CustomerProfilePage() {
                           compact
                         />
                         <span className="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-700 border border-slate-200">
-                          {sc.status}
+                          {humanizeWsEnum(sc.status)}
                         </span>
                       </div>
                     </div>
@@ -1911,11 +1963,11 @@ export default function CustomerProfilePage() {
                 <div className="font-mono font-bold text-slate-900">
                   {sc.caseCode} {sc.orderCode ? `• ${sc.orderCode}` : ''}{' '}
                   <span className="rounded bg-pink-100 px-1.5 py-0.5 font-sans text-[10px] font-bold text-[#E2136E]">
-                    {sc.applicationType}
+                    {humanizeWsEnum(sc.applicationType)}
                   </span>
                 </div>
                 <div className="mt-0.5 text-slate-600">
-                  {sc.category.replace(/_/g, ' ')} {sc.destination ? `• ${sc.destination}` : ''} •
+                  {humanizeWsEnum(sc.category)} {sc.destination ? `• ${sc.destination}` : ''} •
                   Selling: <strong>{Number(sc.sellingPrice || 0).toLocaleString()}</strong>
                 </div>
                 {(() => {
@@ -1984,14 +2036,164 @@ export default function CustomerProfilePage() {
                   );
                 })()}
                 {(() => {
-                  const pc = (sc as unknown as { passportCustody?: PassportCustodySummary[] }).passportCustody?.[0];
-                  if (!pc?.deliveryPhotoUrl) return null;
+                  const custodyList =
+                    (sc as unknown as { passportCustody?: PassportCustodySummary[] })
+                      .passportCustody ?? [];
+                  if (custodyList.length === 0) return null;
                   return (
-                    <div className="mt-2 max-w-xs">
-                      <CustodyPhotoPreview
-                        savedPhotoUrl={pc.deliveryPhotoUrl}
-                        label={`Custody Photo (${pc.barcodeCode || sc.caseCode})`}
-                      />
+                    <div className="mt-2.5 space-y-2">
+                      {custodyList.map((pc, idx) => (
+                        <div
+                          key={pc.id ?? `${sc.id}-pc-${idx}`}
+                          className="rounded-xl border border-slate-200/80 bg-white/80 p-2.5 text-[11px]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-bold text-slate-800">
+                                {pc.applicantName || profile.fullName}
+                              </span>
+                              {pc.passportNumber && (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700">
+                                  Passport: {pc.passportNumber}
+                                </span>
+                              )}
+                              {pc.barcodeCode && (
+                                <span className="rounded bg-pink-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#E2136E]">
+                                  {pc.barcodeCode}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <CustodyStatusBadge custody={pc} compact />
+                              {pc.barcodeCode && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    downloadPassportDeliveryRecordPdf({
+                                      barcodeCode: pc.barcodeCode!,
+                                      caseCode: sc.caseCode,
+                                      orderCode: sc.orderCode ?? sc.caseCode,
+                                      applicantName: pc.applicantName || profile.fullName,
+                                      customerPhone: profile.phone ?? null,
+                                      categoryLabel: sc.category
+                                        .replace(/_/g, ' ')
+                                        .toLowerCase()
+                                        .replace(/\b\w/g, (ch) => ch.toUpperCase()),
+                                      destination: sc.destination ?? null,
+                                      officeHoldsPassport: Boolean(pc.officeHoldsPassport),
+                                      officeHoldsDocs: Boolean(pc.officeHoldsDocs),
+                                      heldCategories: pc.heldCategories ?? null,
+                                      submittedByName: pc.submittedByName ?? null,
+                                      receivedByName: pc.receivedByName ?? null,
+                                      receiverName: pc.receiverName ?? null,
+                                      receiverPhone: pc.receiverPhone ?? null,
+                                      deliveryAddress: pc.deliveryAddress ?? null,
+                                      internalRemarks: pc.internalRemarks ?? null,
+                                      deliveryMethod: pc.deliveryMethod || 'OFFICE_PICKUP',
+                                      isDelivered: Boolean(pc.deliveredDate),
+                                      deliveredDate: pc.deliveredDate ?? null,
+                                      receivedDate: pc.receivedDate ?? null,
+                                      branchName: sc.branch?.name ?? profile.branchName ?? null,
+                                      branchCode: sc.branch?.code ?? profile.branchCode ?? null,
+                                      branchAddress:
+                                        sc.branch?.address ?? profile.branchAddress ?? null,
+                                      branchPhone:
+                                        sc.branch?.phone ?? profile.branchPhone ?? null,
+                                      branchEmail:
+                                        sc.branch?.email ?? profile.branchEmail ?? null,
+                                      verifyUrl:
+                                        typeof window !== 'undefined'
+                                          ? `${window.location.origin}/track?code=${encodeURIComponent(pc.barcodeCode!)}`
+                                          : `https://flymiva.com/track?code=${encodeURIComponent(pc.barcodeCode!)}`,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                                >
+                                  <Download className="h-2.5 w-2.5" />
+                                  2-Copy Delivery PDF
+                                </button>
+                              )}
+                              {pc.barcodeCode && (
+                                <button
+                                  type="button"
+                                  onClick={() => downloadBarcodeOnlyPdf(pc.barcodeCode!)}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                                >
+                                  <Download className="h-2.5 w-2.5" />
+                                  Barcode PDF
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {Array.isArray(pc.heldCategories) && pc.heldCategories.length > 0 && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                              <span className="text-[10px] font-bold text-slate-500">
+                                Held by Fly Foreign:
+                              </span>
+                              {pc.heldCategories.map((cat) => (
+                                <span
+                                  key={cat}
+                                  className="rounded-full border border-pink-200 bg-pink-50 px-2 py-0.5 text-[10px] font-semibold text-[#E2136E]"
+                                >
+                                  {cat}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {(pc.submittedByName ||
+                            pc.receivedByName ||
+                            pc.receiverName ||
+                            pc.deliveryAddress ||
+                            pc.internalRemarks) && (
+                            <div className="mt-1.5 space-y-0.5 text-[10.5px] text-slate-600">
+                              {(pc.submittedByName || pc.receivedByName) && (
+                                <div className="flex flex-wrap gap-3">
+                                  {pc.submittedByName && (
+                                    <span>
+                                      Submitted By: <strong>{pc.submittedByName}</strong>
+                                    </span>
+                                  )}
+                                  {pc.receivedByName && (
+                                    <span>
+                                      Received By: <strong>{pc.receivedByName}</strong>
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+                              {pc.receiverName && (
+                                <div>
+                                  Receiver: <strong>{pc.receiverName}</strong>
+                                  {pc.receiverPhone ? ` (${pc.receiverPhone})` : ''}
+                                </div>
+                              )}
+                              {pc.deliveryAddress && (
+                                <div>Delivery Address: {pc.deliveryAddress}</div>
+                              )}
+                              {pc.internalRemarks && (
+                                <div className="whitespace-pre-line text-slate-500">
+                                  Remarks: {pc.internalRemarks}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                          {(pc.receivedPhotoUrl || pc.deliveryPhotoUrl) && (
+                            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {pc.receivedPhotoUrl && (
+                                <CustodyPhotoPreview
+                                  savedPhotoUrl={pc.receivedPhotoUrl}
+                                  label={`Received Passport Photo (${pc.barcodeCode || sc.caseCode})`}
+                                />
+                              )}
+                              {pc.deliveryPhotoUrl && (
+                                <CustodyPhotoPreview
+                                  savedPhotoUrl={pc.deliveryPhotoUrl}
+                                  label={`Delivery Proof Photo (${pc.barcodeCode || sc.caseCode})`}
+                                />
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      ))}
                     </div>
                   );
                 })()}
@@ -2030,7 +2232,7 @@ export default function CustomerProfilePage() {
         </div>
       )}
 
-      {/* Edit Application Case & Custom Fields Modal */}
+      {/* Edit Application Case & Custom Fields Modal (single instance) */}
       {editCase && (
         <div
           onKeyDown={(e) => {
@@ -2351,17 +2553,36 @@ export default function CustomerProfilePage() {
               Official Invoices ({allInvoices.length})
             </h2>
             <div className="flex items-center gap-2">
-              {canEdit && profile.serviceCases.length > 0 && (
+              {canCreateInvoice && profile.serviceCases.length > 0 && (
                 <button
                   type="button"
                   onClick={async () => {
-                    const sc = profile.serviceCases[0];
+                    // Prefer the first case that does not already have an active MAIN invoice
+                    const sc =
+                      profile.serviceCases.find(
+                        (c) =>
+                          !(c.invoices ?? []).some(
+                            (i) =>
+                              i.invoiceType === 'MAIN' &&
+                              !Boolean((i as unknown as { isCancelled?: boolean }).isCancelled) &&
+                              i.status !== 'REFUNDED' &&
+                              i.status !== 'CANCELLED',
+                          ),
+                      ) ?? profile.serviceCases[0];
+                    const hasActiveMain = (sc.invoices ?? []).some(
+                      (i) =>
+                        i.invoiceType === 'MAIN' &&
+                        !Boolean((i as unknown as { isCancelled?: boolean }).isCancelled) &&
+                        i.status !== 'REFUNDED' &&
+                        i.status !== 'CANCELLED',
+                    );
                     const res = await fetch(`${API_BASE}/finance/invoices`, {
                       method: 'POST',
                       headers: { 'Content-Type': 'application/json' },
                       credentials: 'include',
                       body: JSON.stringify({
                         serviceCaseId: sc.id,
+                        invoiceType: hasActiveMain ? 'ADDITIONAL' : 'MAIN',
                         subtotal: String(Number(sc.sellingPrice || 0)),
                         discount: '0',
                         paidAmount: '0',
@@ -2371,7 +2592,8 @@ export default function CustomerProfilePage() {
                       setNotice('New invoice issued for ' + sc.caseCode);
                       await loadProfile();
                     } else {
-                      setError('Failed to issue invoice.');
+                      const errData = await res.json().catch(() => null);
+                      setError(errData?.message ?? 'Failed to issue invoice.');
                     }
                   }}
                   className="inline-flex h-8 items-center gap-1 rounded-xl bg-[#E2136E] px-3 font-semibold text-white hover:bg-[#c8105f]"
@@ -2437,9 +2659,9 @@ export default function CustomerProfilePage() {
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 font-bold">
-                      {inv.status}
+                      {humanizeWsEnum(inv.status)}
                     </span>
-                    {canEdit && due > 0 && (
+                    {canCreateInvoice && !isInactive && due > 0 && (
                       <button
                         type="button"
                         onClick={() => openWsPayModal(inv, due)}
@@ -2448,7 +2670,7 @@ export default function CustomerProfilePage() {
                         <CreditCard className="h-3 w-3" /> Pay Now
                       </button>
                     )}
-                    {canEdit && (
+                    {canEditInvoice && !isInactive && (
                       <button
                         type="button"
                         onClick={() => {
@@ -2617,10 +2839,27 @@ export default function CustomerProfilePage() {
               >
                 <Download className="h-3.5 w-3.5" /> Ledger PDF
               </button>
-              {canEdit && allInvoices.length > 0 && (
+              {canCreateInvoice &&
+                allInvoices.some(
+                  (i) =>
+                    !Boolean((i as unknown as { isCancelled?: boolean }).isCancelled) &&
+                    i.status !== 'REFUNDED' &&
+                    i.status !== 'CANCELLED',
+                ) && (
                 <button
                   type="button"
-                  onClick={() => openWsPayModal(allInvoices[0])}
+                  onClick={() => {
+                    const active = allInvoices.filter(
+                      (i) =>
+                        !Boolean((i as unknown as { isCancelled?: boolean }).isCancelled) &&
+                        i.status !== 'REFUNDED' &&
+                        i.status !== 'CANCELLED',
+                    );
+                    const unpaid = active.find(
+                      (i) => Number(i.totalAmount) - Number(i.paidAmount) > 0,
+                    );
+                    openWsPayModal(unpaid ?? active[0]);
+                  }}
                   className="inline-flex h-8 items-center gap-1.5 rounded-xl bg-[#E2136E] px-3.5 font-semibold text-white hover:bg-[#c8105f]"
                 >
                   <Plus className="h-3.5 w-3.5" /> Record Payment
@@ -2695,7 +2934,7 @@ export default function CustomerProfilePage() {
                     <th className="px-3 py-2.5 text-right">Previous Due</th>
                     <th className="px-3 py-2.5 text-right">Paid Now</th>
                     <th className="px-3 py-2.5 text-right">Balance After</th>
-                    {canEdit && <th className="px-3 py-2.5 text-right">Actions</th>}
+                    {canEditInvoice && <th className="px-3 py-2.5 text-right">Actions</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 bg-white">
@@ -2778,7 +3017,7 @@ export default function CustomerProfilePage() {
                           </span>
                         )}
                       </td>
-                      {canEdit && (
+                      {canEditInvoice && (
                         <td className="px-3 py-2.5 text-right">
                           <div className="inline-flex items-center gap-1.5">
                             <button
@@ -2793,7 +3032,7 @@ export default function CustomerProfilePage() {
                             >
                               <Edit3 className="h-3 w-3" /> Edit
                             </button>
-                            {canDelete && (
+                            {canDeletePayment && (
                               <button
                                 type="button"
                                 onClick={() => deleteWsPayment(p.id)}
@@ -2874,7 +3113,7 @@ export default function CustomerProfilePage() {
                     <span className="font-extrabold tabular-nums text-rose-700">
                       Due {due.toLocaleString()}
                     </span>
-                    {canEdit && (
+                    {canCreateInvoice && (
                       <button
                         type="button"
                         onClick={() => openWsPayModal(inv, due)}
@@ -2929,7 +3168,14 @@ export default function CustomerProfilePage() {
                 }}
                 className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
               >
-                {allInvoices.map((inv) => (
+                {allInvoices
+                  .filter(
+                    (inv) =>
+                      !Boolean((inv as unknown as { isCancelled?: boolean }).isCancelled) &&
+                      inv.status !== 'REFUNDED' &&
+                      inv.status !== 'CANCELLED',
+                  )
+                  .map((inv) => (
                   <option key={inv.id} value={inv.id}>
                     {inv.invoiceNumber} (Due {Math.max(0, Number(inv.totalAmount) - Number(inv.paidAmount)).toLocaleString()})
                   </option>
@@ -3086,179 +3332,7 @@ export default function CustomerProfilePage() {
         </div>
       )}
 
-      {/* Edit Application Case & Custom Fields Modal */}
-      {editCase && (
-        <div
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') setEditCase(null);
-          }}
-          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-slate-900/50 p-4 print:hidden"
-        >
-          <form
-            onSubmit={submitEditCase}
-            className="my-6 w-full max-w-lg space-y-3 rounded-2xl bg-white p-6 text-xs shadow-xl"
-          >
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div>
-                <h3 className="text-sm font-extrabold text-slate-900">
-                  Edit Application — {editCase.caseCode}
-                </h3>
-                <p className="text-[11px] text-slate-500">
-                  Update category, pricing, notes &amp; custom fields
-                </p>
-              </div>
-              <button type="button" aria-label="Close" onClick={() => setEditCase(null)}>
-                <X className="h-4 w-4 text-slate-500" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Category</label>
-                <input
-                  required
-                  value={editCaseCat}
-                  placeholder="e.g. Tourist Visa, Air Ticket"
-                  onChange={(e) => setEditCaseCat(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Destination Country</label>
-                <input
-                  value={editCaseDest}
-                  onChange={(e) => setEditCaseDest(e.target.value)}
-                  placeholder="e.g. Malaysia, UAE"
-                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Regular Price</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={editCaseRegPrice}
-                  placeholder="0.00"
-                  onChange={(e) => setEditCaseRegPrice(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Discount</label>
-                <input
-                  type="number"
-                  min="0"
-                  value={editCaseDisc}
-                  placeholder="0.00"
-                  onChange={(e) => setEditCaseDisc(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Priority</label>
-                <select
-                  value={editCasePriority}
-                  onChange={(e) => setEditCasePriority(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
-                >
-                  <option value="LOW">Low</option>
-                  <option value="NORMAL">Normal</option>
-                  <option value="HIGH">High</option>
-                  <option value="URGENT">Urgent</option>
-                </select>
-              </div>
-              <div>
-                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Internal Notes</label>
-                <input
-                  value={editCaseNotes}
-                  onChange={(e) => setEditCaseNotes(e.target.value)}
-                  placeholder="Optional notes..."
-                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
-                />
-              </div>
-            </div>
-
-            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
-              <div className="mb-2 flex items-center justify-between">
-                <span className="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-600">
-                  Custom Fields (Any Extra Data)
-                </span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditCaseCustomFields((prev) => [...prev, { key: '', value: '' }])
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#E2136E]/10 px-2.5 py-1 text-[10.5px] font-bold text-[#E2136E] hover:bg-[#E2136E]/20"
-                >
-                  <Plus className="h-3 w-3" /> Add Custom Field
-                </button>
-              </div>
-              {editCaseCustomFields.length === 0 ? (
-                <p className="text-[11px] text-slate-400">
-                  No custom fields yet. Click &ldquo;Add Custom Field&rdquo; to store any extra detail.
-                </p>
-              ) : (
-                <div className="space-y-2">
-                  {editCaseCustomFields.map((cf, i) => (
-                    <div key={i} className="flex items-center gap-2">
-                      <input
-                        value={cf.key}
-                        onChange={(e) =>
-                          setEditCaseCustomFields((prev) =>
-                            prev.map((row, idx) =>
-                              idx === i ? { ...row, key: e.target.value } : row,
-                            ),
-                          )
-                        }
-                        placeholder="Field Name (e.g. Flight Date)"
-                        className="h-8 w-40 rounded-lg border border-slate-200 bg-white px-2.5"
-                      />
-                      <input
-                        value={cf.value}
-                        onChange={(e) =>
-                          setEditCaseCustomFields((prev) =>
-                            prev.map((row, idx) =>
-                              idx === i ? { ...row, value: e.target.value } : row,
-                            ),
-                          )
-                        }
-                        placeholder="Value..."
-                        className="h-8 flex-1 rounded-lg border border-slate-200 bg-white px-2.5"
-                      />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setEditCaseCustomFields((prev) => prev.filter((_, idx) => idx !== i))
-                        }
-                        className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setEditCase(null)}
-                className="h-9 rounded-xl border border-slate-200 px-4 font-semibold text-slate-700"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingCase}
-                className="h-9 rounded-xl bg-[#E2136E] px-5 font-bold text-white hover:bg-[#c8105f] disabled:opacity-50"
-              >
-                {savingCase ? 'Saving...' : 'Save Application Changes'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+      {/* Edit Application Case modal is rendered once at lines 2196+ */}
 
       {/* TAB 9: BRANCH & EMPLOYEE ASSIGNMENT */}
       {activeTab === 'assignment' && (

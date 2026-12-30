@@ -53,6 +53,7 @@ interface DocVersion {
   changeReason?: string | null;
   createdAt: string;
   isCurrent?: boolean;
+  isCurrentVersion?: boolean;
 }
 
 function humanize(val: string | null | undefined): string {
@@ -192,10 +193,18 @@ export default function DocumentsPage() {
       if (activeRes.ok) {
         setActiveDocs(await activeRes.json());
       } else {
-        setError('Please sign in to view documents.');
+        const err = await activeRes.json().catch(() => null);
+        setError(
+          activeRes.status === 401
+            ? 'Please sign in to view documents.'
+            : (err?.message ?? `Unable to load documents (HTTP ${activeRes.status}).`),
+        );
       }
       if (trashRes.ok) {
         setTrashedDocs(await trashRes.json());
+      } else if (trashRes.status !== 401) {
+        const err = await trashRes.json().catch(() => null);
+        setError((prev) => prev ?? (err?.message ?? `Unable to load trash (HTTP ${trashRes.status}).`));
       }
     } catch {
       setError('Could not load documents.');
@@ -968,7 +977,9 @@ export default function DocumentsPage() {
                   </p>
                 ) : (
                   <div className="space-y-2.5">
-                    {versions.map((v) => (
+                    {versions.map((v) => {
+                      const isCur = Boolean(v.isCurrentVersion ?? v.isCurrent);
+                      return (
                       <div
                         key={v.id}
                         className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-3.5"
@@ -979,7 +990,7 @@ export default function DocumentsPage() {
                             <span className="truncate font-semibold text-slate-600">
                               {v.fileName}
                             </span>
-                            {v.isCurrent && (
+                            {isCur && (
                               <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                                 Current
                               </span>
@@ -990,7 +1001,7 @@ export default function DocumentsPage() {
                             {v.changeReason ? ` • ${v.changeReason}` : ''}
                           </p>
                         </div>
-                        {!v.isCurrent && canEditDoc && (
+                        {!isCur && canEditDoc && (
                           <button
                             type="button"
                             onClick={() => restoreOlderVersion(v.id)}
@@ -1000,7 +1011,8 @@ export default function DocumentsPage() {
                           </button>
                         )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )
               ) : previewLoading ? (

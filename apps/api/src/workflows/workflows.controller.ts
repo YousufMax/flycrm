@@ -44,6 +44,11 @@ export class WorkflowsController {
       id,
       body.decision,
       body.comments,
+      {
+        roleCodes: req.user.roleCodes ?? [],
+        isOwnership: Boolean(req.user.isOwnership),
+        category: req.user.category,
+      },
     );
   }
 }

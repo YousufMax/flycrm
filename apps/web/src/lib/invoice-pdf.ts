@@ -121,6 +121,8 @@ export interface CorporateInvoicePdfInput {
   verifyUrl: string;
   subtotal: number;
   discount: number;
+  taxAmount?: number;
+  invoiceStatus?: string;
   totalAmount: number;
   paidAmount: number;
   dueAmount: number;
@@ -171,12 +173,17 @@ export async function downloadCorporateInvoicePdf(
     ? renderTermsBoxDataUrl(contentW, 16, company.termsText)
     : null;
 
+  const normalizedInvStatus = String(inv.invoiceStatus || '').trim().toUpperCase();
   const statusLabel =
-    inv.dueAmount <= 0 && inv.totalAmount > 0
-      ? 'PAID'
-      : inv.paidAmount > 0
-        ? 'PARTIAL'
-        : 'UNPAID';
+    normalizedInvStatus === 'REFUNDED'
+      ? 'REFUNDED'
+      : normalizedInvStatus === 'CANCELLED'
+        ? 'CANCELLED'
+        : inv.dueAmount <= 0 && inv.totalAmount > 0
+          ? 'PAID'
+          : inv.paidAmount > 0
+            ? 'PARTIAL'
+            : 'UNPAID';
 
   // Display-only invoice currency configuration (never alters BDT accounting)
   const addCode = inv.additionalCurrencyCode
@@ -478,10 +485,12 @@ export async function downloadCorporateInvoicePdf(
     } else {
       // Scenario A (Both Currencies) or Scenario B (BDT Only)
       const hasDiscount = inv.discount > 0;
+      const hasTax = Number(inv.taxAmount ?? 0) > 0;
       const hasDue = inv.dueAmount > 0;
       let rowCount = 2; // Total Payable + Paid Amount
       if (showAdditional && addCurrencyMeta) rowCount += 1;
       if (hasDiscount) rowCount += 1;
+      if (hasTax) rowCount += 1;
       if (hasDue) rowCount += 1;
       sCardH = 14 + rowCount * 6.8 + (hasDue ? 4.5 : 2.5);
       doc.setFillColor(248, 250, 252);
@@ -518,6 +527,21 @@ export async function downloadCorporateInvoicePdf(
         doc.setFont('helvetica', 'bold');
         doc.text(
           `-BDT ${inv.discount.toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
+          pageW - margin - 5,
+          sy,
+          { align: 'right' },
+        );
+        sy += 6.8;
+      }
+      if (hasTax) {
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(8.5);
+        doc.setTextColor(71, 85, 105);
+        doc.text('Tax / Extra Fee', sCardX + 5, sy);
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(15, 23, 42);
+        doc.text(
+          `+BDT ${Number(inv.taxAmount ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}`,
           pageW - margin - 5,
           sy,
           { align: 'right' },

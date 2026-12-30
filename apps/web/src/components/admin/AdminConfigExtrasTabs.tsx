@@ -496,16 +496,22 @@ export function BackupRecoveryPanel({
     exportedAt: string;
     counts: Record<string, number>;
   } | null>(null);
-  const [verifyResult, setVerifyResult] = useState<string | null>(null);
+  const [verifyResult, setVerifyResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [backupError, setBackupError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const exportAndDownloadBackup = async () => {
     setBusy(true);
+    setBackupError(null);
     try {
       const res = await fetch(`${API_BASE}/config-center/backup/export`, {
         credentials: 'include',
       });
-      if (!res.ok) return;
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        setBackupError(d?.message || `Backup export failed (HTTP ${res.status}).`);
+        return;
+      }
       const snap = await res.json();
       setSnapshotInfo({
         checksumSha256: snap.checksumSha256,
@@ -523,6 +529,8 @@ export function BackupRecoveryPanel({
       a.click();
       URL.revokeObjectURL(url);
       onNotice('Backup file downloaded.');
+    } catch {
+      setBackupError('Network error while exporting backup.');
     } finally {
       setBusy(false);
     }
@@ -530,22 +538,43 @@ export function BackupRecoveryPanel({
 
   const handleVerifyUpload = async (file?: File) => {
     if (!file) return;
-    const text = await file.text();
-    const parsed = JSON.parse(text);
-    const res = await fetch(`${API_BASE}/config-center/backup/verify`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify(parsed),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (res.ok && body.checksumValid) {
-      setVerifyResult(
-        `Backup file is valid (${Object.values(body.verifiedCounts as Record<string, number>).reduce((a, b) => a + b, 0)} records ready to restore).`,
-      );
-      onNotice('Backup file check passed.');
-    } else {
-      setVerifyResult(body?.message || 'Backup file check failed.');
+    setVerifyResult(null);
+    let parsed: unknown;
+    try {
+      const text = await file.text();
+      parsed = JSON.parse(text);
+    } catch {
+      setVerifyResult({
+        ok: false,
+        message: 'Invalid JSON file. Please upload an unmodified Fly Foreign backup file.',
+      });
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/config-center/backup/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify(parsed),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.checksumValid) {
+        setVerifyResult({
+          ok: true,
+          message: `Backup file is valid (${Object.values((body.verifiedCounts ?? {}) as Record<string, number>).reduce((a, b) => a + b, 0)} records ready to restore).`,
+        });
+        onNotice('Backup file check passed.');
+      } else {
+        setVerifyResult({
+          ok: false,
+          message: body?.message || 'Backup file check failed.',
+        });
+      }
+    } catch {
+      setVerifyResult({
+        ok: false,
+        message: 'Network error while verifying backup file.',
+      });
     }
   };
 
@@ -569,6 +598,11 @@ export function BackupRecoveryPanel({
           {busy ? 'Preparing Backup...' : 'Download Backup File'}
         </button>
 
+        {backupError && (
+          <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-[11px] font-semibold text-rose-700">
+            {backupError}
+          </div>
+        )}
         {snapshotInfo && (
           <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-[11px] text-emerald-900">
             <div className="flex items-center gap-1.5 font-bold">
@@ -593,13 +627,23 @@ export function BackupRecoveryPanel({
             type="file"
             accept=".json,application/json"
             className="hidden"
-            onChange={(e) => handleVerifyUpload(e.target.files?.[0])}
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              void handleVerifyUpload(f);
+            }}
           />
         </label>
 
         {verifyResult && (
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 font-semibold text-slate-800">
-            {verifyResult}
+          <div
+            className={`rounded-xl border p-3 font-semibold ${
+              verifyResult.ok
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                : 'border-rose-200 bg-rose-50 text-rose-700'
+            }`}
+          >
+            {verifyResult.message}
           </div>
         )}
       </div>

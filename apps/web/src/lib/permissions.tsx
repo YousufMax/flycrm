@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { PermissionAction } from '@fly-foreign/shared';
+import { expandResourceAliases, PermissionAction } from '@fly-foreign/shared';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
@@ -121,7 +121,10 @@ export function usePermissions() {
     (resource: string, action: PermissionAction): boolean => {
       if (!ctx) return false;
       if (ctx.isOwnership) return true;
-      return ctx.permissions.some((p) => p.resource === resource && p.action === action);
+      const accepted = expandResourceAliases(resource);
+      return ctx.permissions.some(
+        (p) => accepted.includes(p.resource) && p.action === action,
+      );
     },
     [ctx],
   );
@@ -130,9 +133,12 @@ export function usePermissions() {
     (resources: string[], action: PermissionAction = PermissionAction.VIEW): boolean => {
       if (!ctx) return false;
       if (ctx.isOwnership) return true;
-      return resources.some((r) =>
-        ctx.permissions.some((p) => p.resource === r && p.action === action),
-      );
+      return resources.some((r) => {
+        const accepted = expandResourceAliases(r);
+        return ctx.permissions.some(
+          (p) => accepted.includes(p.resource) && p.action === action,
+        );
+      });
     },
     [ctx],
   );

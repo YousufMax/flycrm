@@ -18,6 +18,10 @@ import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { removeUnpaidPayrollItemsForEmployee } from '../finance/payroll.util';
+import {
+  addContractMonths,
+  isContractExpiredNow,
+} from '../employees/contract-expiry.util';
 import { PrismaService } from '../prisma/prisma.service';
 
 const OWNERSHIP_PROTECTED_RESOURCES = new Set(['ownership', 'system_config']);
@@ -100,6 +104,16 @@ export class RbacManagementService {
       where: {
         tenantId: firstTenant.id,
         isActive: true,
+        isOwnership: false,
+        isEmergencyRecovery: false,
+        code: { notIn: Array.from(RESTRICTED_PUBLIC_ROLE_CODES) },
+        category: {
+          notIn: [
+            RoleCategory.OWNERSHIP,
+            RoleCategory.EXECUTIVE_MANAGEMENT,
+            RoleCategory.SYSTEM_ADMINISTRATION,
+          ],
+        },
       },
       select: {
         id: true,
@@ -155,9 +169,13 @@ export class RbacManagementService {
       }>;
     },
   ) {
+    const requestsWildcard = data.permissions.some(
+      (p) => String(p.resource || '').trim() === '*',
+    );
     const requestsOwnership =
       Boolean(data.isOwnership) ||
       data.category === RoleCategory.OWNERSHIP ||
+      requestsWildcard ||
       data.permissions.some((p) => OWNERSHIP_PROTECTED_RESOURCES.has(p.resource));
 
     if (requestsOwnership && !actor.isOwnership) {
@@ -235,8 +253,13 @@ export class RbacManagementService {
     const touchesOwnership =
       role.isOwnership ||
       role.isEmergencyRecovery ||
+      data.category === RoleCategory.OWNERSHIP ||
       Boolean(
-        data.permissions?.some((p) => OWNERSHIP_PROTECTED_RESOURCES.has(p.resource)),
+        data.permissions?.some(
+          (p) =>
+            OWNERSHIP_PROTECTED_RESOURCES.has(p.resource) ||
+            String(p.resource || '').trim() === '*',
+        ),
       );
 
     if (touchesOwnership && !actor.isOwnership) {
@@ -305,8 +328,10 @@ export class RbacManagementService {
       include: { permissions: true },
     });
     if (!source) throw new NotFoundException('Source role not found');
-    if (source.isOwnership && !actor.isOwnership) {
-      throw new ForbiddenException('Only Ownership-level users can clone ownership roles.');
+    if ((source.isOwnership || source.isEmergencyRecovery) && !actor.isOwnership) {
+      throw new ForbiddenException(
+        'Only Ownership-level users can clone ownership or emergency recovery roles.',
+      );
     }
 
     return this.createRole(tenantId, actor, {
@@ -451,6 +476,15 @@ export class RbacManagementService {
     if ((role.isOwnership || role.isEmergencyRecovery) && !actor.isOwnership) {
       throw new ForbiddenException(
         'Privilege escalation blocked: only Ownership-level users can assign Ownership or Emergency Recovery roles.',
+      );
+    }
+    if (
+      role.code === 'SUPER_ADMIN' &&
+      !actor.isOwnership &&
+      (targetUser.id === actor.userId || actor.category !== 'SUPER_ADMIN')
+    ) {
+      throw new ForbiddenException(
+        'Privilege escalation blocked: cannot self-assign or escalate to Super Admin.',
       );
     }
 
@@ -634,16 +668,71 @@ export class RbacManagementService {
     }
 
     await this.prisma.$transaction(async (tx) => {
-      await tx.user.update({ where: { id: target.id }, data: { isActive } });
+      await tx.user.update({
+        where: { id: target.id },
+        data: {
+          isActive,
+          isSuspended: !isActive,
+          ...(isActive ? { suspensionReason: null } : {}),
+        },
+      });
       const emp = await tx.employeeProfile.findFirst({
         where: { tenantId, userId: target.id },
-        select: { id: true },
+        select: {
+          id: true,
+          category: true,
+          employmentType: true,
+          employmentLevel: true,
+          contractTypeId: true,
+          contractMonths: true,
+          contractEndDate: true,
+          contractStatus: true,
+          claimCycleDays: true,
+        },
       });
       if (emp) {
-        await tx.employeeProfile.update({
-          where: { id: emp.id },
-          data: { isActive },
-        });
+        const now = new Date();
+        const isExpired =
+          emp.contractStatus === 'EXPIRED' ||
+          isContractExpiredNow(emp, target.category, targetIsOwner, now);
+        if (isActive && isExpired) {
+          const months = emp.contractMonths && emp.contractMonths > 0 ? emp.contractMonths : 3;
+          const endDate = addContractMonths(now, months);
+          await tx.employeeProfile.update({
+            where: { id: emp.id },
+            data: {
+              isActive: true,
+              resignedAt: null,
+              contractStatus: 'ACTIVE',
+              contractStartDate: now,
+              contractEndDate: endDate,
+            },
+          });
+          await tx.employeeContractHistory.updateMany({
+            where: { employeeId: emp.id, status: { in: ['ACTIVE', 'EXPIRED'] } },
+            data: { status: 'COMPLETED' },
+          });
+          await tx.employeeContractHistory.create({
+            data: {
+              tenantId,
+              employeeId: emp.id,
+              level: emp.employmentLevel,
+              contractTypeId: emp.contractTypeId,
+              contractMonths: months,
+              claimCycleDays: emp.claimCycleDays ?? 30,
+              startDate: now,
+              endDate,
+              status: 'ACTIVE',
+              approvedById: actor.userId,
+              notes: `Auto-renewed for ${months} month(s) upon user reactivation.`,
+            },
+          });
+        } else {
+          await tx.employeeProfile.update({
+            where: { id: emp.id },
+            data: { isActive, ...(isActive ? { resignedAt: null } : {}) },
+          });
+        }
       }
       if (!isActive) {
         await tx.userSession.updateMany({
@@ -675,8 +764,20 @@ export class RbacManagementService {
   ) {
     const target = await this.prisma.user.findFirst({
       where: { id: targetUserId, tenantId, deletedAt: null },
+      include: {
+        roleAssignments: {
+          where: { isActive: true },
+          include: { role: { select: { isOwnership: true } } },
+        },
+      },
     });
     if (!target) throw new NotFoundException('User not found');
+    const targetIsOwner = (target.roleAssignments ?? []).some((a) => a.role.isOwnership);
+    if (targetIsOwner && !actor.isOwnership) {
+      throw new ForbiddenException(
+        'Only Ownership-level users can revoke sessions for an Owner account.',
+      );
+    }
 
     const res = await this.prisma.userSession.updateMany({
       where: { userId: target.id, revokedAt: null },
@@ -763,10 +864,27 @@ export class RbacManagementService {
     if (req.status !== AccessRequestStatus.PENDING) {
       throw new BadRequestException('Access request has already been reviewed');
     }
+    if (
+      status === AccessRequestStatus.APPROVED &&
+      (req.requesterId === actor.userId || req.targetUserId === actor.userId)
+    ) {
+      throw new ForbiddenException(
+        'Segregation of duties violation: you cannot approve your own access request.',
+      );
+    }
     if (req.requiresOwnershipApproval && !actor.isOwnership) {
       throw new ForbiddenException(
         'High-risk / ownership access requests require approval from an Ownership-level user.',
       );
+    }
+
+    // Assign role first so if assignment fails (conflict/scope), the request stays PENDING
+    if (status === AccessRequestStatus.APPROVED && req.roleId) {
+      await this.assignRoleToUser(tenantId, actor, {
+        userId: req.targetUserId,
+        roleId: req.roleId,
+        reason: `Approved access request ${req.id}: ${notes ?? req.reason}`,
+      });
     }
 
     const updated = await this.prisma.accessRequest.update({
@@ -778,14 +896,6 @@ export class RbacManagementService {
         reviewNotes: notes,
       },
     });
-
-    if (status === AccessRequestStatus.APPROVED && req.roleId) {
-      await this.assignRoleToUser(tenantId, actor, {
-        userId: req.targetUserId,
-        roleId: req.roleId,
-        reason: `Approved access request ${req.id}: ${notes ?? req.reason}`,
-      });
-    }
 
     await this.auditService.log({
       tenantId,

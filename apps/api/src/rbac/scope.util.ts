@@ -1,5 +1,5 @@
 import { BadRequestException, ForbiddenException } from '@nestjs/common';
-import { DataScope, UserCategory } from '@fly-foreign/shared';
+import { DataScope, expandResourceAliases, UserCategory } from '@fly-foreign/shared';
 import { AuthenticatedUser } from '../auth/auth.types';
 
 const GLOBAL_ADMIN_CATEGORIES = new Set<string>([
@@ -41,8 +41,9 @@ export function resolveResourceScope(
     };
   }
 
+  const acceptedResources = expandResourceAliases(resource);
   const matching = (user.permissions ?? []).filter(
-    (p) => p.resource === resource || p.resource === '*',
+    (p) => acceptedResources.includes(p.resource) || p.resource === '*',
   );
 
   const hasCompanyWide = matching.some((p) =>

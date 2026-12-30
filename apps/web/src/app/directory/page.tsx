@@ -127,6 +127,7 @@ interface EmployeeListItem {
   reportingManagerName?: string | null;
   employmentLevel: string;
   contractTypeId?: string | null;
+  employmentType?: string;
   contractMonths: number;
   contractStartDate?: string;
   contractEndDate?: string;
@@ -140,6 +141,8 @@ interface EmployeeListItem {
   nomineeVerificationStatus: string;
   joiningDate: string;
   isActive: boolean;
+  daysUntilExpiry?: number | null;
+  isExpired?: boolean;
   expiringSoon?: boolean;
 }
 
@@ -194,7 +197,8 @@ interface FullEmployeeProfile extends EmployeeListItem {
   contractHistory: Array<{
     id: string;
     level: string;
-    contractMonths: number;
+    employmentType?: string;
+  contractMonths: number;
     claimCycleDays: number;
     startDate: string;
     endDate?: string;
@@ -351,7 +355,8 @@ export default function EmployeeDirectoryPage() {
   const [branchFilter, setBranchFilter] = useState('');
   const [levelFilter, setLevelFilter] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE' | 'EXPIRING' | 'NOMINEE_PENDING'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE' | 'EXPIRING' | 'EXPIRED' | 'NOMINEE_PENDING'>('ALL');
+  const [reactivateMonths, setReactivateMonths] = useState<string>('3');
   const [sortBy, setSortBy] = useState<'newest' | 'name' | 'salary'>('newest');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkBranchId, setBulkBranchId] = useState('');
@@ -507,7 +512,15 @@ export default function EmployeeDirectoryPage() {
         setContractTypeId(p.contractTypeId ?? '');
         setContractMonths(String(p.contractMonths ?? 3));
         setClaimCycleDays(String(p.claimCycleDays ?? 30));
+      } else {
+        const err = await res.json().catch(() => null);
+        setBanner({
+          type: 'err',
+          text: err?.message ?? `Could not load employee profile (HTTP ${res.status}).`,
+        });
       }
+    } catch {
+      setBanner({ type: 'err', text: 'Network error while loading employee profile.' });
     } finally {
       setProfileLoading(false);
     }
@@ -596,6 +609,7 @@ export default function EmployeeDirectoryPage() {
       if (statusFilter === 'ACTIVE' && !e.isActive) return false;
       if (statusFilter === 'INACTIVE' && e.isActive) return false;
       if (statusFilter === 'EXPIRING' && !e.expiringSoon) return false;
+      if (statusFilter === 'EXPIRED' && !(e.isExpired || e.contractStatus === 'EXPIRED')) return false;
       if (statusFilter === 'NOMINEE_PENDING' && e.nomineeVerificationStatus !== 'PENDING') return false;
       if (q) {
         const roleText = (e.roles ?? []).map((r) => `${r.name} ${r.code}`).join(' ');
@@ -614,13 +628,33 @@ export default function EmployeeDirectoryPage() {
     return list;
   }, [employees, search, branchFilter, levelFilter, roleFilter, statusFilter, sortBy]);
 
+  const baseFilteredForStats = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return employees.filter((e) => {
+      if (branchFilter && e.branchId !== branchFilter) return false;
+      if (levelFilter && e.employmentLevel !== levelFilter) return false;
+      if (roleFilter && !(e.roles ?? []).some((r) => r.code === roleFilter)) return false;
+      if (q) {
+        const roleText = (e.roles ?? []).map((r) => `${r.name} ${r.code}`).join(' ');
+        const hay = `${e.fullName} ${e.employeeCode} ${e.email ?? ''} ${e.mobileNumber ?? ''} ${e.jobCategory ?? ''} ${e.position ?? ''} ${e.departmentName ?? ''} ${roleText}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [employees, search, branchFilter, levelFilter, roleFilter]);
+
   const stats = useMemo(() => {
-    const total = employees.length;
-    const verifiedNominees = employees.filter((e) => e.nomineeVerificationStatus === 'VERIFIED').length;
-    const expiringSoon = employees.filter((e) => e.expiringSoon).length;
-    const active = employees.filter((e) => e.isActive).length;
-    return { total, verifiedNominees, expiringSoon, active };
-  }, [employees]);
+    const total = baseFilteredForStats.length;
+    const nomineePending = baseFilteredForStats.filter(
+      (e) => e.nomineeVerificationStatus === 'PENDING',
+    ).length;
+    const expiringSoon = baseFilteredForStats.filter((e) => e.expiringSoon).length;
+    const expired = baseFilteredForStats.filter(
+      (e) => e.isExpired || e.contractStatus === 'EXPIRED',
+    ).length;
+    const active = baseFilteredForStats.filter((e) => e.isActive).length;
+    return { total, nomineePending, expiringSoon, expired, active };
+  }, [baseFilteredForStats]);
 
   const exportCsv = (rows: EmployeeListItem[]) => {
     const headers = [
@@ -675,30 +709,84 @@ export default function EmployeeDirectoryPage() {
 
   const runBulkBranch = async () => {
     if (!bulkBranchId || selectedIds.length === 0) return;
+    let okCount = 0;
+    let failCount = 0;
+    let lastErr = '';
     for (const id of selectedIds) {
-      await fetch(`${API_BASE}/employees/${id}/branch`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ branchId: bulkBranchId }),
+      try {
+        const res = await fetch(`${API_BASE}/employees/${id}/branch`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ branchId: bulkBranchId }),
+        });
+        if (res.ok) {
+          okCount += 1;
+        } else {
+          failCount += 1;
+          const d = await res.json().catch(() => null);
+          lastErr = d?.message ?? `HTTP ${res.status}`;
+        }
+      } catch {
+        failCount += 1;
+        lastErr = 'Network error';
+      }
+    }
+    if (failCount === 0) {
+      setBanner({ type: 'ok', text: `Updated branch for ${okCount} employee(s).` });
+    } else if (okCount > 0) {
+      setBanner({
+        type: 'err',
+        text: `Updated ${okCount} employee(s), but ${failCount} failed (${lastErr}).`,
+      });
+    } else {
+      setBanner({
+        type: 'err',
+        text: `Failed to update branch: ${lastErr || 'Permission denied or server error.'}`,
       });
     }
-    setBanner({ type: 'ok', text: `Updated branch for ${selectedIds.length} employee(s).` });
     setSelectedIds([]);
     await loadDirectory();
   };
 
   const runBulkStatus = async (action: 'ACTIVATE' | 'DEACTIVATE') => {
     if (selectedIds.length === 0) return;
+    let okCount = 0;
+    let failCount = 0;
+    let lastErr = '';
     for (const id of selectedIds) {
-      await fetch(`${API_BASE}/employees/${id}/status`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ action }),
+      try {
+        const res = await fetch(`${API_BASE}/employees/${id}/status`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ action }),
+        });
+        if (res.ok) {
+          okCount += 1;
+        } else {
+          failCount += 1;
+          const d = await res.json().catch(() => null);
+          lastErr = d?.message ?? `HTTP ${res.status}`;
+        }
+      } catch {
+        failCount += 1;
+        lastErr = 'Network error';
+      }
+    }
+    if (failCount === 0) {
+      setBanner({ type: 'ok', text: `Updated status for ${okCount} employee(s).` });
+    } else if (okCount > 0) {
+      setBanner({
+        type: 'err',
+        text: `Updated ${okCount} employee(s), but ${failCount} failed (${lastErr}).`,
+      });
+    } else {
+      setBanner({
+        type: 'err',
+        text: `Failed to update employee status: ${lastErr || 'Permission denied or server error.'}`,
       });
     }
-    setBanner({ type: 'ok', text: `Updated status for ${selectedIds.length} employee(s).` });
     setSelectedIds([]);
     await loadDirectory();
   };
@@ -1070,12 +1158,13 @@ export default function EmployeeDirectoryPage() {
         {mainTab === 'directory' && (
           <>
         {/* Clickable KPI Summary Strip */}
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
           {[
             { id: 'ALL', label: 'Total Employees', value: stats.total, accent: 'text-slate-900' },
             { id: 'ACTIVE', label: 'Active Staff', value: stats.active, accent: 'text-emerald-600' },
-            { id: 'NOMINEE_PENDING', label: 'Nominee Pending', value: stats.total - stats.verifiedNominees, accent: 'text-[#E2136E]' },
-            { id: 'EXPIRING', label: 'Contracts Expiring', value: stats.expiringSoon, accent: 'text-amber-600' },
+            { id: 'NOMINEE_PENDING', label: 'Nominee Pending', value: stats.nomineePending, accent: 'text-[#E2136E]' },
+            { id: 'EXPIRING', label: 'Expiring Soon', value: stats.expiringSoon, accent: 'text-amber-600' },
+            { id: 'EXPIRED', label: 'Contract Expired', value: stats.expired, accent: 'text-rose-600' },
           ].map((m) => (
             <button
               key={m.id}
@@ -1216,8 +1305,18 @@ export default function EmployeeDirectoryPage() {
                 position={emp.position ?? 'Staff'}
                 reportingManager={emp.reportingManagerName ?? 'Management'}
                 contractLevel={emp.employmentLevel}
-                contractExpireDate={emp.contractEndDate?.slice(0, 10) ?? 'Active'}
-                contractDuration={`${emp.contractMonths}m`}
+                contractExpireDate={
+                  emp.contractMonths === 0 || emp.employmentType === 'PERMANENT'
+                    ? 'Permanent'
+                    : emp.isExpired || emp.contractStatus === 'EXPIRED'
+                      ? `Expired (${emp.contractEndDate?.slice(0, 10) ?? 'Ended'})`
+                      : emp.contractEndDate?.slice(0, 10) ?? 'Active'
+                }
+                contractDuration={
+                  emp.contractMonths === 0 || emp.employmentType === 'PERMANENT'
+                    ? 'Permanent'
+                    : `${emp.contractMonths}m`
+                }
                 photoDocId={emp.personalPhotoId}
                 selectable
                 selected={selectedIds.includes(emp.id)}
@@ -1285,8 +1384,15 @@ export default function EmployeeDirectoryPage() {
                     </td>
                     <td className="p-3">
                       <span className="rounded-md bg-slate-100 px-2 py-0.5 font-semibold text-slate-700">
-                        {emp.employmentLevel.replace(/_/g, ' ')} ({emp.contractMonths}m)
+                        {emp.contractMonths === 0 || emp.employmentType === 'PERMANENT'
+                          ? 'Permanent'
+                          : `${emp.employmentLevel.replace(/_/g, ' ')} (${emp.contractMonths}m)`}
                       </span>
+                      {emp.contractEndDate && emp.contractMonths > 0 && (
+                        <p className="mt-0.5 font-mono text-[10px] text-slate-400">
+                          Ends {emp.contractEndDate.slice(0, 10)}
+                        </p>
+                      )}
                     </td>
                     <td className="p-3 font-semibold tabular-nums text-slate-900">
                       {emp.currency === 'BDT' ? '' : `${emp.currency} `}{Number(emp.basicSalary).toLocaleString()}
@@ -1294,10 +1400,18 @@ export default function EmployeeDirectoryPage() {
                     <td className="p-3">
                       <span
                         className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                          emp.isActive ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'
+                          emp.isActive
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : emp.isExpired || emp.contractStatus === 'EXPIRED'
+                              ? 'bg-rose-100 text-rose-800'
+                              : 'bg-slate-100 text-slate-600'
                         }`}
                       >
-                        {emp.isActive ? 'Active' : 'Inactive'}
+                        {emp.isActive
+                          ? 'Active'
+                          : emp.isExpired || emp.contractStatus === 'EXPIRED'
+                            ? 'Contract Expired'
+                            : 'Inactive'}
                       </span>
                     </td>
                     <td className="p-3 text-right">
@@ -2154,10 +2268,72 @@ export default function EmployeeDirectoryPage() {
                       {profileTab === 'manage' && (
                         <div className="space-y-4">
                           <div className="rounded-2xl border border-slate-200 p-4">
-                            <h4 className="text-xs font-bold text-slate-900">Employment Status</h4>
+                            <h4 className="text-xs font-bold text-slate-900">Employment Status &amp; Re-Activation</h4>
                             <p className="mt-1 text-xs text-slate-500">
-                              Current Status: <strong>{selectedProfile.isActive ? 'Active' : 'Inactive / Suspended'}</strong>
+                              Current Status:{' '}
+                              <strong
+                                className={
+                                  selectedProfile.isActive
+                                    ? 'text-emerald-700'
+                                    : selectedProfile.isExpired || selectedProfile.contractStatus === 'EXPIRED'
+                                      ? 'text-rose-700'
+                                      : 'text-slate-700'
+                                }
+                              >
+                                {selectedProfile.isActive
+                                  ? 'Active'
+                                  : selectedProfile.isExpired || selectedProfile.contractStatus === 'EXPIRED'
+                                    ? `Contract Expired (${selectedProfile.contractEndDate?.slice(0, 10) ?? 'Ended'}) — Account Inactive`
+                                    : 'Inactive / Suspended'}
+                              </strong>
                             </p>
+
+                            {(!selectedProfile.isActive ||
+                              selectedProfile.isExpired ||
+                              selectedProfile.contractStatus === 'EXPIRED') && (
+                              <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3">
+                                <p className="text-[11.5px] font-bold text-emerald-900">
+                                  Renew Contract &amp; Reactivate Employee (Re-Hire)
+                                </p>
+                                <p className="mt-0.5 text-[11px] text-emerald-800">
+                                  All previously assigned Leads, Clients, Service Files, and Commission history remain 100% preserved when reactivated.
+                                </p>
+                                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                                  <select
+                                    aria-label="Renewal Contract Duration"
+                                    value={reactivateMonths}
+                                    onChange={(e) => setReactivateMonths(e.target.value)}
+                                    className="h-9 rounded-xl border border-emerald-300 bg-white px-3 text-xs font-semibold text-slate-800"
+                                  >
+                                    <option value="3">Renew for 3 Months</option>
+                                    <option value="6">Renew for 6 Months</option>
+                                    <option value="12">Renew for 12 Months</option>
+                                    <option value="0">Convert to Permanent (No Expiry)</option>
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      apiAction(
+                                        `/employees/${selectedProfile.id}/status`,
+                                        'PATCH',
+                                        {
+                                          action: 'ACTIVATE',
+                                          renewMonths: Number(reactivateMonths),
+                                        },
+                                        Number(reactivateMonths) === 0
+                                          ? 'Employee reactivated as Permanent. All CRM/HRM records preserved.'
+                                          : `Contract renewed for ${reactivateMonths} months & employee reactivated.`,
+                                      )
+                                    }
+                                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-4 text-xs font-bold text-white hover:bg-emerald-700"
+                                  >
+                                    <UserCheck className="h-3.5 w-3.5" />
+                                    Renew &amp; Activate
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+
                             <div className="mt-3 flex flex-wrap gap-2">
                               <button
                                 type="button"
@@ -2167,7 +2343,7 @@ export default function EmployeeDirectoryPage() {
                                 className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white hover:bg-emerald-700"
                               >
                                 <UserCheck className="h-3.5 w-3.5" />
-                                Activate
+                                Quick Activate
                               </button>
                               <button
                                 type="button"

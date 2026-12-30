@@ -83,14 +83,19 @@ export default function AdminConfigPage() {
       if (res.ok) {
         const data: BusinessCategory[] = await res.json();
         setCategories(data);
-        if (data.length > 0 && !selectedCatId) {
-          setSelectedCatId(data[0].id);
+        if (data.length > 0) {
+          setSelectedCatId((prev) => prev || data[0].id);
         }
+      } else {
+        const d = await res.json().catch(() => ({}));
+        setError(d?.message ?? `Failed to load service categories (HTTP ${res.status}).`);
       }
+    } catch {
+      setError('Network error while loading service categories.');
     } finally {
       setLoading(false);
     }
-  }, [selectedCatId]);
+  }, []);
 
   useEffect(() => {
     loadCategories();

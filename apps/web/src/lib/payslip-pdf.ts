@@ -468,7 +468,7 @@ export async function downloadCorporatePayslipPdf(
     { align: 'right' },
   );
 
-  // Apple-style Framed QR Card + ONLY Authorized Corporate Signatory
+  // Apple-style Framed QR Card + Employee Signature & Authorized Corporate Signatory
   doc.setFillColor(248, 250, 252);
   doc.setDrawColor(226, 232, 240);
   doc.setLineWidth(0.35);
@@ -479,15 +479,39 @@ export async function downloadCorporatePayslipPdf(
   doc.setTextColor(15, 23, 42);
   doc.text('SCAN TO VERIFY', margin + 17, 253.5, { align: 'center' });
 
+  const sigW = 54;
+  const authSigX = pageW - margin - sigW; // 141..195
+  const empSigX = authSigX - 20 - sigW; // 67..121 (18mm gap after QR card ending at 49)
+  const sigLineY = 246;
+  const empSub =
+    doc.splitTextToSize((slip.employeeName || 'Employee').trim(), sigW)[0] ?? '';
+  const authSub =
+    doc.splitTextToSize((company.companyName || 'Fly Foreign').trim(), sigW)[0] ?? '';
+
   doc.setDrawColor(100, 116, 139);
   doc.setLineWidth(0.45);
-  doc.line(pageW - margin - 54, 246, pageW - margin, 246);
+  doc.line(empSigX, sigLineY, empSigX + sigW, sigLineY);
+  doc.line(authSigX, sigLineY, authSigX + sigW, sigLineY);
+
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.2);
   doc.setTextColor(15, 23, 42);
-  doc.text('Authorized Corporate Signatory', pageW - margin - 27, 251.5, {
+  doc.text('Employee Signature', empSigX + sigW / 2, 251.5, {
     align: 'center',
   });
+  doc.text('Authorized Corporate Signatory', authSigX + sigW / 2, 251.5, {
+    align: 'center',
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  if (empSub) {
+    doc.text(empSub, empSigX + sigW / 2, 255.8, { align: 'center' });
+  }
+  if (authSub) {
+    doc.text(authSub, authSigX + sigW / 2, 255.8, { align: 'center' });
+  }
 
   // Large Centered Corporate Image Watermark
   if (logoMeta) {

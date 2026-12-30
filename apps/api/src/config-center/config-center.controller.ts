@@ -364,13 +364,13 @@ export class ConfigCenterController {
   }
 
   @Get('settings')
-  @RequirePermission('organization', PermissionAction.VIEW)
+  @RequirePermission('system_config', PermissionAction.VIEW)
   listSystemSettings(@Req() req: Request & { user: AuthenticatedUser }) {
     return this.configService.listSystemSettings(req.user.tenantId);
   }
 
   @Put('settings/:key')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('system_config', PermissionAction.MANAGE)
   upsertSystemSetting(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('key') key: string,
@@ -385,7 +385,7 @@ export class ConfigCenterController {
   }
 
   @Get('backup/export')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('system_config', PermissionAction.MANAGE)
   exportBackup(@Req() req: Request & { user: AuthenticatedUser }) {
     return this.configService.exportDatabaseSnapshot(
       req.user.tenantId,
@@ -394,7 +394,7 @@ export class ConfigCenterController {
   }
 
   @Post('backup/verify')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('system_config', PermissionAction.MANAGE)
   verifyBackup(
     @Req() req: Request & { user: AuthenticatedUser },
     @Body()

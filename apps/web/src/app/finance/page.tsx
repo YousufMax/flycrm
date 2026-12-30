@@ -158,13 +158,13 @@ export default function FinancePage() {
   const { ctx, loading: permsLoading, canAny } = usePermissions();
   const [tab, setTab] = useState<'invoices' | 'accounting' | 'statements' | 'payroll' | 'commissions'>('invoices');
 
-  const canViewInvoices = permsLoading || !ctx ? true : canAny(['finance', 'accounts', 'invoices'], PermissionAction.VIEW);
-  const canViewExpenses = permsLoading || !ctx ? true : canAny(['income_expenses', 'accounting', 'finance', 'accounts'], PermissionAction.VIEW);
-  const canViewStatements = permsLoading || !ctx ? true : canAny(['finance', 'accounting', 'reports'], PermissionAction.VIEW);
-  const canViewPayroll = permsLoading || !ctx ? true : canAny(['payroll', 'finance'], PermissionAction.VIEW);
-  const canViewCommissions = permsLoading || !ctx ? true : canAny(['commission', 'finance'], PermissionAction.VIEW);
-  const canCreateInvoice = permsLoading || !ctx ? true : canAny(['finance', 'accounts', 'invoices'], PermissionAction.CREATE);
-  const canPostLedger = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['accounting', 'finance', 'income_expenses'], PermissionAction.CREATE));
+  const canViewInvoices = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['invoices'], PermissionAction.VIEW));
+  const canViewExpenses = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['income_expenses'], PermissionAction.VIEW));
+  const canViewStatements = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['accounting'], PermissionAction.VIEW));
+  const canViewPayroll = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['payroll'], PermissionAction.VIEW));
+  const canViewCommissions = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['commissions'], PermissionAction.VIEW));
+  const canCreateInvoice = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['invoices'], PermissionAction.CREATE));
+  const canPostLedger = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['accounting'], PermissionAction.CREATE));
 
   const visibleFinanceTabs = [
     ...(canViewInvoices ? [{ id: 'invoices' as const, label: t.financeTabs.invoices }] : []),
@@ -417,28 +417,38 @@ export default function FinancePage() {
     if (permsLoading || !ctx) return;
     setLoading(true);
     try {
-      const allowInv = ctx.isOwnership || canAny(['finance', 'accounts', 'invoices'], PermissionAction.VIEW);
+      const allowInv = ctx.isOwnership || canAny(['invoices'], PermissionAction.VIEW);
       const [invRes, caseRes, catRes] = await Promise.all([
         allowInv ? fetch(`${API_BASE}/finance/invoices`, { credentials: 'include' }) : Promise.resolve(null),
         fetch(`${API_BASE}/operations/cases`, { credentials: 'include' }),
         fetch(`${API_BASE}/config-center/categories`, { credentials: 'include' }),
       ]);
-      if (invRes && invRes.ok) setInvoices(await invRes.json());
+      if (invRes) {
+        if (invRes.ok) {
+          setInvoices(await invRes.json());
+        } else {
+          const errData = await invRes.json().catch(() => null);
+          setError(errData?.message ?? `Unable to load invoices (HTTP ${invRes.status}).`);
+        }
+      }
       if (caseRes.ok) {
         const cs: CaseOption[] = await caseRes.json();
         setCases(cs);
-        if (cs.length > 0 && !selectedCaseId) {
-          setSelectedCaseId(cs[0].id);
-          setRegularPrice(String(Number(cs[0].regularPrice ?? cs[0].sellingPrice) || 0));
-          setDiscount(String(Number(cs[0].discount ?? 0) || 0));
-          setAdvancePaid(String(Number(cs[0].advancePayment ?? 0) || 0));
+        if (cs.length > 0) {
+          setSelectedCaseId((prev) => {
+            if (prev) return prev;
+            setRegularPrice(String(Number(cs[0].regularPrice ?? cs[0].sellingPrice) || 0));
+            setDiscount(String(Number(cs[0].discount ?? 0) || 0));
+            setAdvancePaid(String(Number(cs[0].advancePayment ?? 0) || 0));
+            return cs[0].id;
+          });
         }
       }
       if (catRes.ok) setCatSettings(await catRes.json());
     } finally {
       setLoading(false);
     }
-  }, [permsLoading, ctx, canAny, selectedCaseId]);
+  }, [permsLoading, ctx, canAny]);
 
   useEffect(() => {
     loadAll();
@@ -647,6 +657,7 @@ export default function FinancePage() {
                 spreadLabel="Due"
                 metricLabel="Collection Rate"
                 countUnit="Invoices"
+                topEntityLabel="Invoice"
                 data={invoices.slice(0, 12).map((inv) => ({
                   id: inv.id,
                   label: inv.invoiceNumber.replace('FF-INV-', 'INV-'),
@@ -665,14 +676,14 @@ export default function FinancePage() {
                   {
                     label: 'Paid',
                     value: invoices
-                      .filter((i) => i.status !== 'REFUNDED')
+                      .filter((i) => !i.isCancelled && i.status !== 'CANCELLED' && i.status !== 'REFUNDED')
                       .reduce((s, i) => s + Number(i.paidAmount || 0), 0),
                     color: '#10b981',
                   },
                   {
                     label: 'Due',
                     value: invoices
-                      .filter((i) => i.status !== 'REFUNDED')
+                      .filter((i) => !i.isCancelled && i.status !== 'CANCELLED' && i.status !== 'REFUNDED')
                       .reduce(
                         (s, i) =>
                           s + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)),
@@ -688,11 +699,20 @@ export default function FinancePage() {
                     Active Invoices
                   </div>
                   <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
-                    {invoices.filter((i) => i.status !== 'REFUNDED').length}
+                    {invoices.filter((i) => !i.isCancelled && i.status !== 'CANCELLED' && i.status !== 'REFUNDED').length}
                   </div>
-                  {invoices.some((i) => i.status === 'REFUNDED') && (
+                  {(invoices.some((i) => i.status === 'REFUNDED') || invoices.some((i) => i.isCancelled || i.status === 'CANCELLED')) && (
                     <div className="mt-0.5 text-[11px] font-medium text-slate-400">
-                      + {invoices.filter((i) => i.status === 'REFUNDED').length} Refunded
+                      {[
+                        invoices.filter((i) => i.status === 'REFUNDED').length > 0
+                          ? `+ ${invoices.filter((i) => i.status === 'REFUNDED').length} Refunded`
+                          : null,
+                        invoices.filter((i) => i.isCancelled || i.status === 'CANCELLED').length > 0
+                          ? `+ ${invoices.filter((i) => i.isCancelled || i.status === 'CANCELLED').length} Cancelled`
+                          : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' • ')}
                     </div>
                   )}
                 </div>
@@ -703,7 +723,7 @@ export default function FinancePage() {
                   <div className="mt-1 text-2xl font-extrabold tabular-nums text-emerald-600">
                     
                     {invoices
-                      .filter((i) => i.status !== 'REFUNDED')
+                      .filter((i) => !i.isCancelled && i.status !== 'CANCELLED' && i.status !== 'REFUNDED')
                       .reduce((s, i) => s + Number(i.paidAmount || 0), 0)
                       .toLocaleString()}
                   </div>
@@ -715,7 +735,7 @@ export default function FinancePage() {
                   <div className="mt-1 text-2xl font-extrabold tabular-nums text-[#E2136E]">
                     
                     {invoices
-                      .filter((i) => i.status !== 'REFUNDED')
+                      .filter((i) => !i.isCancelled && i.status !== 'CANCELLED' && i.status !== 'REFUNDED')
                       .reduce(
                         (s, i) =>
                           s + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)),
@@ -729,7 +749,7 @@ export default function FinancePage() {
                     Fully Paid Bills
                   </div>
                   <div className="mt-1 text-2xl font-extrabold tabular-nums text-slate-900">
-                    {invoices.filter((i) => i.status === 'PAID').length}
+                    {invoices.filter((i) => !i.isCancelled && i.status === 'PAID').length}
                   </div>
                 </div>
               </div>
@@ -1081,7 +1101,7 @@ export default function FinancePage() {
                           <div className="inline-flex flex-wrap justify-end gap-1.5">
                             <button
                               type="button"
-                              disabled={isRefunded}
+                              disabled={isRefunded || Boolean(inv.isCancelled) || inv.status === 'CANCELLED' || due <= 0}
                               onClick={() => openPayModal(inv, due)}
                               className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E] disabled:cursor-not-allowed disabled:opacity-40"
                             >
@@ -1116,8 +1136,9 @@ export default function FinancePage() {
                             )}
                             <button
                               type="button"
+                              disabled={isRefunded}
                               onClick={() => openEditInvoice(inv)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E] disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               <Pencil className="h-3 w-3" /> Edit
                             </button>
@@ -1130,12 +1151,13 @@ export default function FinancePage() {
                             </button>
                             <button
                               type="button"
+                              disabled={isRefunded || Boolean(inv.isCancelled) || inv.status === 'CANCELLED'}
                               onClick={() => {
                                 setRefundInv(inv);
                                 setRefundKind(paid > 0 ? 'REFUND' : 'CREDIT_NOTE');
                                 setRefundAmount(String(paid > 0 ? paid : total));
                               }}
-                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100"
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50/70 px-2 py-1 text-[11px] font-semibold text-rose-700 hover:bg-rose-100 disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               <RotateCcw className="h-3 w-3" /> Refund
                             </button>
@@ -1636,6 +1658,8 @@ export default function FinancePage() {
                         : `/verify/${printInv.qrVerifyToken}`,
                     subtotal,
                     discount: displayDisc,
+                    taxAmount: Number(printInv.taxAmount ?? 0),
+                    invoiceStatus: printInv.isCancelled ? 'CANCELLED' : printInv.status,
                     totalAmount: total,
                     paidAmount: paid,
                     dueAmount: due,
@@ -1805,14 +1829,24 @@ export default function FinancePage() {
                     </div>
                     <span
                       className={`rounded-full px-3.5 py-1 text-[10.5px] font-extrabold uppercase tracking-wider ring-1 ${
-                        due <= 0
-                          ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-                          : paid > 0
-                            ? 'bg-amber-50 text-amber-700 ring-amber-200'
-                            : 'bg-rose-50 text-rose-700 ring-rose-200'
+                        printInv.status === 'REFUNDED' || printInv.isCancelled || printInv.status === 'CANCELLED'
+                          ? 'bg-slate-200 text-slate-700 ring-slate-300'
+                          : due <= 0
+                            ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                            : paid > 0
+                              ? 'bg-amber-50 text-amber-700 ring-amber-200'
+                              : 'bg-rose-50 text-rose-700 ring-rose-200'
                       }`}
                     >
-                      {due <= 0 ? 'PAID' : paid > 0 ? 'PARTIAL' : 'UNPAID'}
+                      {printInv.status === 'REFUNDED'
+                        ? 'REFUNDED'
+                        : printInv.isCancelled || printInv.status === 'CANCELLED'
+                          ? 'CANCELLED'
+                          : due <= 0
+                            ? 'PAID'
+                            : paid > 0
+                              ? 'PARTIAL'
+                              : 'UNPAID'}
                     </span>
                   </div>
 
@@ -1972,6 +2006,14 @@ export default function FinancePage() {
                               <div className="flex justify-between py-1 text-amber-700">
                                 <span>Corporate Discount</span>
                                 <span className="font-bold tabular-nums">-৳{displayDisc.toLocaleString()}</span>
+                              </div>
+                            )}
+                            {Number(printInv.taxAmount ?? 0) > 0 && (
+                              <div className="flex justify-between py-1 text-slate-600">
+                                <span>Tax / Extra Fee</span>
+                                <span className="font-bold tabular-nums text-slate-900">
+                                  +৳{Number(printInv.taxAmount ?? 0).toLocaleString()}
+                                </span>
                               </div>
                             )}
                             <div className="flex justify-between py-1 text-slate-700">

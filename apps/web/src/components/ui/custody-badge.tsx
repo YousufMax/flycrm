@@ -13,16 +13,24 @@ import {
 
 export interface PassportCustodySummary {
   id?: string;
+  applicantId?: string | null;
   applicantName?: string;
   passportNumber?: string | null;
   barcodeCode?: string;
   officeHoldsPassport?: boolean;
   officeHoldsDocs?: boolean;
+  heldCategories?: string[] | null;
+  submittedByName?: string | null;
+  receivedByName?: string | null;
+  receivedDate?: string | null;
+  receivedPhotoUrl?: string | null;
   deliveredDate?: string | null;
   deliveryMethod?: string | null;
+  deliveryAddress?: string | null;
   deliveryPhotoUrl?: string | null;
   receiverName?: string | null;
   receiverPhone?: string | null;
+  internalRemarks?: string | null;
 }
 
 export type CustodyState =
@@ -64,7 +72,7 @@ export function CustodyStatusBadge({
   onClick?: () => void;
 }) {
   const state = getCustodyState(custody);
-  const hasPhoto = Boolean(custody?.deliveryPhotoUrl);
+  const hasPhoto = Boolean(custody?.deliveryPhotoUrl || custody?.receivedPhotoUrl);
 
   const config: Record<
     CustodyState,
@@ -115,8 +123,14 @@ export function CustodyStatusBadge({
           : custody.deliveryMethod.replace(/_/g, ' ')
       : null;
 
+  const heldList = Array.isArray(custody?.heldCategories)
+    ? custody.heldCategories.filter(Boolean)
+    : [];
   const titleParts = [
     c.label,
+    heldList.length > 0 ? `Held by Fly Foreign: ${heldList.join(', ')}` : null,
+    custody?.submittedByName ? `Submitted By: ${custody.submittedByName}` : null,
+    custody?.receivedByName ? `Received By: ${custody.receivedByName}` : null,
     deliveryTag ? `Delivery: ${deliveryTag}` : null,
     custody?.barcodeCode ? `Barcode: ${custody.barcodeCode}` : null,
     custody?.passportNumber ? `Passport: ${custody.passportNumber}` : null,
@@ -160,10 +174,12 @@ export function CustodyPhotoPreview({
   savedPhotoUrl,
   pendingDataUrl,
   label = 'Custody / Delivery Photo',
+  onRemove,
 }: {
   savedPhotoUrl?: string | null;
   pendingDataUrl?: string | null;
   label?: string;
+  onRemove?: () => void;
 }) {
   const [blobUrl, setBlobUrl] = useState<string | null>(null);
   const [loadErr, setLoadErr] = useState(false);
@@ -210,15 +226,26 @@ export function CustodyPhotoPreview({
           <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-600">
             {pendingDataUrl ? `New Photo Selected (${label})` : `Saved ${label}`}
           </span>
-          {displaySrc && (
-            <button
-              type="button"
-              onClick={() => setZoomed(true)}
-              className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#E2136E] hover:underline"
-            >
-              <ExternalLink className="h-3 w-3" /> View Full Photo
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {displaySrc && (
+              <button
+                type="button"
+                onClick={() => setZoomed(true)}
+                className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-[#E2136E] hover:underline"
+              >
+                <ExternalLink className="h-3 w-3" /> View Full Photo
+              </button>
+            )}
+            {onRemove && (
+              <button
+                type="button"
+                onClick={onRemove}
+                className="inline-flex items-center gap-0.5 rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 hover:bg-rose-100"
+              >
+                <X className="h-2.5 w-2.5" /> Remove
+              </button>
+            )}
+          </div>
         </div>
         {loadErr ? (
           <div className="rounded-lg bg-rose-50 px-2.5 py-2 text-[11px] text-rose-600">

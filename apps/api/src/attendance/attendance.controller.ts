@@ -82,6 +82,18 @@ export class AttendanceController {
     let branchId = scope.ownUserIdOnly ? ownEmp?.branchId : body.branchId;
     let employeeId = scope.ownUserIdOnly ? ownEmp?.id : body.employeeId;
 
+    if (employeeId && !scope.ownUserIdOnly) {
+      const targetEmp = await this.prisma.employeeProfile.findFirst({
+        where: { id: employeeId, tenantId: req.user.tenantId },
+        select: { id: true, companyId: true, branchId: true },
+      });
+      if (!targetEmp) {
+        throw new NotFoundException('Target employee not found in this organization.');
+      }
+      companyId = targetEmp.companyId;
+      branchId = targetEmp.branchId;
+    }
+
     if (!employeeId || !companyId || !branchId) {
       if (!ownEmp) {
         throw new NotFoundException('Employee profile not found for this account.');
@@ -517,10 +529,32 @@ export class AttendanceController {
     @Param('id') id: string,
     @Body() body: { status: 'APPROVED' | 'REJECTED' | 'PENDING' },
   ) {
+    const allowedStatuses = new Set(['APPROVED', 'REJECTED', 'PENDING']);
+    if (!body?.status || !allowedStatuses.has(body.status)) {
+      throw new BadRequestException('Invalid leave status. Must be APPROVED, REJECTED, or PENDING.');
+    }
+    const scope = resolveResourceScope(req.user, 'leave_management');
     const existing = await this.prisma.leaveRequest.findFirst({
       where: { id, tenantId: req.user.tenantId },
+      include: { employee: { select: { id: true, userId: true, branchId: true } } },
     });
     if (!existing) throw new NotFoundException('Leave request not found');
+    if (
+      scope.enforcedBranchId &&
+      existing.employee?.branchId &&
+      existing.employee.branchId !== scope.enforcedBranchId
+    ) {
+      throw new ForbiddenException(
+        'Access denied: you cannot review leave requests for employees in another branch.',
+      );
+    }
+    if (
+      body.status === 'APPROVED' &&
+      !req.user.isOwnership &&
+      existing.employee?.userId === req.user.userId
+    ) {
+      throw new ForbiddenException('You cannot approve your own leave request.');
+    }
     return this.prisma.leaveRequest.update({
       where: { id },
       data: {

@@ -65,11 +65,15 @@ export default function AttendancePage() {
   const canApproveLeave =
     !permsLoading &&
     Boolean(ctx) &&
-    (ctx!.isOwnership || canAny(['leave_management', 'attendance'], PermissionAction.APPROVE));
+    (ctx!.isOwnership || canAny(['leave_management'], PermissionAction.APPROVE));
+  const canCreateAttendance =
+    !permsLoading &&
+    Boolean(ctx) &&
+    (ctx!.isOwnership || canAny(['attendance'], PermissionAction.CREATE));
   const canViewAllStaff =
     !permsLoading &&
     Boolean(ctx) &&
-    (ctx!.isOwnership || canAny(['onboarding'], PermissionAction.VIEW));
+    (ctx!.isOwnership || canAny(['onboarding', 'employees'], PermissionAction.VIEW));
   const [employees, setEmployees] = useState<EmployeeOption[]>([]);
   const [records, setRecords] = useState<AttendanceRow[]>([]);
   const [leaves, setLeaves] = useState<LeaveRow[]>([]);
@@ -125,10 +129,18 @@ export default function AttendancePage() {
       if (attRes.ok) {
         setRecords(await attRes.json());
       } else {
-        setError('Sign in required to load attendance records.');
+        const err = await attRes.json().catch(() => null);
+        setError(
+          attRes.status === 401
+            ? 'Sign in required to load attendance records.'
+            : (err?.message ?? `Unable to load attendance records (HTTP ${attRes.status}).`),
+        );
       }
       if (lvRes.ok) {
         setLeaves(await lvRes.json());
+      } else if (lvRes.status !== 401) {
+        const err = await lvRes.json().catch(() => null);
+        setError((prev) => prev ?? (err?.message ?? `Unable to load leave requests (HTTP ${lvRes.status}).`));
       }
     } catch {
       setError('Failed to load attendance data.');
@@ -274,19 +286,26 @@ export default function AttendancePage() {
   };
 
   const updateLeaveStatus = async (id: string, status: 'APPROVED' | 'REJECTED') => {
+    if (submitting) return;
     setError(null);
     setNotice(null);
-    const res = await fetch(`${API_BASE}/attendance/leaves/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ status }),
-    });
-    if (res.ok) {
-      setNotice(`Leave request marked as ${humanizeAttEnum(status)}.`);
-      await loadData();
-    } else {
-      setError('Failed to update leave status.');
+    setSubmitting(true);
+    try {
+      const res = await fetch(`${API_BASE}/attendance/leaves/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ status }),
+      });
+      if (res.ok) {
+        setNotice(`Leave request marked as ${humanizeAttEnum(status)}.`);
+        await loadData();
+      } else {
+        const err = await res.json().catch(() => null);
+        setError(err?.message ?? 'Failed to update leave status.');
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -341,7 +360,7 @@ export default function AttendancePage() {
               <button
                 type="button"
                 onClick={handleCheckIn}
-                disabled={!selectedEmp}
+                disabled={!selectedEmp || submitting || !canCreateAttendance}
                 className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] font-semibold text-white hover:bg-[#c8105f] disabled:opacity-50"
               >
                 <LogIn className="h-3.5 w-3.5" /> Record Check-In
@@ -349,7 +368,7 @@ export default function AttendancePage() {
               <button
                 type="button"
                 onClick={handleCheckOut}
-                disabled={!selectedEmp}
+                disabled={!selectedEmp || submitting || !canCreateAttendance}
                 className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-900 font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 <LogOut className="h-3.5 w-3.5" /> Record Check-Out

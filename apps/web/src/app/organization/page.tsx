@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
   CheckCircle2,
   Clock,
@@ -53,6 +54,7 @@ export interface BranchCustomization {
   breakMinutes: number;
   graceMinutes: number;
   weeklyHoliday: string;
+  requirePassportCustodyPhoto?: boolean;
 }
 
 interface BranchRecord {
@@ -136,6 +138,7 @@ export default function BranchesPage() {
   const [bEndTime, setBEndTime] = useState('20:00');
   const [bGraceMinutes, setBGraceMinutes] = useState(15);
   const [bHoliday, setBHoliday] = useState('FRIDAY');
+  const [bRequireCustodyPhoto, setBRequireCustodyPhoto] = useState(false);
   const [bIsActive, setBIsActive] = useState(true);
   const [modalError, setModalError] = useState<string | null>(null);
 
@@ -170,6 +173,9 @@ export default function BranchesPage() {
 
       if (brRes.ok) {
         setBranches(await brRes.json());
+      } else {
+        const d = await brRes.json().catch(() => ({}));
+        notify('err', d?.message || `Failed to load branches (HTTP ${brRes.status}).`);
       }
 
       if (empRes && empRes.ok) {
@@ -184,10 +190,12 @@ export default function BranchesPage() {
           );
         }
       }
+    } catch {
+      notify('err', 'Network error while loading branches.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
     loadAll();
@@ -228,6 +236,7 @@ export default function BranchesPage() {
     setBEndTime('20:00');
     setBGraceMinutes(15);
     setBHoliday('FRIDAY');
+    setBRequireCustodyPhoto(false);
     setBIsActive(true);
     setModalError(null);
     setModalOpen(true);
@@ -248,6 +257,7 @@ export default function BranchesPage() {
     setBEndTime(c.officeEndTime || '20:00');
     setBGraceMinutes(c.graceMinutes ?? 15);
     setBHoliday(c.weeklyHoliday || 'FRIDAY');
+    setBRequireCustodyPhoto(Boolean(c.requirePassportCustodyPhoto));
     setBIsActive(b.isActive);
     setModalError(null);
     setModalOpen(true);
@@ -308,6 +318,7 @@ export default function BranchesPage() {
       breakMinutes: editingBranch?.customization?.breakMinutes ?? 60,
       graceMinutes: Math.max(0, Number(bGraceMinutes) || 0),
       weeklyHoliday: bHoliday || 'FRIDAY',
+      requirePassportCustodyPhoto: bRequireCustodyPhoto,
     };
 
     setSaving(true);
@@ -519,7 +530,11 @@ export default function BranchesPage() {
             }`}
           >
             <span className="flex items-center gap-2">
-              <CheckCircle2 className="h-4 w-4 shrink-0" />
+              {toast.type === 'ok' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+              )}
               {toast.text}
             </span>
             <button type="button" onClick={() => setToast(null)} className="opacity-70 hover:opacity-100">
@@ -905,16 +920,27 @@ export default function BranchesPage() {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between pt-1">
-                <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={bIsActive}
-                    onChange={(e) => setBIsActive(e.target.checked)}
-                    className="h-4 w-4 accent-[#E2136E]"
-                  />
-                  Active Branch
-                </label>
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={bIsActive}
+                      onChange={(e) => setBIsActive(e.target.checked)}
+                      className="h-4 w-4 accent-[#E2136E]"
+                    />
+                    Active Branch
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={bRequireCustodyPhoto}
+                      onChange={(e) => setBRequireCustodyPhoto(e.target.checked)}
+                      className="h-4 w-4 accent-[#E2136E]"
+                    />
+                    Require Passport Custody Photo
+                  </label>
+                </div>
 
                 <div className="flex items-center gap-2">
                   <Button

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useCompanySettings } from '@/lib/company-settings';
 import { useSearchParams } from 'next/navigation';
 import {
+  AlertCircle,
   ArrowLeft,
   CheckCircle2,
   Clock,
@@ -31,17 +32,40 @@ function resolveTrackApiBase(): string {
   return (configured || 'http://localhost:4000/api/v1').replace(/\/+$/, '');
 }
 
-const PIPELINE_STEPS = [
-  'NEW_APPLICATION',
-  'DOCUMENTS_COLLECTED',
-  'UNDER_REVIEW',
-  'DOCUMENTS_SUBMITTED',
-  'BIOMETRICS_SCHEDULED',
-  'EMBASSY_PROCESSING',
-  'PASSPORT_READY',
-  'APPROVED',
-  'DELIVERED',
-];
+const STAGE_PROGRESS_MAP: Record<string, number> = {
+  NEW: 12,
+  NEW_APPLICATION: 12,
+  DRAFT: 10,
+  PENDING: 15,
+  DOCUMENTS_PENDING: 22,
+  DOCUMENTS_COLLECTED: 32,
+  UNDER_REVIEW: 42,
+  DOCUMENTS_SUBMITTED: 52,
+  IN_PROCESS: 62,
+  BIOMETRICS_SCHEDULED: 68,
+  EMBASSY_SUBMITTED: 74,
+  EMBASSY_PROCESSING: 78,
+  ON_HOLD: 55,
+  PASSPORT_READY: 88,
+  PASSPORT_READY_FOR_DELIVERY: 90,
+  APPROVED: 94,
+  COMPLETED: 100,
+  DELIVERED: 100,
+  REJECTED: 100,
+  CANCELLED: 100,
+  REFUNDED: 100,
+};
+
+function computeStageProgress(stage: string): number {
+  const norm = normalizeStage(stage);
+  if (norm in STAGE_PROGRESS_MAP) return STAGE_PROGRESS_MAP[norm];
+  if (norm.includes('DELIVER') || norm.includes('COMPLET')) return 100;
+  if (norm.includes('APPROV') || norm.includes('READY')) return 90;
+  if (norm.includes('EMBASSY') || norm.includes('PROCESS')) return 68;
+  if (norm.includes('SUBMIT') || norm.includes('REVIEW')) return 48;
+  if (norm.includes('DOC')) return 28;
+  return 20;
+}
 
 function normalizeStage(stage: string): string {
   return stage.trim().toUpperCase().replace(/\s+/g, '_');
@@ -78,6 +102,16 @@ interface TrackResult {
     dueAmount: number;
     status: string;
     qrVerifyToken?: string | null;
+  } | null;
+  passportCustody?: {
+    state: 'PASSPORT_IN_OFFICE' | 'DOCS_IN_OFFICE' | 'DELIVERED' | 'NOT_IN_OFFICE';
+    barcodeCode: string;
+    officeHoldsPassport: boolean;
+    officeHoldsDocs: boolean;
+    heldCategories?: string[];
+    receivedDate?: string | null;
+    deliveredDate?: string | null;
+    deliveryMethod?: string | null;
   } | null;
 }
 
@@ -132,15 +166,10 @@ function PublicTrackerInner() {
     performLookup(code, phone);
   };
 
-  const currentIdx = result
-    ? Math.max(0, PIPELINE_STEPS.indexOf(normalizeStage(result.status)))
-    : 0;
-  const progressPct = result
-    ? Math.min(
-        100,
-        Math.round(((currentIdx + 1) / PIPELINE_STEPS.length) * 100),
-      )
-    : 0;
+  const normalizedStatus = result ? normalizeStage(result.status) : '';
+  const isNegativeStatus = ['REJECTED', 'CANCELLED', 'REFUNDED'].includes(normalizedStatus);
+  const isHoldStatus = normalizedStatus === 'ON_HOLD';
+  const progressPct = result ? computeStageProgress(result.status) : 0;
 
   return (
     <div className="min-h-[100dvh] bg-[#F5F5F7] text-slate-900">
@@ -176,7 +205,7 @@ function PublicTrackerInner() {
               Track Your Visa &amp; Travel File
             </h1>
             <p className="mt-1.5 text-xs text-slate-500">
-              Enter your Application ID (e.g. <span className="font-mono font-semibold">FF-APP-...</span>), Order ID (<span className="font-mono font-semibold">FF-ORD-...</span>), or Customer ID.
+              Enter your Application ID (<span className="font-mono font-semibold">FF-APP-...</span>), Order ID (<span className="font-mono font-semibold">FF-ORD-...</span>), Custody Barcode (<span className="font-mono font-semibold">FF-DOC-...</span>), or Customer ID.
             </p>
           </div>
 
@@ -190,7 +219,7 @@ function PublicTrackerInner() {
                 required
                 value={code}
                 onChange={(e) => setCode(e.target.value)}
-                placeholder="FF-APP-93CA82 or FF-ORD-..."
+                placeholder="FF-APP-..., FF-ORD-..., or FF-DOC-..."
                 className="h-11 w-full rounded-2xl border border-slate-200 bg-slate-50 pl-10 pr-3 text-sm font-semibold outline-none focus:border-[#E2136E] focus:bg-white"
               />
             </div>
@@ -239,8 +268,22 @@ function PublicTrackerInner() {
                   </div>
                 </div>
                 <div className="text-right">
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3.5 py-1.5 text-xs font-extrabold text-emerald-700">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-extrabold ${
+                      isNegativeStatus
+                        ? 'border-rose-200 bg-rose-50 text-rose-700'
+                        : isHoldStatus
+                          ? 'border-amber-200 bg-amber-50 text-amber-700'
+                          : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                    }`}
+                  >
+                    {isNegativeStatus ? (
+                      <AlertCircle className="h-3.5 w-3.5" />
+                    ) : isHoldStatus ? (
+                      <Clock className="h-3.5 w-3.5" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
                     {labelStage(result.status)}
                   </span>
                   <div className="mt-1 text-[11px] text-slate-400">
@@ -262,6 +305,63 @@ function PublicTrackerInner() {
                   />
                 </div>
               </div>
+
+              {result.passportCustody && (
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-xs">
+                  <div className="flex items-center gap-2.5">
+                    <ShieldCheck className="h-4 w-4 text-[#E2136E]" />
+                    <div>
+                      <div className="font-bold text-slate-800">
+                        Passport Custody:{' '}
+                        <span className="text-[#E2136E]">
+                          {result.passportCustody.state === 'DELIVERED'
+                            ? 'Passport Delivered'
+                            : result.passportCustody.state === 'PASSPORT_IN_OFFICE'
+                              ? 'Passport Held Safely In Office'
+                              : result.passportCustody.state === 'DOCS_IN_OFFICE'
+                                ? 'Original Documents Held In Office'
+                                : 'Not Held In Office'}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                        Barcode: {result.passportCustody.barcodeCode}
+                        {result.passportCustody.deliveryMethod &&
+                        result.passportCustody.state === 'DELIVERED'
+                          ? ` • ${labelStage(result.passportCustody.deliveryMethod)}`
+                          : ''}
+                      </div>
+                      {result.passportCustody.heldCategories &&
+                        result.passportCustody.heldCategories.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {result.passportCustody.heldCategories.map((cat) => (
+                              <span
+                                key={cat}
+                                className="rounded-full border border-pink-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-[#E2136E]"
+                              >
+                                {cat}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                    </div>
+                  </div>
+                  {result.passportCustody.deliveredDate ? (
+                    <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700">
+                      Delivered{' '}
+                      {new Date(
+                        result.passportCustody.deliveredDate,
+                      ).toLocaleDateString('en-GB')}
+                    </span>
+                  ) : result.passportCustody.receivedDate ? (
+                    <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-[11px] font-bold text-sky-700">
+                      Received{' '}
+                      {new Date(
+                        result.passportCustody.receivedDate,
+                      ).toLocaleDateString('en-GB')}
+                    </span>
+                  ) : null}
+                </div>
+              )}
             </div>
 
             <div className="grid gap-5 md:grid-cols-2">

@@ -2,8 +2,21 @@
 
 import React, { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
-import { CheckCircle2, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, RotateCcw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { QrCodeImage } from '@/components/ui/QrCodeImage';
 import { useCompanySettings } from '@/lib/company-settings';
+
+function formatVerifyLabel(val: string | null | undefined): string {
+  const s = String(val || '').trim();
+  if (!s) return '—';
+  if (s === s.toUpperCase() && /^[A-Z0-9_\s-]+$/.test(s)) {
+    return s
+      .replace(/[_-]+/g, ' ')
+      .toLowerCase()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+  return s;
+}
 
 function resolveVerifyApiBase(): string {
   const configured = process.env.NEXT_PUBLIC_API_URL?.trim();
@@ -23,7 +36,7 @@ function resolveVerifyApiBase(): string {
 }
 
 interface VerifyPayload {
-  authenticityStatus: 'VALID' | 'CANCELLED';
+  authenticityStatus: 'VALID' | 'CANCELLED' | 'REFUNDED';
   invoiceNumber: string;
   invoiceType: string;
   status: string;
@@ -107,22 +120,41 @@ export default function PublicVerifyPage() {
         {!loading && data && (
           <div className="space-y-5">
             <div
-              className={`flex items-center gap-3 rounded-2xl border p-4 ${
+              className={`flex items-center justify-between gap-3 rounded-2xl border p-4 ${
                 data.authenticityStatus === 'VALID'
                   ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
-                  : 'border-rose-200 bg-rose-50 text-rose-900'
+                  : data.authenticityStatus === 'REFUNDED'
+                    ? 'border-amber-200 bg-amber-50 text-amber-900'
+                    : 'border-rose-200 bg-rose-50 text-rose-900'
               }`}
             >
-              <CheckCircle2 className="h-6 w-6 shrink-0" />
-              <div>
-                <p className="text-sm font-extrabold">
-                  Status: {data.authenticityStatus}
-                </p>
-                <p className="text-xs opacity-80">
-                  Invoice {data.invoiceNumber} verified on{' '}
-                  {new Date(data.verifiedAt).toLocaleString()}
-                </p>
+              <div className="flex items-center gap-3">
+                {data.authenticityStatus === 'VALID' ? (
+                  <CheckCircle2 className="h-6 w-6 shrink-0 text-emerald-600" />
+                ) : data.authenticityStatus === 'REFUNDED' ? (
+                  <RotateCcw className="h-6 w-6 shrink-0 text-amber-600" />
+                ) : (
+                  <ShieldAlert className="h-6 w-6 shrink-0 text-rose-600" />
+                )}
+                <div>
+                  <p className="text-sm font-extrabold">
+                    Status: {formatVerifyLabel(data.authenticityStatus)}
+                  </p>
+                  <p className="text-xs opacity-80">
+                    Invoice {data.invoiceNumber} verified on{' '}
+                    {new Date(data.verifiedAt).toLocaleString()}
+                  </p>
+                </div>
               </div>
+              {typeof window !== 'undefined' && token && (
+                <div className="hidden shrink-0 rounded-xl border border-white/80 bg-white p-1.5 shadow-2xs sm:block">
+                  <QrCodeImage
+                    value={`${window.location.origin}/verify/${token}`}
+                    size={54}
+                    alt="Invoice Verification QR"
+                  />
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-2 gap-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 text-xs">
@@ -145,7 +177,9 @@ export default function PublicVerifyPage() {
               <div>
                 <p className="text-slate-400">Service Category</p>
                 <p className="font-semibold text-slate-800">
-                  {data.paymentCategory || data.serviceCategory || 'Travel & Visa Service'}
+                  {formatVerifyLabel(data.serviceCategory) !== '—'
+                    ? formatVerifyLabel(data.serviceCategory)
+                    : data.paymentCategory || 'Travel & Visa Service'}
                 </p>
               </div>
               <div>
@@ -156,7 +190,7 @@ export default function PublicVerifyPage() {
               </div>
               <div>
                 <p className="text-slate-400">Invoice Status</p>
-                <p className="font-semibold text-slate-800">{data.status}</p>
+                <p className="font-semibold text-slate-800">{formatVerifyLabel(data.status)}</p>
               </div>
             </div>
 

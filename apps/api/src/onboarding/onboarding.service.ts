@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import {
   EmploymentLevel,
+  EmploymentType,
   NomineeVerificationStatus,
   OnboardingStatus,
   OnboardingSubmitInput,
@@ -22,10 +23,18 @@ import { RESTRICTED_PUBLIC_ROLE_CODES } from '../rbac/rbac-management.service';
 import { hashSecret } from '../auth/password.util';
 import { DOCUMENTS_UPLOAD_ROOT } from '../documents/documents.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { validateBinaryFileSignature } from '../rbac/scope.util';
 import {
   buildPayrollItemPayload,
   parsePayrollSchedule,
 } from '../finance/payroll.util';
+
+const PUBLIC_SELF_REGISTRATION_CATEGORIES = new Set<UserCategory>([
+  UserCategory.EMPLOYEE,
+  UserCategory.B2B_AGENT,
+  UserCategory.FIELD_AGENT,
+  UserCategory.REFERENCE_AGENT,
+]);
 
 @Injectable()
 export class OnboardingService {
@@ -35,6 +44,12 @@ export class OnboardingService {
   ) {}
 
   async registerPublic(input: OnboardingSubmitInput) {
+    if (!PUBLIC_SELF_REGISTRATION_CATEGORIES.has(input.employeeCategory)) {
+      throw new ForbiddenException(
+        'Public registration is restricted to Employee and Agent categories. Privileged roles must be assigned by an administrator.',
+      );
+    }
+
     const defaultBranch = await this.prisma.branch.findFirst({
       where: {
         ...(input.branchId ? { id: input.branchId } : { isActive: true }),
@@ -313,13 +328,27 @@ export class OnboardingService {
           [EmploymentLevel.LEVEL_2]: 6,
           [EmploymentLevel.LEVEL_3]: 12,
         };
-        const contractMonths =
-          levelMonthsMap[existing.employmentLevel] ?? existing.probationMonths ?? 3;
+        const isImmediatePermanent =
+          existing.employmentType === EmploymentType.PERMANENT ||
+          existing.probationMonths === 0;
+        const contractMonths = isImmediatePermanent
+          ? 0
+          : existing.probationMonths && existing.probationMonths > 0
+            ? existing.probationMonths
+            : levelMonthsMap[existing.employmentLevel] ?? 3;
         const claimCycleDays =
-          existing.employmentLevel === EmploymentLevel.LEVEL_2 ? 15 : 30;
+          existing.employmentLevel === EmploymentLevel.LEVEL_2 || contractMonths === 6
+            ? 15
+            : 30;
         const startDate = existing.joiningDate;
-        const endDate = new Date(startDate);
-        endDate.setMonth(endDate.getMonth() + contractMonths);
+        let endDate: Date | null = null;
+        if (!isImmediatePermanent && contractMonths > 0) {
+          endDate = new Date(startDate);
+          endDate.setUTCMonth(endDate.getUTCMonth() + contractMonths);
+        }
+        const resolvedEmploymentType = isImmediatePermanent
+          ? EmploymentType.PERMANENT
+          : existing.employmentType;
 
         const existingProfile = await tx.employeeProfile.findUnique({
           where: { userId: existing.userId },
@@ -348,7 +377,7 @@ export class OnboardingService {
               reportingManagerId: existing.reportingManagerId,
               reportingManagerName: existing.reportingManager,
               employmentLevel: existing.employmentLevel,
-              employmentType: existing.employmentType,
+              employmentType: resolvedEmploymentType,
               contractTypeId: existing.contractTypeId,
               contractMonths,
               contractStartDate: startDate,
@@ -655,7 +684,11 @@ export class OnboardingService {
       throw new NotFoundException('Onboarding application not found');
     }
 
-    if (onboarding.status !== OnboardingStatus.DRAFT && onboarding.status !== OnboardingStatus.SUBMITTED) {
+    if (
+      onboarding.status !== OnboardingStatus.DRAFT &&
+      onboarding.status !== OnboardingStatus.SUBMITTED &&
+      onboarding.status !== OnboardingStatus.CORRECTION_REQUIRED
+    ) {
       throw new ForbiddenException(
         'Document uploads are closed for already processed onboarding applications.',
       );
@@ -664,7 +697,7 @@ export class OnboardingService {
     const existingDocCount = await this.prisma.documentRecord.count({
       where: {
         tenantId: onboarding.tenantId,
-        ownerType: 'EMPLOYEE_ONBOARDING',
+        ownerType: { in: ['ONBOARDING', 'EMPLOYEE_ONBOARDING'] },
         ownerId: onboarding.id,
         isTrashed: false,
       },
@@ -678,28 +711,12 @@ export class OnboardingService {
     if (file.size > 5 * 1024 * 1024) {
       throw new BadRequestException('Uploaded document exceeds 5 MB limit');
     }
-    const allowedMimes = new Set([
-      'application/pdf',
-      'image/jpeg',
-      'image/jpg',
-      'image/png',
-      'image/webp',
-    ]);
-    if (!allowedMimes.has((file.mimetype || '').toLowerCase())) {
-      throw new BadRequestException('Only PDF, JPEG, PNG, or WEBP files are allowed');
-    }
-    const b = file.buffer;
-    const isPdf = b.length >= 4 && b.subarray(0, 4).toString('ascii') === '%PDF';
-    const isJpeg = b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
-    const isPng =
-      b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47;
-    const isWebp =
-      b.length >= 12 &&
-      b.subarray(0, 4).toString('ascii') === 'RIFF' &&
-      b.subarray(8, 12).toString('ascii') === 'WEBP';
-    if (!isPdf && !isJpeg && !isPng && !isWebp) {
-      throw new BadRequestException('Invalid file signature: must be a valid PDF, JPEG, PNG, or WEBP');
-    }
+    const { detectedMime } = validateBinaryFileSignature(
+      file.buffer,
+      file.originalname,
+      file.mimetype || '',
+      'PDF,JPG,JPEG,PNG,WEBP',
+    );
 
     const safeName = file.originalname.replace(/[^a-zA-Z0-9._-]/g, '_');
     const relKey = path
@@ -720,7 +737,7 @@ export class OnboardingService {
         ownerId: onboarding.id,
         documentType,
         fileName: file.originalname,
-        mimeType: file.mimetype || 'application/octet-stream',
+        mimeType: detectedMime,
         fileSizeBytes: file.size,
         storageKey: relKey,
         uploadedById: onboarding.userId ?? onboarding.id,

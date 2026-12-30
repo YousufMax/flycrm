@@ -8,6 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { DataScope, PermissionAction } from '@fly-foreign/shared';
 import { Request } from 'express';
+import { enforceContractExpiryForUser } from '../employees/contract-expiry.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthenticatedUser, EffectivePermission } from './auth.types';
 
@@ -59,6 +60,17 @@ export class JwtAuthGuard implements CanActivate {
         (!sessionRecord || sessionRecord.revokedAt !== null || sessionRecord.expiresAt <= new Date())
       ) {
         throw new UnauthorizedException('Session has been revoked or expired');
+      }
+
+      const guardContractCheck = await enforceContractExpiryForUser(
+        this.prisma,
+        payload.userId,
+        payload.category,
+      );
+      if (guardContractCheck.expired) {
+        throw new UnauthorizedException(
+          'Your employment contract has expired. Account is now inactive.',
+        );
       }
 
       let permissions = payload.permissions;

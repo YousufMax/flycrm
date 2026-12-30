@@ -5,7 +5,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { DataScope, UserCategory } from '@fly-foreign/shared';
+import { DataScope, expandResourceAliases, UserCategory } from '@fly-foreign/shared';
 import { Request } from 'express';
 import { AuthenticatedUser } from '../auth/auth.types';
 import {
@@ -51,8 +51,13 @@ export class RbacGuard implements CanActivate {
       return true;
     }
 
+    const acceptedResources = OWNERSHIP_PROTECTED_RESOURCES.has(required.resource)
+      ? [required.resource]
+      : expandResourceAliases(required.resource);
+
     const matching = user.permissions.filter(
-      (p) => p.resource === required.resource && p.action === required.action,
+      (p) =>
+        acceptedResources.includes(p.resource) && p.action === required.action,
     );
 
     if (matching.length === 0) {

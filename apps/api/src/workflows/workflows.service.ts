@@ -25,18 +25,33 @@ export class WorkflowsService {
       approverRoles: string[];
     },
   ) {
+    if (!Array.isArray(input.approverRoles) || input.approverRoles.length === 0) {
+      throw new BadRequestException('At least one approver role is required to start a workflow.');
+    }
+    const mode = input.mode ?? 'SEQUENTIAL';
+    if (mode !== 'SEQUENTIAL' && mode !== 'PARALLEL') {
+      throw new BadRequestException('Workflow mode must be SEQUENTIAL or PARALLEL.');
+    }
+    const company = await this.prisma.company.findFirst({
+      where: { id: input.companyId, tenantId, deletedAt: null },
+      select: { id: true },
+    });
+    if (!company) {
+      throw new NotFoundException('Company not found in this tenant.');
+    }
+
     const instance = await this.prisma.workflowInstance.create({
       data: {
         tenantId,
         companyId: input.companyId,
         entityType: input.entityType,
         entityId: input.entityId,
-        mode: input.mode ?? 'SEQUENTIAL',
+        mode,
         requestedBy,
         steps: {
           create: input.approverRoles.map((role, idx) => ({
             stepOrder: idx + 1,
-            approverRole: role,
+            approverRole: String(role || '').trim().toUpperCase(),
           })),
         },
       },
@@ -60,13 +75,25 @@ export class WorkflowsService {
     instanceId: string,
     decision: 'APPROVED' | 'REJECTED',
     comments?: string,
+    actorContext?: {
+      roleCodes?: string[];
+      isOwnership?: boolean;
+      category?: string;
+    },
   ) {
+    if (decision !== 'APPROVED' && decision !== 'REJECTED') {
+      throw new BadRequestException('Decision must be APPROVED or REJECTED.');
+    }
+
     const instance = await this.prisma.workflowInstance.findFirst({
       where: { id: instanceId, tenantId },
       include: { steps: { orderBy: { stepOrder: 'asc' } } },
     });
     if (!instance) {
       throw new NotFoundException('Workflow instance not found');
+    }
+    if (instance.status === 'APPROVED' || instance.status === 'REJECTED') {
+      throw new BadRequestException('Workflow has already been finalized.');
     }
 
     // Maker-Checker: prevent self-approval
@@ -76,41 +103,75 @@ export class WorkflowsService {
       );
     }
 
-    const pendingStep = instance.steps.find(
-      (s) => s.status === 'PENDING' && s.stepOrder === instance.currentStep,
+    const actorRoles = new Set(
+      [
+        ...(actorContext?.roleCodes ?? []),
+        ...(actorContext?.category ? [actorContext.category] : []),
+      ].map((r) => r.trim().toUpperCase()),
     );
+    const hasRoleMatch = (approverRole?: string | null) => {
+      if (!actorContext || actorContext.isOwnership) return true;
+      const reqRole = String(approverRole || '').trim().toUpperCase();
+      return !reqRole || actorRoles.has(reqRole);
+    };
+
+    const isParallel = instance.mode === 'PARALLEL';
+    const pendingStep = isParallel
+      ? instance.steps.find((s) => s.status === 'PENDING' && hasRoleMatch(s.approverRole)) ??
+        instance.steps.find((s) => s.status === 'PENDING')
+      : instance.steps.find(
+          (s) => s.status === 'PENDING' && s.stepOrder === instance.currentStep,
+        );
+
     if (!pendingStep) {
       throw new BadRequestException('No active pending step in workflow');
     }
 
-    await this.prisma.workflowStep.update({
-      where: { id: pendingStep.id },
-      data: {
-        status: decision,
-        approverId: actorId,
-        comments,
-        decidedAt: new Date(),
-      },
-    });
+    if (!hasRoleMatch(pendingStep.approverRole)) {
+      throw new ForbiddenException(
+        `Approver role mismatch: this step requires role "${pendingStep.approverRole}".`,
+      );
+    }
 
-    const isLastStep = instance.currentStep >= instance.steps.length;
-    const nextInstanceStatus =
-      decision === 'REJECTED'
-        ? 'REJECTED'
-        : isLastStep
-          ? 'APPROVED'
-          : 'PENDING';
+    const updated = await this.prisma.$transaction(async (tx) => {
+      // Optimistic concurrency guard: only update if still PENDING
+      const claim = await tx.workflowStep.updateMany({
+        where: { id: pendingStep.id, status: 'PENDING' },
+        data: {
+          status: decision,
+          approverId: actorId,
+          comments,
+          decidedAt: new Date(),
+        },
+      });
+      if (claim.count === 0) {
+        throw new BadRequestException('This workflow step has already been decided.');
+      }
 
-    const updated = await this.prisma.workflowInstance.update({
-      where: { id: instance.id },
-      data: {
-        status: nextInstanceStatus,
-        currentStep:
-          decision === 'APPROVED' && !isLastStep
-            ? instance.currentStep + 1
-            : instance.currentStep,
-      },
-      include: { steps: true },
+      const freshSteps = await tx.workflowStep.findMany({
+        where: { instanceId: instance.id },
+        orderBy: { stepOrder: 'asc' },
+      });
+      const remainingPending = freshSteps.filter((s) => s.status === 'PENDING');
+      const nextInstanceStatus =
+        decision === 'REJECTED'
+          ? 'REJECTED'
+          : remainingPending.length === 0
+            ? 'APPROVED'
+            : 'PENDING';
+      const nextStepOrder =
+        decision === 'APPROVED' && remainingPending.length > 0
+          ? remainingPending[0].stepOrder
+          : instance.currentStep;
+
+      return tx.workflowInstance.update({
+        where: { id: instance.id },
+        data: {
+          status: nextInstanceStatus,
+          currentStep: nextStepOrder,
+        },
+        include: { steps: { orderBy: { stepOrder: 'asc' } } },
+      });
     });
 
     await this.auditService.log({

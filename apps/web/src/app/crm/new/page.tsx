@@ -1031,18 +1031,28 @@ function NewCustomerInner() {
 
       const createdId = data.customer?.id;
       const createdCode = data.customer?.customerCode;
+      const uploadErrors: string[] = [];
       if (convertingLeadId && createdId) {
-        await fetch(`${API_BASE}/operations/leads/${convertingLeadId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ stage: 'WON', customerId: createdId }),
-        }).catch(() => {});
+        try {
+          const leadRes = await fetch(`${API_BASE}/operations/leads/${convertingLeadId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ stage: 'WON', customerId: createdId }),
+          });
+          if (!leadRes.ok) {
+            const lErr = await leadRes.json().catch(() => ({}));
+            uploadErrors.push(
+              `Lead Conversion Link: ${formatApiError(lErr, `HTTP ${leadRes.status}`)}`,
+            );
+          }
+        } catch {
+          uploadErrors.push('Lead Conversion Link: Network error while linking lead.');
+        }
       }
       const orderId = data.order?.id;
       const orderCode = data.order?.orderCode ?? null;
       const createdApplicants: Array<{ id: string }> = data.applicants ?? [];
-      const uploadErrors: string[] = [];
 
       if (!createdId || !createdCode) {
         setError(
@@ -1177,6 +1187,20 @@ function NewCustomerInner() {
             existingCategory === 'AIR_TICKET'
               ? `${existingAirTicket.fromCountry} → ${existingAirTicket.toCountry}`
               : existingDestination.trim() || undefined,
+          airTicket:
+            existingCategory === 'AIR_TICKET'
+              ? {
+                  fromCountry: existingAirTicket.fromCountry,
+                  toCountry: existingAirTicket.toCountry,
+                  ticketType: existingAirTicket.ticketType,
+                  departureDate: existingAirTicket.departureDate || undefined,
+                  returnDate:
+                    existingAirTicket.ticketType === 'RETURN'
+                      ? existingAirTicket.returnDate || undefined
+                      : undefined,
+                  flightInfo: existingAirTicket.flightInfo.trim() || undefined,
+                }
+              : undefined,
           details:
             existingCategory === 'AIR_TICKET'
               ? {
@@ -1225,6 +1249,14 @@ function NewCustomerInner() {
         setError(formatApiError(err, 'Failed to create application.'));
         scrollToAlert();
         return;
+      }
+      if (convertingLeadId) {
+        await fetch(`${API_BASE}/operations/leads/${convertingLeadId}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ stage: 'WON', customerId: selectedExisting.id }),
+        }).catch(() => {});
       }
       router.push(`/crm/${selectedExisting.id}`);
     } catch (err) {

@@ -157,9 +157,18 @@ function AppShellInner({
     setNavLoading(false);
   }, [pathname, currentCat]);
 
+  useEffect(() => {
+    if (!navLoading) return;
+    const timer = window.setTimeout(() => setNavLoading(false), 6000);
+    return () => window.clearTimeout(timer);
+  }, [navLoading]);
+
   const startNav = (href: string) => {
-    const targetPath = href.split('?')[0];
-    if (targetPath !== pathname || href.includes('?')) {
+    const [targetPath, queryStr] = href.split('?');
+    const targetCat = queryStr
+      ? (new URLSearchParams(queryStr).get('category') ?? '')
+      : '';
+    if (targetPath !== pathname || targetCat !== currentCat) {
       setNavLoading(true);
     }
     setDrawerOpen(false);
@@ -243,7 +252,7 @@ function AppShellInner({
         { href: '/', label: t.dashboard, icon: LayoutDashboard, resources: ['dashboard'] },
         { href: '/crm', label: t.crm, icon: Briefcase, resources: ['crm', 'leads', 'customers'] },
         { href: '/travel-ops', label: t.allServiceFiles, icon: FolderOpen, resources: ['crm', 'sales', 'customers', 'travel_ops'] },
-        { href: '/finance', label: t.accounting, icon: FileSpreadsheet, resources: ['finance', 'accounts', 'accounting', 'income_expenses', 'payroll', 'commission'] },
+        { href: '/finance', label: t.accounting, icon: FileSpreadsheet, resources: ['invoices', 'income_expenses', 'accounting', 'payroll', 'commissions', 'commission', 'finance', 'accounts'] },
         { href: '/documents', label: t.documents, icon: FolderLock, resources: ['documents'] },
       ],
     },
@@ -376,7 +385,7 @@ function AppShellInner({
         </div>
       )}
 
-      <nav className={cn('sidebar-scroll flex-1 overflow-y-auto py-2.5', !isDrawer && collapsed ? 'px-2' : 'px-2.5')}>
+      <nav className={cn('sidebar-scroll min-h-0 flex-1 overflow-y-auto pt-2.5 pb-5', !isDrawer && collapsed ? 'px-2' : 'px-2.5')}>
         {visibleNavGroups.map((group, gi) => {
           const isServices = group.items.some((it) => Boolean(it.catCode));
           const isOrg = group.items.some((it) => it.href === '/directory');
@@ -577,7 +586,12 @@ function AppShellInner({
                     {ctx?.fullName || ctx?.username || ctx?.email?.split('@')[0] || 'Staff'}
                   </span>
                   <span className="block truncate text-[10.5px] text-slate-500">
-                    {ctx?.category?.replace(/_/g, ' ') || 'Staff'}
+                    {ctx?.category
+                      ? ctx.category
+                          .toLowerCase()
+                          .replace(/_/g, ' ')
+                          .replace(/\b\w/g, (c) => c.toUpperCase())
+                      : 'Staff'}
                   </span>
                 </span>
                 <ChevronUp

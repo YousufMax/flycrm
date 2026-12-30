@@ -8,6 +8,7 @@ import {
 import {
   BenefitClaimStatus,
   EmploymentLevel,
+  EmploymentType,
   NomineeVerificationStatus,
   UserCategory,
 } from '@fly-foreign/shared';
@@ -17,6 +18,12 @@ import { AuthenticatedUser } from '../auth/auth.types';
 import { removeUnpaidPayrollItemsForEmployee } from '../finance/payroll.util';
 import { getBranchContactMap } from '../organization/branch-contact.util';
 import { PrismaService } from '../prisma/prisma.service';
+import {
+  addContractMonths,
+  computeDaysUntilExpiry,
+  isContractExpiredNow,
+  syncExpiredContractsForTenant,
+} from './contract-expiry.util';
 
 const ADMIN_CATEGORIES = new Set<string>([
   UserCategory.SUPER_ADMIN,
@@ -49,6 +56,10 @@ export class EmployeesService {
     tenantId: string,
     scope?: { isGlobal: boolean; enforcedBranchId?: string; ownUserIdOnly?: string },
   ) {
+    // Auto-transition any past-due non-permanent employee contracts to EXPIRED + INACTIVE
+    // without touching any Leads, Customers, ServiceCases, or Commissions.
+    await syncExpiredContractsForTenant(this.prisma, tenantId);
+
     const empWhere: Record<string, unknown> = { tenantId };
     if (scope && !scope.isGlobal) {
       if (scope.enforcedBranchId) empWhere.branchId = scope.enforcedBranchId;
@@ -139,23 +150,34 @@ export class EmployeesService {
         deptByUser.set(ob.userId, ob.departmentName);
       }
     }
-    const now = Date.now();
+    const now = new Date();
 
     return visibleEmployees.map((emp) => {
-      const daysUntilExpiry = emp.contractEndDate
-        ? Math.ceil((emp.contractEndDate.getTime() - now) / (1000 * 60 * 60 * 24))
-        : null;
+      const empRoles = rolesByUser.get(emp.userId) ?? [];
+      const hasOwnershipRole = empRoles.some((r) => r.isOwnership);
+      const isExempt =
+        hasOwnershipRole ||
+        emp.category === UserCategory.SUPER_ADMIN ||
+        emp.category === UserCategory.CEO;
+      const daysUntilExpiry = isExempt ? null : computeDaysUntilExpiry(emp, now);
+      const isExpired =
+        !isExempt &&
+        (emp.contractStatus === 'EXPIRED' ||
+          (daysUntilExpiry !== null && daysUntilExpiry < 0));
       return {
         ...emp,
         departmentName: deptByUser.get(emp.userId) ?? null,
-        roles: rolesByUser.get(emp.userId) ?? [],
+        roles: empRoles,
         personalPhotoId: photoMap.get(emp.id) ?? null,
         branch: branchMap.get(emp.branchId) ?? null,
         contractType: emp.contractTypeId ? contractTypeMap.get(emp.contractTypeId) ?? null : null,
         daysUntilExpiry,
-        isExpired: daysUntilExpiry !== null && daysUntilExpiry < 0,
-        expiringSoon: daysUntilExpiry !== null && daysUntilExpiry >= 0 && daysUntilExpiry <= 30,
-        commissionBalance: commMap.get(emp.id) ?? 0,
+        isExpired,
+        expiringSoon:
+          !isExpired && daysUntilExpiry !== null && daysUntilExpiry >= 0 && daysUntilExpiry <= 30,
+        commissionBalance:
+          (commMap.get(emp.id) ?? 0) +
+          (emp.userId && emp.userId !== emp.id ? (commMap.get(emp.userId) ?? 0) : 0),
       };
     });
   }
@@ -245,7 +267,11 @@ export class EmployeesService {
         orderBy: { createdAt: 'desc' },
       }),
       this.prisma.commissionSnapshot.findMany({
-        where: { tenantId, beneficiaryId: emp.id },
+        where: {
+          tenantId,
+          status: { notIn: ['VOIDED', 'REVERSED'] },
+          beneficiaryId: { in: Array.from(new Set([emp.id, emp.userId].filter(Boolean))) },
+        },
         include: {
           serviceCase: {
             select: { caseCode: true, category: true, destination: true, sellingPrice: true },
@@ -295,8 +321,23 @@ export class EmployeesService {
       { totalEarned: 0, availableBalance: 0, settledBalance: 0 },
     );
 
+    const hasOwnershipRole = roleAssignments.some((ra) => ra.role.isOwnership);
+    const isExemptFromExpiry =
+      hasOwnershipRole ||
+      emp.category === UserCategory.SUPER_ADMIN ||
+      emp.category === UserCategory.CEO;
+    const daysUntilExpiry = isExemptFromExpiry ? null : computeDaysUntilExpiry(emp);
+    const isExpired =
+      !isExemptFromExpiry &&
+      (emp.contractStatus === 'EXPIRED' ||
+        (daysUntilExpiry !== null && daysUntilExpiry < 0));
+
     return {
       ...emp,
+      daysUntilExpiry,
+      isExpired,
+      expiringSoon:
+        !isExpired && daysUntilExpiry !== null && daysUntilExpiry >= 0 && daysUntilExpiry <= 30,
       departmentName: onboarding?.departmentName ?? null,
       branch,
       contractType,
@@ -415,11 +456,51 @@ export class EmployeesService {
     return updated;
   }
 
+  private async assertCanDeactivateUser(
+    tenantId: string,
+    targetUserId: string,
+    actor?: AuthenticatedUser,
+  ) {
+    const ownerAssignments = await this.prisma.userRoleAssignment.count({
+      where: {
+        userId: targetUserId,
+        isActive: true,
+        role: { tenantId, isOwnership: true, isActive: true },
+      },
+    });
+    if (ownerAssignments === 0) return;
+
+    if (actor && !actor.isOwnership) {
+      throw new ForbiddenException(
+        'Only Ownership-level users can deactivate or delete an Owner account.',
+      );
+    }
+    const otherActiveOwners = await this.prisma.userRoleAssignment.count({
+      where: {
+        isActive: true,
+        userId: { not: targetUserId },
+        role: { tenantId, isOwnership: true, isActive: true },
+        user: { isActive: true, deletedAt: null },
+      },
+    });
+    if (otherActiveOwners === 0) {
+      throw new BadRequestException(
+        'Cannot deactivate or delete the last active Owner account.',
+      );
+    }
+  }
+
   async updateEmployeeStatus(
     tenantId: string,
     actorId: string,
     employeeId: string,
-    data: { action: 'ACTIVATE' | 'DEACTIVATE' | 'RESIGN' | 'TERMINATE'; notes?: string },
+    data: {
+      action: 'ACTIVATE' | 'DEACTIVATE' | 'RESIGN' | 'TERMINATE';
+      notes?: string;
+      renewMonths?: number;
+      renewStartDate?: string;
+    },
+    actor?: AuthenticatedUser,
   ) {
     const emp = await this.prisma.employeeProfile.findFirst({
       where: { id: employeeId, tenantId },
@@ -428,7 +509,7 @@ export class EmployeesService {
 
     const linkedUser = await this.prisma.user.findUnique({
       where: { id: emp.userId },
-      select: { id: true, deletedAt: true },
+      select: { id: true, category: true, deletedAt: true },
     });
     if (data.action === 'ACTIVATE' && linkedUser?.deletedAt != null) {
       throw new BadRequestException(
@@ -437,12 +518,104 @@ export class EmployeesService {
     }
 
     const isActive = data.action === 'ACTIVATE';
-    const contractStatus =
-      data.action === 'RESIGN' || data.action === 'TERMINATE'
-        ? 'COMPLETED'
-        : isActive
-          ? 'ACTIVE'
-          : emp.contractStatus;
+    if (!isActive) {
+      await this.assertCanDeactivateUser(tenantId, emp.userId, actor);
+    }
+
+    const now = new Date();
+    const currentlyExpired =
+      emp.contractStatus === 'EXPIRED' ||
+      isContractExpiredNow(emp, linkedUser?.category, false, now);
+
+    let contractPatch: {
+      employmentType?: string;
+      employmentLevel?: string;
+      contractMonths?: number;
+      contractStartDate?: Date;
+      contractEndDate?: Date | null;
+      contractStatus: string;
+      claimCycleDays?: number;
+    } = {
+      contractStatus:
+        data.action === 'RESIGN' || data.action === 'TERMINATE'
+          ? 'COMPLETED'
+          : isActive
+            ? 'ACTIVE'
+            : emp.contractStatus,
+    };
+
+    let renewalHistoryPayload: {
+      level: string;
+      contractMonths: number;
+      claimCycleDays: number;
+      startDate: Date;
+      endDate: Date | null;
+      notes: string;
+    } | null = null;
+
+    if (isActive && (data.renewMonths !== undefined || currentlyExpired)) {
+      const requestedMonths =
+        data.renewMonths !== undefined
+          ? Math.max(0, Math.floor(Number(data.renewMonths) || 0))
+          : emp.contractMonths && emp.contractMonths > 0
+            ? emp.contractMonths
+            : 3;
+      const startDate = data.renewStartDate ? new Date(data.renewStartDate) : now;
+
+      if (requestedMonths === 0) {
+        contractPatch = {
+          employmentType: EmploymentType.PERMANENT,
+          contractMonths: 0,
+          contractStartDate: startDate,
+          contractEndDate: null,
+          contractStatus: 'ACTIVE',
+          claimCycleDays: emp.claimCycleDays ?? 30,
+        };
+        renewalHistoryPayload = {
+          level: emp.employmentLevel,
+          contractMonths: 0,
+          claimCycleDays: emp.claimCycleDays ?? 30,
+          startDate,
+          endDate: null,
+          notes:
+            data.notes?.trim() ||
+            'Converted to Permanent and reactivated by Super Admin (all CRM/HRM records preserved).',
+        };
+      } else {
+        const endDate = addContractMonths(startDate, requestedMonths);
+        const nextLevel =
+          requestedMonths === 6
+            ? EmploymentLevel.LEVEL_2
+            : requestedMonths === 12
+              ? EmploymentLevel.LEVEL_3
+              : requestedMonths === 3
+                ? EmploymentLevel.LEVEL_1
+                : emp.employmentLevel;
+        const nextClaimCycle = requestedMonths === 6 ? 15 : 30;
+        contractPatch = {
+          employmentType:
+            emp.employmentType === EmploymentType.PERMANENT
+              ? EmploymentType.CONTRACT_3_MONTHS
+              : emp.employmentType,
+          employmentLevel: nextLevel,
+          contractMonths: requestedMonths,
+          contractStartDate: startDate,
+          contractEndDate: endDate,
+          contractStatus: 'ACTIVE',
+          claimCycleDays: nextClaimCycle,
+        };
+        renewalHistoryPayload = {
+          level: nextLevel,
+          contractMonths: requestedMonths,
+          claimCycleDays: nextClaimCycle,
+          startDate,
+          endDate,
+          notes:
+            data.notes?.trim() ||
+            `Contract renewed for ${requestedMonths} month(s) and reactivated by Super Admin (all CRM/HRM records preserved).`,
+        };
+      }
+    }
 
     const { next: updated, removedUnpaidPayrollCount } = await this.prisma.$transaction(
       async (tx) => {
@@ -450,9 +623,9 @@ export class EmployeesService {
           where: { id: emp.id },
           data: {
             isActive,
-            contractStatus,
+            ...contractPatch,
             ...(data.action === 'RESIGN' || data.action === 'TERMINATE'
-              ? { resignedAt: new Date() }
+              ? { resignedAt: now }
               : isActive
                 ? { resignedAt: null }
                 : {}),
@@ -460,12 +633,35 @@ export class EmployeesService {
         });
         await tx.user.update({
           where: { id: emp.userId },
-          data: { isActive },
+          data: isActive
+            ? { isActive: true, isSuspended: false, suspensionReason: null }
+            : { isActive: false },
         });
         if (!isActive) {
           await tx.userSession.updateMany({
             where: { userId: emp.userId, revokedAt: null },
-            data: { revokedAt: new Date() },
+            data: { revokedAt: now },
+          });
+        }
+        if (renewalHistoryPayload) {
+          await tx.employeeContractHistory.updateMany({
+            where: { employeeId: emp.id, status: { in: ['ACTIVE', 'EXPIRED'] } },
+            data: { status: 'COMPLETED' },
+          });
+          await tx.employeeContractHistory.create({
+            data: {
+              tenantId,
+              employeeId: emp.id,
+              level: renewalHistoryPayload.level,
+              contractTypeId: emp.contractTypeId,
+              contractMonths: renewalHistoryPayload.contractMonths,
+              claimCycleDays: renewalHistoryPayload.claimCycleDays,
+              startDate: renewalHistoryPayload.startDate,
+              endDate: renewalHistoryPayload.endDate,
+              status: 'ACTIVE',
+              approvedById: actorId,
+              notes: renewalHistoryPayload.notes,
+            },
           });
         }
         await tx.employmentHistory.create({
@@ -473,9 +669,21 @@ export class EmployeesService {
             tenantId,
             employeeId: emp.id,
             changeType: data.action === 'ACTIVATE' ? 'CONFIRMATION' : data.action,
-            effectiveFrom: new Date(),
+            effectiveFrom: now,
             isCurrent: true,
-            details: { notes: data.notes ?? `Status changed to ${data.action}` },
+            details: {
+              notes:
+                renewalHistoryPayload?.notes ??
+                data.notes ??
+                `Status changed to ${data.action}`,
+              ...(renewalHistoryPayload
+                ? {
+                    renewedMonths: renewalHistoryPayload.contractMonths,
+                    newContractEndDate:
+                      renewalHistoryPayload.endDate?.toISOString().slice(0, 10) ?? 'PERMANENT',
+                  }
+                : {}),
+            },
           },
         });
 
@@ -494,17 +702,35 @@ export class EmployeesService {
       action: `EMPLOYEE_${data.action}`,
       entityType: 'EmployeeProfile',
       entityId: emp.id,
-      beforeJson: { isActive: emp.isActive },
-      afterJson: { isActive, action: data.action, notes: data.notes, removedUnpaidPayrollCount },
+      beforeJson: {
+        isActive: emp.isActive,
+        contractStatus: emp.contractStatus,
+        contractEndDate: emp.contractEndDate?.toISOString().slice(0, 10) ?? null,
+      },
+      afterJson: {
+        isActive,
+        action: data.action,
+        contractStatus: updated.contractStatus,
+        contractMonths: updated.contractMonths,
+        contractEndDate: updated.contractEndDate?.toISOString().slice(0, 10) ?? null,
+        notes: data.notes,
+        removedUnpaidPayrollCount,
+      },
     });
     return updated;
   }
 
-  async deleteEmployee(tenantId: string, actorId: string, employeeId: string) {
+  async deleteEmployee(
+    tenantId: string,
+    actorId: string,
+    employeeId: string,
+    actor?: AuthenticatedUser,
+  ) {
     const emp = await this.prisma.employeeProfile.findFirst({
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
+    await this.assertCanDeactivateUser(tenantId, emp.userId, actor);
 
     const now = new Date();
     // Safe soft-delete: preserve EmployeeProfile, PAID payroll history, and all child tables
@@ -693,9 +919,15 @@ export class EmployeesService {
             Math.round(Number(salaryDecimal) * (snap.workedDays / snap.daysInMonth)),
           );
         }
+        const customBonus = new Prisma.Decimal(Number(snap.customBonus ?? 0) || 0);
+        const customDeduction = new Prisma.Decimal(Number(snap.customDeduction ?? 0) || 0);
         const nextNet = Prisma.Decimal.max(
           new Prisma.Decimal(0),
-          nextBasic.add(item.performanceAllowance).sub(item.advanceDeduction),
+          nextBasic
+            .add(item.performanceAllowance)
+            .add(customBonus)
+            .sub(item.advanceDeduction)
+            .sub(customDeduction),
         );
         await tx.payrollItem.update({
           where: { id: item.id },
@@ -947,9 +1179,19 @@ export class EmployeesService {
       emp.employmentLevel === EmploymentLevel.LEVEL_3 ||
       data.employmentLevel === EmploymentLevel.CUSTOM;
 
+    const linkedUser = await this.prisma.user.findUnique({
+      where: { id: emp.userId },
+      select: { id: true, deletedAt: true },
+    });
+    const shouldReactivateExpired =
+      !emp.isActive &&
+      emp.contractStatus === 'EXPIRED' &&
+      linkedUser?.deletedAt == null &&
+      endDate.getTime() >= Date.now() - 86_400_000;
+
     const updated = await this.prisma.$transaction(async (tx) => {
       await tx.employeeContractHistory.updateMany({
-        where: { employeeId: emp.id, status: 'ACTIVE' },
+        where: { employeeId: emp.id, status: { in: ['ACTIVE', 'EXPIRED'] } },
         data: { status: 'COMPLETED' },
       });
 
@@ -969,6 +1211,13 @@ export class EmployeesService {
         },
       });
 
+      if (shouldReactivateExpired) {
+        await tx.user.update({
+          where: { id: emp.userId },
+          data: { isActive: true, isSuspended: false, suspensionReason: null },
+        });
+      }
+
       return tx.employeeProfile.update({
         where: { id: emp.id },
         data: {
@@ -980,6 +1229,7 @@ export class EmployeesService {
           contractStatus: 'ACTIVE',
           claimCycleDays,
           level3Completed,
+          ...(shouldReactivateExpired ? { isActive: true, resignedAt: null } : {}),
         },
       });
     });

@@ -7,7 +7,6 @@ import { PermissionAction } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
 import { InteractiveDonutCard } from '@/components/ui/interactive-donut-card';
 import {
-  CustomerRegistrationModal,
   type RelationshipOptionItem,
 } from '@/components/crm/CustomerRegistrationModal';
 import { SlaTimerBadge } from '@/components/crm/SlaTimerBadge';
@@ -42,6 +41,45 @@ import {
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
+const TERMINAL_STAGE_SET = new Set([
+  'APPROVED',
+  'COMPLETED',
+  'DELIVERED',
+  'WON',
+  'CANCELLED',
+  'REJECTED',
+  'REFUNDED',
+]);
+
+function formatStageLabel(raw?: string | null): string {
+  if (!raw) return '—';
+  const trimmed = raw.trim();
+  if (!trimmed) return '—';
+  if (/^[A-Z0-9_]+$/.test(trimmed)) {
+    return trimmed
+      .toLowerCase()
+      .split('_')
+      .filter(Boolean)
+      .map((w) => w[0].toUpperCase() + w.slice(1))
+      .join(' ');
+  }
+  return trimmed;
+}
+
+function resolvePhotoSrc(photoUrl?: string | null): string | null {
+  if (!photoUrl) return null;
+  if (photoUrl.startsWith('data:') || /^https?:\/\//i.test(photoUrl)) {
+    return photoUrl;
+  }
+  return `${API_BASE.replace(/\/api\/v1\/?$/, '')}${photoUrl}`;
+}
+
+function sanitizeCsvCell(val: unknown): string {
+  const str = String(val ?? '');
+  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+  return `"${safe.replace(/"/g, '""')}"`;
+}
+
 interface DashboardCustomer {
   id: string;
   customerCode: string;
@@ -67,6 +105,7 @@ interface DashboardCustomer {
   totalInvoiced?: number;
   totalPaid?: number;
   dueAmount?: number;
+  hasRefundedInvoice?: boolean;
   latestApplicationStatus?: string | null;
   applicationCategories?: string[];
   createdAt: string;
@@ -103,10 +142,11 @@ interface DashboardStats {
 
 export default function CrmPage() {
   const router = useRouter();
-  const { ctx, loading: permsLoading, can, canAny } = usePermissions();
+  const { ctx, can } = usePermissions();
   const isStaff = ctx?.category !== 'CUSTOMER';
   const canCreate = can('crm', PermissionAction.CREATE);
   const canEdit = can('crm', PermissionAction.EDIT);
+  const canAssign = can('crm', PermissionAction.ASSIGN);
   const canDelete = can('crm', PermissionAction.DELETE);
   const canDeleteLeads =
     canDelete && Boolean(ctx?.isOwnership || ctx?.category === 'SUPER_ADMIN');
@@ -123,10 +163,6 @@ export default function CrmPage() {
     }
   }, []);
   const canManageRel = can('organization', PermissionAction.MANAGE);
-  const canViewReports =
-    !permsLoading &&
-    Boolean(ctx) &&
-    (ctx!.isOwnership || canAny(['reports'], PermissionAction.VIEW));
 
   const [items, setItems] = useState<DashboardCustomer[]>([]);
   const [stats, setStats] = useState<DashboardStats | null>(null);
@@ -142,11 +178,17 @@ export default function CrmPage() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [branchFilter, setBranchFilter] = useState('ALL');
-  const [branches, setBranches] = useState<Array<{ id: string; name: string }>>([]);
+  const [filterBranches, setFilterBranches] = useState<
+    Array<{ id: string; code?: string; name: string; isActive?: boolean }>
+  >([]);
+  const [activeBranches, setActiveBranches] = useState<
+    Array<{ id: string; code?: string; name: string }>
+  >([]);
   const [employees, setEmployees] = useState<Array<{ id: string; fullName: string }>>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkEmpId, setBulkEmpId] = useState('');
   const [bulkBranchId, setBulkBranchId] = useState('');
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [colMenuOpen, setColMenuOpen] = useState(false);
   const [visibleCols, setVisibleCols] = useState({
     photo: true,
@@ -162,13 +204,10 @@ export default function CrmPage() {
   const [sortBy, setSortBy] = useState<'createdAt' | 'fullName' | 'customerCode'>('createdAt');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
 
-  const [barcodeInput, setBarcodeInput] = useState('');
-  const [barcodeError, setBarcodeError] = useState<string | null>(null);
   const [showCharts, setShowCharts] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const [regOpen, setRegOpen] = useState(false);
-  const [regMode, setRegMode] = useState<'NEW' | 'EXISTING'>('NEW');
   const [relationships, setRelationships] = useState<RelationshipOptionItem[]>([]);
   const [relModalOpen, setRelModalOpen] = useState(false);
   const [newRelName, setNewRelName] = useState('');
@@ -211,6 +250,9 @@ export default function CrmPage() {
         setStats(data.stats ?? null);
         setTotal(data.total ?? 0);
         setTotalPages(data.totalPages ?? 1);
+        if (Array.isArray(data.availableBranches)) {
+          setFilterBranches(data.availableBranches);
+        }
       }
     } finally {
       setLoading(false);
@@ -228,6 +270,11 @@ export default function CrmPage() {
     sortOrder,
   ]);
 
+  // Clear cross-page bulk selections when filters, search, or page change
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [page, search, typeFilter, appTypeFilter, statusFilter, branchFilter, dateFrom, dateTo, sortBy, sortOrder]);
+
   const loadRelationships = useCallback(async () => {
     const res = await fetch(`${API_BASE}/operations/relationships`, {
       credentials: 'include',
@@ -244,15 +291,19 @@ export default function CrmPage() {
   useEffect(() => {
     loadRelationships();
     Promise.all([
-      canViewReports
-        ? fetch(`${API_BASE}/reports/kpis`, { credentials: 'include' })
-        : Promise.resolve(null),
+      fetch(`${API_BASE}/organization/branches`, { credentials: 'include' }),
       fetch(`${API_BASE}/employees/assignable`, { credentials: 'include' }),
     ])
-      .then(async ([kpiR, empR]) => {
-        if (kpiR && kpiR.ok) {
-          const kd = await kpiR.json();
-          if (Array.isArray(kd.branches)) setBranches(kd.branches);
+      .then(async ([brR, empR]) => {
+        if (brR.ok) {
+          const bd = await brR.json();
+          const rows = Array.isArray(bd) ? bd : Array.isArray(bd?.items) ? bd.items : [];
+          setActiveBranches(
+            rows.filter(
+              (b: { isActive?: boolean; deletedAt?: string | null }) =>
+                b.isActive !== false && !b.deletedAt,
+            ),
+          );
         }
         if (empR.ok) {
           const ed = await empR.json();
@@ -260,53 +311,93 @@ export default function CrmPage() {
         }
       })
       .catch(() => {});
-  }, [loadRelationships, canViewReports]);
+  }, [loadRelationships]);
 
-  const exportCrmCsv = () => {
-    const headers = [
-      'Customer ID',
-      'Customer Name',
-      'Phone',
-      'Country',
-      'Customer Type',
-      'Applications',
-      'Categories',
-      'Assigned Employee',
-      'Branch',
-      'Total Paid (BDT)',
-      'Due Amount (BDT)',
-      'Latest Status',
-      'Registered Date',
-    ];
-    const rows = items.map((c) => [
-      c.customerCode,
-      c.fullName,
-      `${c.countryCode ?? ''} ${c.phone.replace(/\D/g, '')}`.trim(),
-      c.country ?? '',
-      c.customerType,
-      String(c._count?.serviceCases ?? 0),
-      (c.applicationCategories ?? []).join(' | '),
-      c.assignedEmployeeName ?? '',
-      c.branchName ?? '',
-      String(c.totalPaid ?? 0),
-      String(c.dueAmount ?? 0),
-      c.latestApplicationStatus ?? '',
-      new Date(c.createdAt).toLocaleDateString('en-GB'),
-    ]);
-    const csv = [headers, ...rows]
-      .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `fly-foreign-customers-${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const exportCrmCsv = async () => {
+    setExportingCsv(true);
+    setActionError(null);
+    try {
+      const allRows: DashboardCustomer[] = [];
+      let p = 1;
+      let maxPages = 1;
+      while (p <= maxPages && p <= 25) {
+        const params = new URLSearchParams({
+          page: String(p),
+          limit: '200',
+          sortBy,
+          sortOrder,
+        });
+        if (search.trim()) params.set('search', search.trim());
+        if (typeFilter !== 'ALL') params.set('customerType', typeFilter);
+        if (appTypeFilter !== 'ALL') params.set('applicationType', appTypeFilter);
+        if (statusFilter !== 'ALL') params.set('status', statusFilter);
+        if (branchFilter !== 'ALL') params.set('branchId', branchFilter);
+        if (dateFrom) params.set('dateFrom', dateFrom);
+        if (dateTo) params.set('dateTo', dateTo);
+
+        const res = await fetch(
+          `${API_BASE}/operations/customers/dashboard?${params.toString()}`,
+          { credentials: 'include' },
+        );
+        if (!res.ok) {
+          setActionError('Failed to export clients CSV.');
+          return;
+        }
+        const data = await res.json();
+        allRows.push(...(data.items ?? []));
+        maxPages = Math.max(1, Number(data.totalPages) || 1);
+        p += 1;
+      }
+
+      const headers = [
+        'Customer ID',
+        'Customer Name',
+        'Phone',
+        'Country',
+        'Customer Type',
+        'Applications',
+        'Categories',
+        'Assigned Employee',
+        'Branch',
+        'Total Paid (BDT)',
+        'Due Amount (BDT)',
+        'Latest Status',
+        'Registered Date',
+      ];
+      const rows = allRows.map((c) => [
+        c.customerCode,
+        c.fullName,
+        `${c.countryCode ?? ''} ${c.phone.replace(/\D/g, '')}`.trim(),
+        c.country ?? '',
+        c.customerType,
+        String(c._count?.serviceCases ?? 0),
+        (c.applicationCategories ?? []).join(' | '),
+        c.assignedEmployeeName ?? '',
+        c.branchName ?? '',
+        String(c.totalPaid ?? 0),
+        String(c.dueAmount ?? 0),
+        formatStageLabel(c.latestApplicationStatus),
+        new Date(c.createdAt).toLocaleDateString('en-GB'),
+      ]);
+      const csv = [headers, ...rows]
+        .map((r) => r.map((v) => sanitizeCsvCell(v)).join(','))
+        .join('\n');
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `fly-foreign-customers-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+      setNotice(`Exported ${allRows.length} client(s) to CSV.`);
+    } finally {
+      setExportingCsv(false);
+    }
   };
 
   const applyBulkAssignment = async () => {
     if (selectedIds.length === 0 || (!bulkEmpId && !bulkBranchId)) return;
+    setActionError(null);
     const res = await fetch(`${API_BASE}/operations/customers/bulk-assign`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -320,24 +411,17 @@ export default function CrmPage() {
     if (res.ok) {
       setNotice(`Assigned ${selectedIds.length} customer(s) successfully.`);
       setSelectedIds([]);
+      setBulkEmpId('');
+      setBulkBranchId('');
       await loadDashboard();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      setActionError(
+        typeof err?.message === 'string'
+          ? err.message
+          : 'Unable to bulk-assign selected customers.',
+      );
     }
-  };
-
-  const handleBarcodeLookup = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setBarcodeError(null);
-    if (!barcodeInput.trim()) return;
-    const res = await fetch(
-      `${API_BASE}/operations/customers/barcode/${encodeURIComponent(barcodeInput.trim())}`,
-      { credentials: 'include' },
-    );
-    if (!res.ok) {
-      setBarcodeError(`No customer found for code "${barcodeInput.trim()}"`);
-      return;
-    }
-    const found = await res.json();
-    router.push(`/crm/${found.id}`);
   };
 
   const openEdit = (c: DashboardCustomer) => {
@@ -355,7 +439,13 @@ export default function CrmPage() {
   const saveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingCustomer) return;
+    setActionError(null);
     const fullName = `${editFirstName.trim()} ${editLastName.trim()}`.trim();
+    const cleanedPhone = editPhone.replace(/\D/g, '');
+    if (!fullName || !cleanedPhone) {
+      setActionError('Customer name and phone number are required.');
+      return;
+    }
     const res = await fetch(
       `${API_BASE}/operations/customers/${editingCustomer.id}`,
       {
@@ -367,13 +457,13 @@ export default function CrmPage() {
           firstName: editFirstName.trim(),
           lastName: editLastName.trim(),
           fullName,
-          phone: editPhone.replace(/\D/g, ''),
+          phone: cleanedPhone,
           whatsappSameAsMobile: editWhatsappSame,
           whatsappNumber: editWhatsappSame
-            ? editPhone.replace(/\D/g, '')
+            ? cleanedPhone
             : editWhatsapp.replace(/\D/g, ''),
-          email: editEmail.trim() || undefined,
-          city: editCity.trim() || undefined,
+          email: editEmail.trim() || null,
+          city: editCity.trim() || null,
         }),
       },
     );
@@ -381,6 +471,13 @@ export default function CrmPage() {
       setNotice(`Updated ${fullName} (${editingCustomer.customerCode})`);
       setEditingCustomer(null);
       await loadDashboard();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      setActionError(
+        typeof err?.message === 'string'
+          ? err.message
+          : 'Failed to update customer details.',
+      );
     }
   };
 
@@ -430,12 +527,20 @@ export default function CrmPage() {
     if (res.ok) {
       setNotice(`Customer ${c.customerCode} marked as ${nextStatus}.`);
       await loadDashboard();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      setActionError(
+        typeof err?.message === 'string'
+          ? err.message
+          : 'Unable to update customer archive status.',
+      );
     }
   };
 
   const addRelationshipOption = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newRelName.trim()) return;
+    setActionError(null);
     const res = await fetch(`${API_BASE}/operations/relationships`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -445,6 +550,13 @@ export default function CrmPage() {
     if (res.ok) {
       setNewRelName('');
       await loadRelationships();
+    } else {
+      const err = await res.json().catch(() => ({}));
+      setActionError(
+        typeof err?.message === 'string'
+          ? err.message
+          : 'Failed to add relationship option.',
+      );
     }
   };
 
@@ -471,11 +583,12 @@ export default function CrmPage() {
         <div className="flex flex-wrap items-center gap-2 print:hidden">
           <button
             type="button"
+            disabled={exportingCsv}
             onClick={exportCrmCsv}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 text-xs font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E] disabled:opacity-50"
           >
             <Download className="h-3.5 w-3.5" />
-            Export CSV
+            {exportingCsv ? 'Exporting...' : 'Export CSV'}
           </button>
           <button
             type="button"
@@ -520,6 +633,15 @@ export default function CrmPage() {
         <div className="mb-4 flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800">
           <span>{notice}</span>
           <button type="button" onClick={() => setNotice(null)}>
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="mb-4 flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-700">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)}>
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -593,7 +715,7 @@ export default function CrmPage() {
               setPage(1);
               setSearch(e.target.value);
             }}
-            placeholder="Search name, phone or ID..."
+            placeholder="Search name, phone, ID, passport or barcode (FF-DOC-...)..."
             className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 pl-9 pr-3 text-xs focus:border-[#E2136E] focus:bg-white focus:outline-none"
           />
         </div>
@@ -654,9 +776,10 @@ export default function CrmPage() {
           className="h-9 rounded-xl border border-slate-200 px-3 text-xs font-semibold text-slate-700"
         >
           <option value="ALL">All Branches</option>
-          {branches.map((b) => (
+          {(filterBranches.length > 0 ? filterBranches : activeBranches).map((b) => (
             <option key={b.id} value={b.id}>
               {b.name}
+              {'isActive' in b && b.isActive === false ? ' (Archived)' : ''}
             </option>
           ))}
         </select>
@@ -749,7 +872,7 @@ export default function CrmPage() {
       )}
 
       {/* Bulk Assignment Action Bar */}
-      {selectedIds.length > 0 && canEdit && (
+      {selectedIds.length > 0 && canAssign && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#E2136E]/30 bg-pink-50/70 px-4 py-2.5 text-xs">
           <span className="font-extrabold text-[#E2136E]">
             {selectedIds.length} customer(s) selected
@@ -773,7 +896,7 @@ export default function CrmPage() {
               className="h-8 rounded-xl border border-slate-200 bg-white px-2.5 text-xs"
             >
               <option value="">Assign Branch...</option>
-              {branches.map((b) => (
+              {activeBranches.map((b) => (
                 <option key={b.id} value={b.id}>
                   {b.name}
                 </option>
@@ -871,9 +994,21 @@ export default function CrmPage() {
               ) : (
                 items.map((c) => {
                   const latestCase = c.serviceCases?.[0];
+                  const deadlineCase =
+                    c.serviceCases?.find(
+                      (sc) =>
+                        sc.expectedCompletionAt &&
+                        !TERMINAL_STAGE_SET.has(
+                          String(sc.status || '')
+                            .trim()
+                            .toUpperCase()
+                            .replace(/\s+/g, '_'),
+                        ),
+                    ) ?? latestCase;
                   const appCount = c._count?.serviceCases ?? 0;
                   const aplCount = c._count?.applicants ?? 0;
                   const isChecked = selectedIds.includes(c.id);
+                  const photoSrc = isStaff ? resolvePhotoSrc(c.photoUrl) : null;
                   return (
                     <tr key={c.id} className="hover:bg-slate-50/80">
                       <td className="px-3 py-2.5">
@@ -891,9 +1026,9 @@ export default function CrmPage() {
                       </td>
                       {visibleCols.photo && (
                         <td className="px-3 py-2.5">
-                          {isStaff && c.photoUrl ? (
+                          {photoSrc ? (
                             <img
-                              src={`${API_BASE.replace('/api/v1', '')}${c.photoUrl}`}
+                              src={photoSrc}
                               alt={c.fullName}
                               crossOrigin="use-credentials"
                               className="h-8 w-8 rounded-full border border-slate-200 object-cover"
@@ -974,13 +1109,21 @@ export default function CrmPage() {
                           <div className="font-bold text-emerald-700">
                             {(c.totalPaid ?? 0).toLocaleString()}
                           </div>
-                          <div
-                            className={`text-[10px] font-semibold ${
-                              (c.dueAmount ?? 0) > 0 ? 'text-rose-600' : 'text-slate-400'
-                            }`}
-                          >
-                            Due: {(c.dueAmount ?? 0).toLocaleString()}
-                          </div>
+                          {c.hasRefundedInvoice &&
+                          (c.totalPaid ?? 0) === 0 &&
+                          (c.dueAmount ?? 0) === 0 ? (
+                            <div className="text-[10px] font-semibold text-amber-600">
+                              Refunded
+                            </div>
+                          ) : (
+                            <div
+                              className={`text-[10px] font-semibold ${
+                                (c.dueAmount ?? 0) > 0 ? 'text-rose-600' : 'text-slate-400'
+                              }`}
+                            >
+                              Due: {(c.dueAmount ?? 0).toLocaleString()}
+                            </div>
+                          )}
                         </td>
                       )}
                       {visibleCols.latestStatus && (
@@ -988,7 +1131,7 @@ export default function CrmPage() {
                           <div className="flex flex-col items-start gap-1">
                             {c.latestApplicationStatus ? (
                               <span className="inline-block whitespace-nowrap rounded-full bg-pink-50 px-2 py-0.5 text-[10px] font-bold text-[#E2136E]">
-                                {c.latestApplicationStatus}
+                                {formatStageLabel(c.latestApplicationStatus)}
                               </span>
                             ) : (
                               <span className="text-slate-400">—</span>
@@ -1004,15 +1147,19 @@ export default function CrmPage() {
                       )}
                       {visibleCols.latestStatus && (
                         <td className="px-2 py-2.5">
-                          {latestCase ? (
+                          {deadlineCase ? (
                             <SlaTimerBadge
-                              deadlineIso={latestCase.expectedCompletionAt}
-                              status={latestCase.status}
-                              label={`${c.fullName} (${latestCase.caseCode})`}
+                              deadlineIso={deadlineCase.expectedCompletionAt}
+                              status={
+                                deadlineCase.id === latestCase?.id
+                                  ? (c.latestApplicationStatus ?? deadlineCase.status)
+                                  : deadlineCase.status
+                              }
+                              label={`${c.fullName} (${deadlineCase.caseCode})`}
                               canEdit={canEdit}
                               onSaveDeadline={async (nextIso) => {
                                 const res = await fetch(
-                                  `${API_BASE}/operations/cases/${latestCase.id}/deadline`,
+                                  `${API_BASE}/operations/cases/${deadlineCase.id}/deadline`,
                                   {
                                     method: 'PATCH',
                                     credentials: 'include',
@@ -1022,6 +1169,13 @@ export default function CrmPage() {
                                 );
                                 if (res.ok) {
                                   await loadDashboard();
+                                } else {
+                                  const err = await res.json().catch(() => ({}));
+                                  setActionError(
+                                    typeof err?.message === 'string'
+                                      ? err.message
+                                      : 'Failed to save deadline.',
+                                  );
                                 }
                               }}
                             />
@@ -1116,55 +1270,94 @@ export default function CrmPage() {
 
       {/* Mobile Card List */}
       <div className="space-y-3 md:hidden">
-        {items.map((c) => (
-          <div
-            key={c.id}
-            className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
-          >
-            <div className="flex items-center justify-between">
-              <span className="tabular-nums text-xs font-bold tracking-tight text-[#E2136E]">
-                {c.customerCode}
-              </span>
-              <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
-                {c.status}
-              </span>
-            </div>
-            <div className="mt-1 text-sm font-bold text-slate-900">
-              {c.fullName}
-            </div>
-            <div className="text-xs text-slate-500">
-              {c.countryCode} {c.phone.replace(/\D/g, '')} • {c._count?.applicants ?? 0} Applicants
-            </div>
-            <div className="mt-3 flex items-center gap-2">
-              <Link
-                href={`/crm/${c.id}`}
-                prefetch={false}
-                className="flex-1 rounded-xl bg-[#E2136E] py-2 text-center text-xs font-semibold text-white"
-              >
-                View Profile
-              </Link>
-              {canEdit && (
-                <button
-                  type="button"
-                  onClick={() => openEdit(c)}
-                  className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700"
-                >
-                  Edit
-                </button>
-              )}
-              {canDeleteLeads && (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteCustomer(c)}
-                  className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
-                  aria-label="Delete Permanently"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
+        {loading ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-400">
+            Loading customers...
           </div>
-        ))}
+        ) : items.length === 0 ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-400">
+            No matching customers found.
+          </div>
+        ) : (
+          items.map((c) => (
+            <div
+              key={c.id}
+              className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="tabular-nums text-xs font-bold tracking-tight text-[#E2136E]">
+                  {c.customerCode}
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {c.latestApplicationStatus && (
+                    <span className="rounded-full bg-pink-50 px-2 py-0.5 text-[10px] font-bold text-[#E2136E]">
+                      {formatStageLabel(c.latestApplicationStatus)}
+                    </span>
+                  )}
+                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700">
+                    {c.status}
+                  </span>
+                </div>
+              </div>
+              <div className="mt-1 text-sm font-bold text-slate-900">
+                {c.title ? `${c.title} ` : ''}
+                {c.fullName}
+              </div>
+              <div className="text-xs text-slate-500">
+                {c.countryCode} {c.phone.replace(/\D/g, '')} • {c.customerType} • {c._count?.applicants ?? 0} Applicants
+              </div>
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-1.5 text-[11px]">
+                <span className="font-semibold text-slate-600">
+                  {c.branchCode ?? 'HQ'} • {c.assignedEmployeeName ?? 'Unassigned'}
+                </span>
+                <span className="tabular-nums font-bold text-emerald-700">
+                  Paid {(c.totalPaid ?? 0).toLocaleString()}
+                  <span className={`ml-2 ${(c.dueAmount ?? 0) > 0 ? 'text-rose-600' : 'text-slate-400'}`}>
+                    Due {(c.dueAmount ?? 0).toLocaleString()}
+                  </span>
+                </span>
+              </div>
+              <div className="mt-3 flex items-center gap-2">
+                <Link
+                  href={`/crm/${c.id}`}
+                  prefetch={false}
+                  className="flex-1 rounded-xl bg-[#E2136E] py-2 text-center text-xs font-semibold text-white"
+                >
+                  View Profile
+                </Link>
+                {canEdit && (
+                  <button
+                    type="button"
+                    onClick={() => openEdit(c)}
+                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-700"
+                  >
+                    Edit
+                  </button>
+                )}
+                {canDelete && (
+                  <button
+                    type="button"
+                    onClick={() => toggleArchive(c)}
+                    className="rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold text-slate-600"
+                    aria-label="Archive / Restore"
+                  >
+                    <Archive className="h-3.5 w-3.5" />
+                  </button>
+                )}
+                {canDeleteLeads && (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteCustomer(c)}
+                    className="rounded-xl border border-rose-200 px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50"
+                    aria-label="Delete Permanently"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          ))
+        )}
       </div>
 
       {/* Pagination */}
@@ -1193,19 +1386,6 @@ export default function CrmPage() {
         </div>
       </div>
 
-      {/* Registration Modal */}
-      <CustomerRegistrationModal
-        open={regOpen}
-        onClose={() => setRegOpen(false)}
-        initialMode={regMode}
-        relationships={relationships}
-        canCapturePhoto={isStaff && canEdit}
-        onSuccess={async (msg) => {
-          setNotice(msg);
-          await loadDashboard();
-        }}
-      />
-
       {/* Quick Edit Modal */}
       {editingCustomer && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
@@ -1227,6 +1407,7 @@ export default function CrmPage() {
             </div>
             <div className="grid grid-cols-2 gap-3">
               <input
+                required
                 value={editFirstName}
                 onChange={(e) => setEditFirstName(e.target.value)}
                 placeholder="First Name"
@@ -1239,6 +1420,7 @@ export default function CrmPage() {
                 className="h-9 rounded-xl border border-slate-200 px-3 text-xs"
               />
               <input
+                required
                 type="tel"
                 inputMode="numeric"
                 pattern="[0-9]*"

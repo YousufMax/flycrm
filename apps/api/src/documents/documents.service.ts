@@ -10,7 +10,21 @@ import * as path from 'path';
 import { AuditService } from '../audit/audit.service';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
-import { canViewSensitiveMedical } from '../rbac/scope.util';
+import { canViewSensitiveMedical, resolveResourceScope } from '../rbac/scope.util';
+
+const ALLOWED_REGISTERED_MIMES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'text/plain',
+  'application/octet-stream',
+]);
 
 export const ALLOWED_DOC_REVIEW_STATUSES = new Set([
   'MISSING',
@@ -48,6 +62,40 @@ export class DocumentsService {
     private readonly auditService: AuditService,
   ) {}
 
+  private async assertDocumentAccess(
+    tenantId: string,
+    user: AuthenticatedUser | undefined,
+    doc: { documentType: string; ownerId: string; uploadedById: string },
+  ) {
+    if (!user) return;
+    if (
+      doc.documentType.toUpperCase().includes('MEDICAL') &&
+      !canViewSensitiveMedical(user)
+    ) {
+      throw new ForbiddenException(
+        'Access denied: Medical records require restricted medical data clearance.',
+      );
+    }
+
+    const scope = resolveResourceScope(user, 'documents');
+    const isAdmin =
+      Boolean(user.isOwnership) ||
+      scope.isGlobal ||
+      ADMIN_CATEGORIES.has(user.category);
+    if (isAdmin) return;
+
+    const ownProfile = await this.prisma.employeeProfile.findFirst({
+      where: { tenantId, userId: user.userId },
+      select: { id: true },
+    });
+    const isOwn =
+      doc.uploadedById === user.userId ||
+      (ownProfile ? doc.ownerId === ownProfile.id : false);
+    if (!isOwn) {
+      throw new ForbiddenException('You do not have permission to access this document');
+    }
+  }
+
   async registerDocument(
     tenantId: string,
     actorId: string,
@@ -63,6 +111,26 @@ export class DocumentsService {
       expiresAt?: string;
     },
   ) {
+    const cleanKey = String(input.storageKey || '').trim().replace(/\\/g, '/');
+    if (
+      !cleanKey ||
+      cleanKey.includes('..') ||
+      path.isAbsolute(cleanKey) ||
+      !cleanKey.startsWith(`${tenantId}/`)
+    ) {
+      throw new BadRequestException('Invalid storage key for tenant document.');
+    }
+    const resolvedPath = path.resolve(DOCUMENTS_UPLOAD_ROOT, cleanKey);
+    if (!resolvedPath.startsWith(DOCUMENTS_UPLOAD_ROOT + path.sep)) {
+      throw new BadRequestException('Storage key escapes document root.');
+    }
+    const rawMime = String(input.mimeType || 'application/octet-stream').trim().toLowerCase();
+    const safeMime = ALLOWED_REGISTERED_MIMES.has(rawMime)
+      ? rawMime === 'image/jpg'
+        ? 'image/jpeg'
+        : rawMime
+      : 'application/octet-stream';
+
     const doc = await this.prisma.documentRecord.create({
       data: {
         tenantId,
@@ -70,10 +138,10 @@ export class DocumentsService {
         ownerType: input.ownerType,
         ownerId: input.ownerId,
         documentType: input.documentType,
-        fileName: input.fileName,
-        mimeType: input.mimeType,
+        fileName: path.basename(input.fileName || 'document'),
+        mimeType: safeMime,
         fileSizeBytes: input.fileSizeBytes,
-        storageKey: input.storageKey,
+        storageKey: cleanKey,
         expiresAt: input.expiresAt ? new Date(input.expiresAt) : null,
         uploadedById: actorId,
       },
@@ -91,13 +159,19 @@ export class DocumentsService {
     return doc;
   }
 
-  async moveToTrash(tenantId: string, actorId: string, documentId: string) {
+  async moveToTrash(
+    tenantId: string,
+    actorId: string,
+    documentId: string,
+    user?: AuthenticatedUser,
+  ) {
     const doc = await this.prisma.documentRecord.findFirst({
       where: { id: documentId, tenantId, isTrashed: false },
     });
     if (!doc) {
       throw new NotFoundException('Document not found');
     }
+    await this.assertDocumentAccess(tenantId, user, doc);
 
     const [updated] = await this.prisma.$transaction([
       this.prisma.documentRecord.update({
@@ -180,28 +254,10 @@ export class DocumentsService {
       throw new NotFoundException('Document not found');
     }
 
-    if (
-      doc.documentType.toUpperCase().includes('MEDICAL') &&
-      !canViewSensitiveMedical(user)
-    ) {
-      throw new ForbiddenException(
-        'Access denied: Medical records require restricted medical data clearance.',
-      );
-    }
-
-    const isAdmin = Boolean(user.isOwnership) || ADMIN_CATEGORIES.has(user.category);
-    if (!isAdmin) {
-      const ownProfile = await this.prisma.employeeProfile.findFirst({
-        where: { tenantId, userId: user.userId },
-        select: { id: true },
-      });
-      if (!ownProfile || (doc.ownerId !== ownProfile.id && doc.uploadedById !== user.userId)) {
-        throw new ForbiddenException('You do not have permission to view this document');
-      }
-    }
+    await this.assertDocumentAccess(tenantId, user, doc);
 
     const absPath = path.resolve(DOCUMENTS_UPLOAD_ROOT, doc.storageKey);
-    if (!absPath.startsWith(DOCUMENTS_UPLOAD_ROOT) || !fs.existsSync(absPath)) {
+    if (!absPath.startsWith(DOCUMENTS_UPLOAD_ROOT + path.sep) || !fs.existsSync(absPath)) {
       throw new NotFoundException('Stored document file not found on disk');
     }
 
@@ -243,13 +299,19 @@ export class DocumentsService {
     });
   }
 
-  async restoreFromTrash(tenantId: string, actorId: string, documentId: string) {
+  async restoreFromTrash(
+    tenantId: string,
+    actorId: string,
+    documentId: string,
+    user?: AuthenticatedUser,
+  ) {
     const doc = await this.prisma.documentRecord.findFirst({
       where: { id: documentId, tenantId, isTrashed: true },
     });
     if (!doc) {
       throw new NotFoundException('Trashed document not found');
     }
+    await this.assertDocumentAccess(tenantId, user, doc);
 
     const restored = await this.prisma.documentRecord.update({
       where: { id: doc.id },
@@ -267,16 +329,22 @@ export class DocumentsService {
     return restored;
   }
 
-  async purgeFromTrash(tenantId: string, actorId: string, documentId: string) {
+  async purgeFromTrash(
+    tenantId: string,
+    actorId: string,
+    documentId: string,
+    user?: AuthenticatedUser,
+  ) {
     const doc = await this.prisma.documentRecord.findFirst({
       where: { id: documentId, tenantId, isTrashed: true },
     });
     if (!doc) {
       throw new NotFoundException('Trashed document not found');
     }
+    await this.assertDocumentAccess(tenantId, user, doc);
 
     const absPath = path.resolve(DOCUMENTS_UPLOAD_ROOT, doc.storageKey);
-    if (absPath.startsWith(DOCUMENTS_UPLOAD_ROOT) && fs.existsSync(absPath)) {
+    if (absPath.startsWith(DOCUMENTS_UPLOAD_ROOT + path.sep) && fs.existsSync(absPath)) {
       fs.unlinkSync(absPath);
     }
 
@@ -297,6 +365,7 @@ export class DocumentsService {
     actorId: string,
     documentId: string,
     input: { reviewStatus: string; changeReason?: string; expiresAt?: string | null },
+    user?: AuthenticatedUser,
   ) {
     const status = (input.reviewStatus || '').trim().toUpperCase();
     if (!ALLOWED_DOC_REVIEW_STATUSES.has(status)) {
@@ -306,6 +375,7 @@ export class DocumentsService {
       where: { id: documentId, tenantId, isTrashed: false },
     });
     if (!existing) throw new NotFoundException('Document not found');
+    await this.assertDocumentAccess(tenantId, user, existing);
 
     const updated = await this.prisma.documentRecord.update({
       where: { id: existing.id },
@@ -332,11 +402,16 @@ export class DocumentsService {
     return updated;
   }
 
-  async listVersionHistory(tenantId: string, documentId: string) {
+  async listVersionHistory(
+    tenantId: string,
+    documentId: string,
+    user?: AuthenticatedUser,
+  ) {
     const target = await this.prisma.documentRecord.findFirst({
       where: { id: documentId, tenantId },
     });
     if (!target) throw new NotFoundException('Document not found');
+    await this.assertDocumentAccess(tenantId, user, target);
 
     return this.prisma.documentRecord.findMany({
       where: {
@@ -344,7 +419,7 @@ export class DocumentsService {
         ownerType: target.ownerType,
         ownerId: target.ownerId,
         documentType: target.documentType,
-        ...(target.applicantId ? { applicantId: target.applicantId } : {}),
+        applicantId: target.applicantId ?? null,
       },
       orderBy: { version: 'desc' },
     });
@@ -355,11 +430,13 @@ export class DocumentsService {
     actorId: string,
     documentId: string,
     reason?: string,
+    user?: AuthenticatedUser,
   ) {
     const target = await this.prisma.documentRecord.findFirst({
       where: { id: documentId, tenantId },
     });
     if (!target) throw new NotFoundException('Document version not found');
+    await this.assertDocumentAccess(tenantId, user, target);
 
     await this.prisma.$transaction([
       this.prisma.documentRecord.updateMany({
@@ -368,7 +445,7 @@ export class DocumentsService {
           ownerType: target.ownerType,
           ownerId: target.ownerId,
           documentType: target.documentType,
-          ...(target.applicantId ? { applicantId: target.applicantId } : {}),
+          applicantId: target.applicantId ?? null,
         },
         data: { isCurrentVersion: false },
       }),

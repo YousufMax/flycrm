@@ -140,6 +140,15 @@ export class AuthController {
       path: '/',
       maxAge: 12 * 60 * 60 * 1000,
     });
+    if (result.refreshToken) {
+      res.cookie('refresh_token', result.refreshToken, {
+        httpOnly: true,
+        secure: cookieSecure,
+        sameSite: cookieSameSite,
+        path: '/',
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+    }
 
     return {
       user: result.user,

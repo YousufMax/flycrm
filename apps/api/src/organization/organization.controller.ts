@@ -282,7 +282,7 @@ export class OrganizationController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Query('companyId') companyId?: string,
   ) {
-    return this.orgService.listBranches(req.user.tenantId, companyId);
+    return this.orgService.listBranches(req.user.tenantId, companyId, req.user);
   }
 
   @Post('branches')

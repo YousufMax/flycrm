@@ -276,17 +276,48 @@ export class OrganizationService {
   }
 
   async listBranchesPublic(companyId?: string) {
+    const firstTenant = await this.prisma.tenant.findFirst({
+      orderBy: { createdAt: 'asc' },
+      select: { id: true },
+    });
+    if (!firstTenant) return [];
     return this.prisma.branch.findMany({
       where: {
+        tenantId: firstTenant.id,
         deletedAt: null,
         isActive: true,
         ...(companyId ? { companyId } : {}),
+      },
+      select: {
+        id: true,
+        companyId: true,
+        code: true,
+        name: true,
+        city: true,
+        country: true,
       },
       orderBy: { createdAt: 'asc' },
     });
   }
 
-  async listBranches(tenantId: string, companyId?: string) {
+  async listBranches(
+    tenantId: string,
+    companyId?: string,
+    user?: {
+      isOwnership?: boolean;
+      category?: string;
+      permissions?: Array<{ resource: string; action: string }>;
+    },
+  ) {
+    const canViewFinancials =
+      !user ||
+      Boolean(user.isOwnership) ||
+      ['SUPER_ADMIN', 'CEO', 'MANAGEMENT', 'FINANCE_ADMIN'].includes(user.category || '') ||
+      (user.permissions ?? []).some(
+        (p) =>
+          ['reports', 'finance', 'accounting', 'accounts', '*'].includes(p.resource) &&
+          p.action === 'VIEW',
+      );
     const branches = await this.prisma.branch.findMany({
       where: {
         tenantId,
@@ -373,8 +404,8 @@ export class OrganizationService {
         ...b,
         staffCount: empCountMap.get(b.id) ?? 0,
         caseCount: cs.caseCount,
-        revenue: cs.revenue,
-        profit: cs.profit,
+        revenue: canViewFinancials ? cs.revenue : 0,
+        profit: canViewFinancials ? cs.profit : 0,
         customization,
       };
     });
@@ -672,6 +703,36 @@ export class OrganizationService {
       await tx.customer.updateMany({
         where: { tenantId, assignedBranchId: branchId },
         data: { assignedBranchId: targetBranch.id },
+      });
+
+      await tx.lead.updateMany({
+        where: { tenantId, branchId },
+        data: { branchId: targetBranch.id },
+      });
+
+      await tx.serviceCase.updateMany({
+        where: { tenantId, branchId },
+        data: { branchId: targetBranch.id },
+      });
+
+      await tx.invoice.updateMany({
+        where: { tenantId, branchId },
+        data: { branchId: targetBranch.id },
+      });
+
+      await tx.creditNote.updateMany({
+        where: { tenantId, branchId },
+        data: { branchId: targetBranch.id },
+      });
+
+      await tx.attendanceRecord.updateMany({
+        where: { tenantId, branchId },
+        data: { branchId: targetBranch.id },
+      });
+
+      await tx.userRoleAssignment.updateMany({
+        where: { companyId: existing.companyId, branchId },
+        data: { branchId: targetBranch.id },
       });
 
       await tx.attendancePolicy.updateMany({

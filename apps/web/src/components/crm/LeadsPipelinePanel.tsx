@@ -61,6 +61,11 @@ export interface LeadRow {
   convertedAt?: string | null;
   convertedById?: string | null;
   convertedByName?: string | null;
+  branchId?: string | null;
+  branchName?: string | null;
+  branchCode?: string | null;
+  assignedToId?: string | null;
+  assignedToName?: string | null;
   documents?: LeadDocItem[];
   createdAt: string;
 }
@@ -91,6 +96,10 @@ function LeadAvatar({
   useEffect(() => {
     if (!rawUrl) {
       setSrc(null);
+      return;
+    }
+    if (rawUrl.startsWith('data:')) {
+      setSrc(rawUrl);
       return;
     }
     let active = true;
@@ -156,6 +165,18 @@ const PRESET_SERVICES = [
   'Airport Pickups',
   'Partnership',
 ];
+
+function formatLeadStageLabel(stage: string): string {
+  const s = String(stage || '').trim();
+  if (!s) return 'New';
+  if (s === s.toUpperCase() && /^[A-Z0-9_\s-]+$/.test(s)) {
+    return s
+      .replace(/[_-]+/g, ' ')
+      .toLowerCase()
+      .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  }
+  return s;
+}
 
 const PRESET_STAGES = [
   'NEW',
@@ -342,7 +363,10 @@ export function LeadsPipelinePanel({
   const [editLead, setEditLead] = useState<LeadRow | null>(null);
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
+  const [editWhatsapp, setEditWhatsapp] = useState('');
   const [editEmail, setEditEmail] = useState('');
+  const [editProfession, setEditProfession] = useState('');
+  const [editNationality, setEditNationality] = useState('');
   const [editSource, setEditSource] = useState('Walk-In');
   const [editCustomSource, setEditCustomSource] = useState('');
   const [editService, setEditService] = useState('Tourist Visa');
@@ -355,10 +379,14 @@ export function LeadsPipelinePanel({
   const [leadError, setLeadError] = useState<string | null>(null);
 
   const openEditLeadModal = (lead: LeadRow) => {
+    setLeadError(null);
     setEditLead(lead);
     setEditName(lead.fullName);
     setEditPhone(lead.phone);
+    setEditWhatsapp(lead.whatsappNumber ?? '');
     setEditEmail(lead.email ?? '');
+    setEditProfession(lead.profession ?? '');
+    setEditNationality(lead.nationality ?? '');
     if (PRESET_SOURCES.includes(lead.source)) {
       setEditSource(lead.source);
       setEditCustomSource('');
@@ -394,8 +422,11 @@ export function LeadsPipelinePanel({
         editSource === '__CUSTOM__' ? editCustomSource.trim() || 'Other' : editSource;
       const resolvedService =
         editService === '__CUSTOM__' ? editCustomService.trim() || 'Other' : editService;
-      const resolvedStage =
-        editStage === '__CUSTOM__' ? editCustomStage.trim() || 'CUSTOM' : editStage;
+      const resolvedStage = editLead.customerId
+        ? 'WON'
+        : editStage === '__CUSTOM__'
+          ? (editCustomStage.trim() || 'CUSTOM').toUpperCase()
+          : editStage;
       const res = await fetch(`${API_BASE}/operations/leads/${editLead.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -403,7 +434,13 @@ export function LeadsPipelinePanel({
         body: JSON.stringify({
           fullName: editName.trim(),
           phone: editPhone.trim(),
+          whatsappNumber: editWhatsapp.replace(/\D/g, '') || null,
           email: editEmail.trim() || null,
+          profession:
+            editProfession.trim() && editProfession.trim() !== '__CUSTOM__'
+              ? editProfession.trim()
+              : null,
+          nationality: editNationality.trim() || null,
           source: resolvedSource,
           serviceInterest: resolvedService,
           stage: resolvedStage,
@@ -418,6 +455,7 @@ export function LeadsPipelinePanel({
       }
       setEditLead(null);
       setSelectedLead(null);
+      onNotice(`Lead "${editName.trim()}" updated.`);
       await loadLeads();
     } finally {
       setSavingEdit(false);
@@ -483,6 +521,7 @@ export function LeadsPipelinePanel({
         : stage;
 
     setSaving(true);
+    setLeadError(null);
     try {
       const res = await fetch(`${API_BASE}/operations/leads`, {
         method: 'POST',
@@ -505,19 +544,37 @@ export function LeadsPipelinePanel({
           followUpAt: followUpAt || undefined,
         }),
       });
-      if (res.ok) {
-        const createdLead: LeadRow = await res.json();
-        if (createdLead?.id && leadPhotoDataUrl) {
-          await fetch(`${API_BASE}/operations/leads/${createdLead.id}/photo`, {
+      if (!res.ok) {
+        const errBody = await res.json().catch(() => ({}));
+        setLeadError(
+          typeof errBody?.message === 'string'
+            ? errBody.message
+            : 'Failed to create lead. Please check your inputs.',
+        );
+        return;
+      }
+      const createdLead: LeadRow = await res.json();
+      const uploadWarnings: string[] = [];
+      if (createdLead?.id && leadPhotoDataUrl) {
+        try {
+          const pRes = await fetch(`${API_BASE}/operations/leads/${createdLead.id}/photo`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             credentials: 'include',
             body: JSON.stringify({ dataUrl: leadPhotoDataUrl }),
-          }).catch(() => {});
+          });
+          if (!pRes.ok) {
+            const pErr = await pRes.json().catch(() => ({}));
+            uploadWarnings.push(`Photo: ${pErr?.message || `HTTP ${pRes.status}`}`);
+          }
+        } catch {
+          uploadWarnings.push('Photo upload failed.');
         }
-        if (createdLead?.id && pendingFiles.length > 0) {
-          for (const pf of pendingFiles) {
-            await fetch(`${API_BASE}/operations/leads/${createdLead.id}/documents`, {
+      }
+      if (createdLead?.id && pendingFiles.length > 0) {
+        for (const pf of pendingFiles) {
+          try {
+            const dRes = await fetch(`${API_BASE}/operations/leads/${createdLead.id}/documents`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               credentials: 'include',
@@ -526,27 +583,36 @@ export function LeadsPipelinePanel({
                 fileName: pf.fileName,
                 dataUrl: pf.dataUrl,
               }),
-            }).catch(() => {});
+            });
+            if (!dRes.ok) {
+              const dErr = await dRes.json().catch(() => ({}));
+              uploadWarnings.push(`${pf.documentName}: ${dErr?.message || `HTTP ${dRes.status}`}`);
+            }
+          } catch {
+            uploadWarnings.push(`${pf.documentName}: upload failed.`);
           }
         }
-        onNotice(`Lead "${fullName.trim()}" added.`);
-        setFullName('');
-        setPhone('');
-        setWhatsappSame(true);
-        setWhatsappNumber('');
-        setEmail('');
-        setProfession('');
-        setNationality('');
-        setCustomSource('');
-        setCustomService('');
-        setCustomStage('');
-        setFollowUpAt('');
-        setLeadPhotoDataUrl(null);
-        setCustomDocName('');
-        setPendingFiles([]);
-        setShowAdd(false);
-        await loadLeads();
       }
+      if (uploadWarnings.length > 0) {
+        setLeadError(`Lead saved, but some attachments failed: ${uploadWarnings.join(' • ')}`);
+      }
+      onNotice(`Lead "${fullName.trim()}" added.`);
+      setFullName('');
+      setPhone('');
+      setWhatsappSame(true);
+      setWhatsappNumber('');
+      setEmail('');
+      setProfession('');
+      setNationality('');
+      setCustomSource('');
+      setCustomService('');
+      setCustomStage('');
+      setFollowUpAt('');
+      setLeadPhotoDataUrl(null);
+      setCustomDocName('');
+      setPendingFiles([]);
+      setShowAdd(false);
+      await loadLeads();
     } finally {
       setSaving(false);
     }
@@ -558,6 +624,7 @@ export function LeadsPipelinePanel({
       setCustomStageRowVal('');
       return;
     }
+    setLeadError(null);
     const res = await fetch(`${API_BASE}/operations/leads/${lead.id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -567,6 +634,13 @@ export function LeadsPipelinePanel({
     if (res.ok) {
       onNotice(`${lead.fullName} moved to ${nextStage}.`);
       await loadLeads();
+    } else {
+      const errBody = await res.json().catch(() => ({}));
+      setLeadError(
+        typeof errBody?.message === 'string'
+          ? errBody.message
+          : 'Unable to update lead stage.',
+      );
     }
   };
 
@@ -684,7 +758,7 @@ export function LeadsPipelinePanel({
             <option value="ALL">All Status</option>
             {allStages.map((s) => (
               <option key={s} value={s}>
-                {s}
+                {formatLeadStageLabel(s)}
               </option>
             ))}
           </select>
@@ -756,7 +830,7 @@ export function LeadsPipelinePanel({
                   Add File
                   <input
                     type="file"
-                    accept="image/*,application/pdf,.doc,.docx"
+                    accept="image/jpeg,image/png,image/webp,application/pdf"
                     className="hidden"
                     onChange={(e) => {
                       handleCustomFilePick(e.target.files?.[0]);
@@ -925,7 +999,7 @@ export function LeadsPipelinePanel({
                 onChange={(e) => setService(e.target.value)}
                 className="h-9 w-full rounded-xl border border-slate-200 bg-slate-50 px-3 font-medium"
               >
-                {PRESET_SERVICES.map((s) => (
+                {serviceOptions.map((s) => (
                   <option key={s} value={s}>
                     {s}
                   </option>
@@ -954,7 +1028,7 @@ export function LeadsPipelinePanel({
               >
                 {PRESET_STAGES.map((s) => (
                   <option key={s} value={s}>
-                    {s}
+                    {formatLeadStageLabel(s)}
                   </option>
                 ))}
                 <option value="__CUSTOM__">+ Custom Stage...</option>
@@ -1012,19 +1086,20 @@ export function LeadsPipelinePanel({
               <th className="px-4 py-3 font-semibold">Phone</th>
               <th className="px-4 py-3 font-semibold">Service</th>
               <th className="px-4 py-3 font-semibold">Stage</th>
+              <th className="px-4 py-3 font-semibold">Follow-Up</th>
               <th className="px-4 py-3 text-right font-semibold">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
             {loading ? (
               <tr>
-                <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                   Loading leads...
                 </td>
               </tr>
             ) : filteredLeads.length === 0 ? (
               <tr>
-                <td colSpan={5} className="px-4 py-10 text-center text-slate-400">
+                <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
                   No leads found. Click &ldquo;Add New Lead&rdquo; to add one.
                 </td>
               </tr>
@@ -1083,10 +1158,18 @@ export function LeadsPipelinePanel({
                       <div>{lead.serviceInterest}</div>
                       <div className="text-[10.5px] font-normal text-slate-400">
                         {lead.source}
+                        {lead.branchCode ? ` • ${lead.branchCode}` : ''}
+                        {lead.assignedToName ? ` • ${lead.assignedToName}` : ''}
                       </div>
                     </td>
                     <td className="px-4 py-3">
-                      {customStageRowId === lead.id ? (
+                      {lead.customerId ? (
+                        <span
+                          className={`inline-block rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${stageBadgeClass('WON')}`}
+                        >
+                          WON
+                        </span>
+                      ) : customStageRowId === lead.id ? (
                         <div className="flex items-center gap-1">
                           <input
                             value={customStageRowVal}
@@ -1104,13 +1187,17 @@ export function LeadsPipelinePanel({
                         </div>
                       ) : canEdit ? (
                         <select
-                          value={lead.stage}
+                          value={
+                            allStages.find(
+                              (s) => s.toUpperCase() === lead.stage.toUpperCase(),
+                            ) ?? lead.stage
+                          }
                           onChange={(e) => changeLeadStage(lead, e.target.value)}
                           className={`h-7 rounded-full border px-2.5 text-[11px] font-bold outline-none ${stageBadgeClass(lead.stage)}`}
                         >
                           {allStages.map((s) => (
                             <option key={s} value={s}>
-                              {s}
+                              {formatLeadStageLabel(s)}
                             </option>
                           ))}
                           <option value="__CUSTOM__">+ Custom...</option>
@@ -1122,6 +1209,35 @@ export function LeadsPipelinePanel({
                           {lead.stage}
                         </span>
                       )}
+                    </td>
+                    <td className="px-4 py-3">
+                      <SlaTimerBadge
+                        deadlineIso={lead.followUpAt}
+                        status={lead.customerId ? 'WON' : lead.stage}
+                        label={lead.fullName}
+                        canEdit={canEdit}
+                        onSaveDeadline={async (nextIso) => {
+                          const res = await fetch(
+                            `${API_BASE}/operations/leads/${lead.id}`,
+                            {
+                              method: 'PATCH',
+                              credentials: 'include',
+                              headers: { 'Content-Type': 'application/json' },
+                              body: JSON.stringify({ followUpAt: nextIso }),
+                            },
+                          );
+                          if (res.ok) {
+                            await loadLeads();
+                          } else {
+                            const errBody = await res.json().catch(() => ({}));
+                            setLeadError(
+                              typeof errBody?.message === 'string'
+                                ? errBody.message
+                                : 'Failed to update follow-up date.',
+                            );
+                          }
+                        }}
+                      />
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center justify-end gap-1.5">
@@ -1547,6 +1663,15 @@ export function LeadsPipelinePanel({
                 />
               </div>
               <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">WhatsApp Number</label>
+                <input
+                  value={editWhatsapp}
+                  onChange={(e) => setEditWhatsapp(e.target.value.replace(/\D/g, ''))}
+                  placeholder="Optional digits"
+                  className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
                 <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Email</label>
                 <input
                   type="email"
@@ -1554,6 +1679,21 @@ export function LeadsPipelinePanel({
                   onChange={(e) => setEditEmail(e.target.value)}
                   placeholder="Optional"
                   className="h-9 w-full rounded-xl border border-slate-200 px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Profession</label>
+                <ProfessionSelect
+                  value={editProfession}
+                  onChange={setEditProfession}
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Nationality</label>
+                <SearchableNationalitySelect
+                  value={editNationality}
+                  onChange={setEditNationality}
                 />
               </div>
               <div>
@@ -1612,16 +1752,17 @@ export function LeadsPipelinePanel({
               <div>
                 <label className="mb-1 block text-[10.5px] font-bold text-slate-600">Stage</label>
                 <select
-                  value={editStage}
+                  value={editLead.customerId ? 'WON' : editStage}
+                  disabled={Boolean(editLead.customerId)}
                   onChange={(e) => setEditStage(e.target.value)}
-                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3"
+                  className="h-9 w-full rounded-xl border border-slate-200 bg-white px-3 disabled:bg-slate-100 disabled:text-slate-500"
                 >
                   {PRESET_STAGES.map((s) => (
-                    <option key={s} value={s}>{s}</option>
+                    <option key={s} value={s}>{formatLeadStageLabel(s)}</option>
                   ))}
                   <option value="__CUSTOM__">+ Custom Stage...</option>
                 </select>
-                {editStage === '__CUSTOM__' && (
+                {!editLead.customerId && editStage === '__CUSTOM__' && (
                   <input
                     required
                     value={editCustomStage}

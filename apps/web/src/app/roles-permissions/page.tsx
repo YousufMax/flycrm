@@ -225,6 +225,13 @@ const secondaryBtnCls =
 const primaryBtnCls =
   'btn-zoom inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#E2136E] px-3.5 text-xs font-semibold text-white shadow-sm shadow-[#E2136E]/25 hover:bg-[#c81061] disabled:opacity-50';
 
+function formatScopeLabel(scope: string): string {
+  return scope
+    .toLowerCase()
+    .replace(/_/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
 function extractApiError(json: unknown, fallback = 'Operation failed'): string {
   if (!json || typeof json !== 'object') return fallback;
   const obj = json as Record<string, unknown>;
@@ -330,8 +337,16 @@ export default function RolesPermissionsPage() {
           setSelectedRoleId(null);
           setDraftPerms([]);
         }
+      } else {
+        const errJson = await rolesRes.json().catch(() => ({}));
+        setBanner({ type: 'err', text: extractApiError(errJson, 'Failed to load roles.') });
       }
-      if (usersRes.ok) setUsers(await usersRes.json());
+      if (usersRes.ok) {
+        setUsers(await usersRes.json());
+      } else if (usersRes.status !== 401 && usersRes.status !== 403) {
+        const errJson = await usersRes.json().catch(() => ({}));
+        setBanner({ type: 'err', text: extractApiError(errJson, 'Failed to load user assignments.') });
+      }
     } catch {
       setBanner({ type: 'err', text: 'Could not connect to server.' });
     } finally {
@@ -726,15 +741,15 @@ export default function RolesPermissionsPage() {
                   </div>
 
                   {/* Matrix Table */}
-                  <div className="max-h-[540px] overflow-auto">
-                    <table className="w-full min-w-[920px] border-collapse text-left text-xs">
-                      <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50/95 text-[10.5px] font-semibold text-slate-600 backdrop-blur">
+                  <div className="max-h-[540px] overflow-x-auto overflow-y-auto">
+                    <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+                      <thead className="sticky top-0 z-20 border-b border-slate-200 bg-slate-50/95 text-[10px] font-semibold text-slate-600 backdrop-blur">
                         <tr>
-                          <th className="px-4 py-2.5">Module</th>
-                          <th className="px-2 py-2.5">Scope</th>
-                          <th className="px-1.5 py-2.5 text-center">All</th>
+                          <th className="sticky left-0 z-30 bg-slate-50/95 px-3 py-2.5 shadow-[1px_0_0_0_#e2e8f0]">Module</th>
+                          <th className="px-1.5 py-2.5">Scope</th>
+                          <th className="px-1 py-2.5 text-center">All</th>
                           {ALL_PERMISSION_ACTIONS.map((a) => (
-                            <th key={a} className="px-1.5 py-2.5 text-center whitespace-nowrap">
+                            <th key={a} className="px-1 py-2.5 text-center whitespace-nowrap">
                               {ACTION_LABELS[a]}
                             </th>
                           ))}
@@ -748,24 +763,24 @@ export default function RolesPermissionsPage() {
                           const currentScope = (modPerms[0]?.scope ?? DataScope.OWN) as DataScope;
                           const allChecked = modPerms.length === ALL_PERMISSION_ACTIONS.length;
                           return (
-                            <tr key={mod.code} className="hover:bg-slate-50/80">
-                              <td className="px-4 py-2.5 font-medium text-slate-800 whitespace-nowrap">
+                            <tr key={mod.code} className="group hover:bg-slate-50/80">
+                              <td className="sticky left-0 z-10 max-w-[148px] truncate bg-white px-3 py-2 font-medium text-slate-800 shadow-[1px_0_0_0_#f1f5f9] group-hover:bg-slate-50" title={mod.name}>
                                 {mod.name}
                               </td>
-                              <td className="px-2 py-1.5">
+                              <td className="px-1.5 py-1.5">
                                 <select
                                   value={currentScope}
                                   onChange={(e) => setModuleScope(mod.code, e.target.value as DataScope)}
-                                  className="rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#E2136E]"
+                                  className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10.5px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#E2136E]"
                                 >
                                   {ALL_DATA_SCOPES.map((sc) => (
                                     <option key={sc} value={sc}>
-                                      {sc.replace(/_/g, ' ')}
+                                      {formatScopeLabel(sc)}
                                     </option>
                                   ))}
                                 </select>
                               </td>
-                              <td className="px-2 py-1.5 text-center">
+                              <td className="px-1 py-1.5 text-center">
                                 <input
                                   type="checkbox"
                                   checked={allChecked}
@@ -776,7 +791,7 @@ export default function RolesPermissionsPage() {
                               {ALL_PERMISSION_ACTIONS.map((act) => {
                                 const active = modPerms.some((p) => p.action === act);
                                 return (
-                                  <td key={act} className="px-1.5 py-1.5 text-center">
+                                  <td key={act} className="px-1 py-1.5 text-center">
                                     <input
                                       type="checkbox"
                                       checked={active}

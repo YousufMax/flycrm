@@ -111,6 +111,33 @@ describe('Enterprise RbacGuard Security Suite', () => {
     expect(() => guard.canActivate(createMockContext(deniedUser))).toThrow(ForbiddenException);
   });
 
+  it('resolves canonical resource aliases (finance->invoices, commission->commissions, crm->travel_ops) without aliasing ownership resources', () => {
+    const accountant = {
+      userId: 'u-acc',
+      tenantId: 't1',
+      category: UserCategory.EMPLOYEE,
+      permissions: [
+        { resource: 'finance', action: PermissionAction.VIEW, scope: DataScope.GLOBAL },
+        { resource: 'commission', action: PermissionAction.VIEW, scope: DataScope.GLOBAL },
+        { resource: 'crm', action: PermissionAction.VIEW, scope: DataScope.GLOBAL },
+      ],
+    };
+
+    for (const resource of ['invoices', 'accounting', 'commissions', 'travel_ops']) {
+      jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({
+        resource,
+        action: PermissionAction.VIEW,
+      });
+      expect(guard.canActivate(createMockContext(accountant))).toBe(true);
+    }
+
+    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({
+      resource: 'system_config',
+      action: PermissionAction.VIEW,
+    });
+    expect(() => guard.canActivate(createMockContext(accountant))).toThrow(ForbiddenException);
+  });
+
   it('blocks cross-branch access when scope is BRANCH', () => {
     jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue({
       resource: 'onboarding',

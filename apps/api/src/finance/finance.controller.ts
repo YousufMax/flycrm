@@ -34,6 +34,12 @@ import { RbacGuard } from '../rbac/rbac.guard';
 import { resolveResourceScope } from '../rbac/scope.util';
 import { FinanceService, JournalLineInput } from './finance.service';
 import {
+  formatJournalBranchTag,
+  matchesJournalBranch,
+  normalizeCashAccountCode,
+  resolveOwnStaffIds,
+} from './finance-accounting.util';
+import {
   buildPayrollItemPayload,
   isEmployeeEligibleForPayrollMonth,
 } from './payroll.util';
@@ -49,6 +55,113 @@ export class FinanceController {
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
   ) {}
+
+  private async assertCaseScope(
+    user: AuthenticatedUser,
+    resource: string,
+    sc: { branchId?: string | null; assignedStaffId?: string | null } | null | undefined,
+  ) {
+    if (!sc) return;
+    const scope = resolveResourceScope(user, resource);
+    if (scope.enforcedBranchId && sc.branchId && sc.branchId !== scope.enforcedBranchId) {
+      throw new ForbiddenException(
+        'Access denied: you cannot access or modify financial records from another branch.',
+      );
+    }
+    if (scope.ownUserIdOnly) {
+      const ownIds = await resolveOwnStaffIds(this.prisma, user.tenantId, scope.ownUserIdOnly);
+      if (!sc.assignedStaffId || !ownIds.includes(sc.assignedStaffId)) {
+        throw new ForbiddenException(
+          'Access denied: you can only access financial records for cases assigned to you.',
+        );
+      }
+    }
+  }
+
+  private assertBranchScope(
+    user: AuthenticatedUser,
+    resource: string,
+    targetBranchId?: string | null,
+  ) {
+    const scope = resolveResourceScope(user, resource);
+    if (scope.enforcedBranchId && targetBranchId && targetBranchId !== scope.enforcedBranchId) {
+      throw new ForbiddenException(
+        'Access denied: you cannot modify financial records for another branch.',
+      );
+    }
+  }
+
+  /**
+   * Keeps parent ServiceCase pricing, advancePayment, and profitAmount reconciled
+   * with all active (non-cancelled, non-refunded) invoices on that case.
+   */
+  private async syncServiceCaseFromInvoices(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    serviceCaseId: string,
+  ) {
+    const sc = await tx.serviceCase.findFirst({
+      where: { id: serviceCaseId, tenantId },
+      select: { id: true, supplierCost: true },
+    });
+    if (!sc) return;
+
+    const allInvoices = await tx.invoice.findMany({
+      where: { tenantId, serviceCaseId },
+      select: {
+        subtotal: true,
+        discount: true,
+        taxAmount: true,
+        totalAmount: true,
+        paidAmount: true,
+        isCancelled: true,
+        status: true,
+      },
+    });
+
+    const active = allInvoices.filter(
+      (i) => !i.isCancelled && i.status !== 'CANCELLED' && i.status !== 'REFUNDED',
+    );
+    if (active.length > 0) {
+      const sumSub = active.reduce((s, i) => s.add(i.subtotal), new Prisma.Decimal(0));
+      const sumDisc = active.reduce((s, i) => s.add(i.discount), new Prisma.Decimal(0));
+      const sumPreTax = active.reduce(
+        (s, i) => s.add(Prisma.Decimal.max(new Prisma.Decimal(0), i.totalAmount.sub(i.taxAmount))),
+        new Prisma.Decimal(0),
+      );
+      const sumPaid = active.reduce((s, i) => s.add(i.paidAmount), new Prisma.Decimal(0));
+      await tx.serviceCase.update({
+        where: { id: sc.id },
+        data: {
+          regularPrice: sumSub,
+          discount: sumDisc,
+          sellingPrice: sumPreTax,
+          advancePayment: sumPaid,
+          profitAmount: sumPreTax.sub(sc.supplierCost),
+        },
+      });
+      return;
+    }
+
+    const hasRefunded = allInvoices.some((i) => i.status === 'REFUNDED');
+    if (hasRefunded) {
+      // Preserve recognized sellingPrice on refunded cases so refunds deduct once as contra-revenue.
+      await tx.serviceCase.update({
+        where: { id: sc.id },
+        data: { advancePayment: new Prisma.Decimal(0) },
+      });
+    } else if (allInvoices.length > 0) {
+      // All invoices on this case were cancelled (never refunded): clear billed sales & advance.
+      await tx.serviceCase.update({
+        where: { id: sc.id },
+        data: {
+          sellingPrice: new Prisma.Decimal(0),
+          advancePayment: new Prisma.Decimal(0),
+          profitAmount: new Prisma.Decimal(0).sub(sc.supplierCost),
+        },
+      });
+    }
+  }
 
   @Get('ledger-categories')
   @RequirePermission('income_expenses', PermissionAction.VIEW)
@@ -141,7 +254,11 @@ export class FinanceController {
 
   @Get('journals')
   @RequirePermission('income_expenses', PermissionAction.VIEW)
-  async listJournals(@Req() req: Request & { user: AuthenticatedUser }) {
+  async listJournals(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Query('branchId') branchId?: string,
+  ) {
+    const scope = resolveResourceScope(req.user, 'income_expenses', branchId);
     const canSeePayroll =
       Boolean(req.user.isOwnership) ||
       (req.user.permissions ?? []).some(
@@ -149,18 +266,40 @@ export class FinanceController {
           (p.resource === 'payroll' || p.resource === 'finance' || p.resource === '*') &&
           p.action === PermissionAction.VIEW,
       );
-    const list = await this.prisma.journalEntry.findMany({
-      where: { tenantId: req.user.tenantId },
-      include: {
-        lines: { include: { account: true } },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 150,
-    });
+    const [list, branches] = await Promise.all([
+      this.prisma.journalEntry.findMany({
+        where: { tenantId: req.user.tenantId },
+        include: {
+          lines: { include: { account: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 2000,
+      }),
+      this.prisma.branch.findMany({
+        where: { tenantId: req.user.tenantId },
+        select: { id: true, code: true },
+      }),
+    ]);
+
+    const knownBranchCodes = new Set(
+      branches.map((b) => String(b.code || '').trim().toUpperCase()).filter(Boolean),
+    );
+    const targetBranchCode = scope.enforcedBranchId
+      ? branches.find((b) => b.id === scope.enforcedBranchId)?.code ?? null
+      : null;
+
+    const branchFiltered = scope.enforcedBranchId
+      ? targetBranchCode
+        ? list.filter((j) =>
+            matchesJournalBranch(j.description, targetBranchCode, knownBranchCodes),
+          )
+        : []
+      : list;
+
     const visible = canSeePayroll
-      ? list
+      ? branchFiltered
       : // Protect coworker salary privacy in read-only expense transparency view
-        list.filter(
+        branchFiltered.filter(
           (j) =>
             !String(j.description || '').toLowerCase().includes('staff salary payout') &&
             !(j.lines ?? []).some((l) => l.account?.code === '5000-SALARY'),
@@ -190,10 +329,12 @@ export class FinanceController {
     if (amt.lte(0)) {
       throw new BadRequestException('Amount must be greater than zero.');
     }
+    const scope = resolveResourceScope(req.user, 'accounting', body.branchId);
+    const resolvedBranchId = scope.enforcedBranchId || body.branchId;
     const branch =
-      (body.branchId
+      (resolvedBranchId
         ? await this.prisma.branch.findFirst({
-            where: { id: body.branchId, tenantId: req.user.tenantId, deletedAt: null },
+            where: { id: resolvedBranchId, tenantId: req.user.tenantId, deletedAt: null },
           })
         : null) ??
       (await this.prisma.branch.findFirst({
@@ -201,10 +342,10 @@ export class FinanceController {
         orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
       }));
     if (!branch) throw new NotFoundException('No company/branch found.');
+    this.assertBranchScope(req.user, 'accounting', branch.id);
     const companyId = branch.companyId;
 
-    const methodLabel = (body.method || 'CASH').trim().toUpperCase();
-    const cashCode = `1010-${methodLabel.replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'CASH'}`;
+    const { code: cashCode, label: methodLabel } = normalizeCashAccountCode(body.method);
     const catClean = (body.category || 'General').trim();
     const catSlug =
       catClean
@@ -266,7 +407,7 @@ export class FinanceController {
             { accountId: cashAcc.id, debit: '0', credit: amt.toString() },
           ];
 
-    const branchTag = branch.code ? `[${branch.code}] ` : '';
+    const branchTag = formatJournalBranchTag(branch.code);
 
     const entry = await this.financeService.postJournalEntry(
       req.user.tenantId,
@@ -302,11 +443,25 @@ export class FinanceController {
     @Param('id') id: string,
     @Body() body: { dataUrl: string; fileName?: string },
   ) {
+    const scope = resolveResourceScope(req.user, 'accounting');
     const entry = await this.prisma.journalEntry.findFirst({
       where: { id, tenantId: req.user.tenantId },
-      select: { id: true, companyId: true, entryNumber: true },
+      select: { id: true, companyId: true, entryNumber: true, description: true },
     });
     if (!entry) throw new NotFoundException('Entry not found.');
+    if (scope.enforcedBranchId) {
+      const branches = await this.prisma.branch.findMany({
+        where: { tenantId: req.user.tenantId },
+        select: { id: true, code: true },
+      });
+      const known = new Set(branches.map((b) => b.code.trim().toUpperCase()).filter(Boolean));
+      const targetCode = branches.find((b) => b.id === scope.enforcedBranchId)?.code;
+      if (!targetCode || !matchesJournalBranch(entry.description, targetCode, known)) {
+        throw new ForbiddenException(
+          'Access denied: you cannot attach receipts to another branch journal entry.',
+        );
+      }
+    }
     return this.financeService.saveJournalReceipt(
       req.user.tenantId,
       entry.companyId,
@@ -397,14 +552,15 @@ export class FinanceController {
     @Query('dateTo') dateTo?: string,
   ) {
     const scope = resolveResourceScope(req.user, 'invoices', branchId);
+    const ownIds = scope.ownUserIdOnly
+      ? await resolveOwnStaffIds(this.prisma, req.user.tenantId, scope.ownUserIdOnly)
+      : undefined;
     const [invoices, branches, branchContacts] = await Promise.all([
       this.prisma.invoice.findMany({
         where: {
           tenantId: req.user.tenantId,
           ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-          ...(scope.ownUserIdOnly
-            ? { serviceCase: { assignedStaffId: scope.ownUserIdOnly } }
-            : {}),
+          ...(ownIds ? { serviceCase: { assignedStaffId: { in: ownIds } } } : {}),
           ...(dateFrom || dateTo
             ? {
                 createdAt: {
@@ -441,7 +597,7 @@ export class FinanceController {
           payments: true,
         },
         orderBy: { createdAt: 'desc' },
-        take: 500,
+        take: 2000,
       }),
       this.prisma.branch.findMany({
         where: { tenantId: req.user.tenantId },
@@ -499,11 +655,13 @@ export class FinanceController {
     if (!sc) {
       throw new NotFoundException('Service case not found');
     }
+    await this.assertCaseScope(req.user, 'invoices', sc);
     const companyId = body.companyId || sc.companyId;
     const branchId = body.branchId || sc.branchId;
     if (!companyId || !branchId) {
       throw new BadRequestException('Company or Branch not found for ServiceCase');
     }
+    this.assertBranchScope(req.user, 'invoices', branchId);
 
     const sub = new Prisma.Decimal(body.subtotal);
     const disc = new Prisma.Decimal(body.discount ?? '0');
@@ -595,23 +753,27 @@ export class FinanceController {
           },
         });
       }
-      if (invoiceType === 'MAIN') {
-        await tx.serviceCase.update({
-          where: { id: body.serviceCaseId },
-          data: { advancePayment: paid },
-        });
-      }
+      await this.syncServiceCaseFromInvoices(tx, req.user.tenantId, body.serviceCaseId);
       return created;
     });
   }
 
   @Post('invoices/:id/payment-slip')
   @RequirePermission('invoices', PermissionAction.CREATE)
-  uploadPaymentSlip(
+  async uploadPaymentSlip(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
     @Body() body: { dataUrl: string },
   ) {
+    const inv = await this.prisma.invoice.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      include: { serviceCase: { select: { branchId: true, assignedStaffId: true } } },
+    });
+    if (!inv) throw new NotFoundException('Invoice not found');
+    await this.assertCaseScope(req.user, 'invoices', {
+      branchId: inv.branchId ?? inv.serviceCase?.branchId,
+      assignedStaffId: inv.serviceCase?.assignedStaffId,
+    });
     return this.financeService.uploadInvoicePaymentSlip(
       req.user.tenantId,
       req.user.userId,
@@ -628,6 +790,15 @@ export class FinanceController {
     @Param('fileName') fileName: string,
     @Res() res: Response,
   ) {
+    const inv = await this.prisma.invoice.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      include: { serviceCase: { select: { branchId: true, assignedStaffId: true } } },
+    });
+    if (!inv) throw new NotFoundException('Invoice not found');
+    await this.assertCaseScope(req.user, 'invoices', {
+      branchId: inv.branchId ?? inv.serviceCase?.branchId,
+      assignedStaffId: inv.serviceCase?.assignedStaffId,
+    });
     const filePath = await this.financeService.getPaymentSlipFile(
       req.user.tenantId,
       id,
@@ -638,7 +809,7 @@ export class FinanceController {
 
   @Post('payments')
   @RequirePermission('invoices', PermissionAction.CREATE)
-  recordPayment(
+  async recordPayment(
     @Req() req: Request & { user: AuthenticatedUser },
     @Body()
     body: {
@@ -653,6 +824,15 @@ export class FinanceController {
       paymentCategory?: string;
     },
   ) {
+    const inv = await this.prisma.invoice.findFirst({
+      where: { id: body.invoiceId, tenantId: req.user.tenantId },
+      include: { serviceCase: { select: { branchId: true, assignedStaffId: true } } },
+    });
+    if (!inv) throw new NotFoundException('Invoice not found');
+    await this.assertCaseScope(req.user, 'invoices', {
+      branchId: inv.branchId ?? inv.serviceCase?.branchId,
+      assignedStaffId: inv.serviceCase?.assignedStaffId,
+    });
     return this.financeService.recordIdempotentPayment(
       req.user.tenantId,
       req.user.userId,
@@ -684,9 +864,25 @@ export class FinanceController {
   ) {
     const existing = await this.prisma.invoice.findFirst({
       where: { id, tenantId: req.user.tenantId },
+      include: {
+        serviceCase: { select: { branchId: true, assignedStaffId: true } },
+        payments: { select: { id: true, amount: true } },
+      },
     });
     if (!existing) {
       throw new NotFoundException('Invoice not found');
+    }
+    await this.assertCaseScope(req.user, 'invoices', {
+      branchId: existing.branchId ?? existing.serviceCase?.branchId,
+      assignedStaffId: existing.serviceCase?.assignedStaffId,
+    });
+    if (body.branchId) {
+      this.assertBranchScope(req.user, 'invoices', body.branchId);
+    }
+    if (existing.status === 'REFUNDED') {
+      throw new BadRequestException(
+        'Cannot edit a refunded invoice. Issue a new invoice instead.',
+      );
     }
 
     const sub =
@@ -772,6 +968,31 @@ export class FinanceController {
           : 'ISSUED';
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      // Keep the Payment ledger synchronized when paidAmount is modified directly
+      const paidDelta = paid.sub(existing.paidAmount);
+      if (!paidDelta.isZero()) {
+        if (paidDelta.gt(0)) {
+          await tx.payment.create({
+            data: {
+              tenantId: req.user.tenantId,
+              companyId: existing.companyId,
+              invoiceId: existing.id,
+              idempotencyKey: `INV-ADJ-${existing.id}-${Date.now()}-${randomBytes(2).toString('hex')}`,
+              method: 'CASH',
+              amount: paidDelta,
+              currency: existing.currency ?? 'BDT',
+              exchangeRate: new Prisma.Decimal(1),
+              referenceNo: 'INVOICE-EDIT-ADJUSTMENT',
+              receivedById: req.user.userId,
+            },
+          });
+        } else if ((existing.payments?.length ?? 0) > 0) {
+          throw new BadRequestException(
+            'To reduce paid amount, edit or remove the individual payment record(s) below so the payment ledger stays balanced.',
+          );
+        }
+      }
+
       const inv = await tx.invoice.update({
         where: { id: existing.id },
         data: {
@@ -823,32 +1044,17 @@ export class FinanceController {
         }
       }
 
-      // Sync parent ServiceCase pricing & advancePayment if this is the MAIN invoice
+      // Reconcile parent ServiceCase pricing, advancePayment & profit across all active invoices
       if (
-        existing.invoiceType === 'MAIN' &&
+        existing.serviceCaseId &&
         (body.subtotal !== undefined ||
           body.discount !== undefined ||
+          body.taxAmount !== undefined ||
           body.totalAmount !== undefined ||
-          body.paidAmount !== undefined)
+          body.paidAmount !== undefined ||
+          body.isCancelled !== undefined)
       ) {
-        const sc = await tx.serviceCase.findFirst({
-          where: { id: existing.serviceCaseId, tenantId: req.user.tenantId },
-        });
-        if (sc) {
-          // Tax is collected on behalf of the government, so it is not sales revenue/profit.
-          const preTax = sub.sub(disc);
-          const netSelling = preTax.lt(0) ? new Prisma.Decimal(0) : preTax;
-          await tx.serviceCase.update({
-            where: { id: sc.id },
-            data: {
-              regularPrice: sub,
-              discount: disc,
-              sellingPrice: netSelling,
-              advancePayment: paid,
-              profitAmount: netSelling.sub(sc.supplierCost),
-            },
-          });
-        }
+        await this.syncServiceCaseFromInvoices(tx, req.user.tenantId, existing.serviceCaseId);
       }
       await tx.auditLog.create({
         data: {
@@ -892,10 +1098,21 @@ export class FinanceController {
   ) {
     const existing = await this.prisma.payment.findFirst({
       where: { id, tenantId: req.user.tenantId },
-      include: { invoice: true },
+      include: {
+        invoice: {
+          include: { serviceCase: { select: { branchId: true, assignedStaffId: true } } },
+        },
+      },
     });
     if (!existing) {
       throw new NotFoundException('Payment record not found');
+    }
+    await this.assertCaseScope(req.user, 'invoices', {
+      branchId: existing.invoice.branchId ?? existing.invoice.serviceCase?.branchId,
+      assignedStaffId: existing.invoice.serviceCase?.assignedStaffId,
+    });
+    if (existing.invoice.isCancelled || existing.invoice.status === 'REFUNDED') {
+      throw new BadRequestException('Cannot edit payments on a cancelled or refunded invoice.');
     }
 
     const nextAmt =
@@ -947,11 +1164,8 @@ export class FinanceController {
         data: { paidAmount: totalPaid, status: nextStatus },
       });
 
-      if (existing.invoice.invoiceType === 'MAIN') {
-        await tx.serviceCase.update({
-          where: { id: existing.invoice.serviceCaseId },
-          data: { advancePayment: totalPaid },
-        });
+      if (existing.invoice.serviceCaseId) {
+        await this.syncServiceCaseFromInvoices(tx, req.user.tenantId, existing.invoice.serviceCaseId);
       }
 
       await tx.auditLog.create({
@@ -997,10 +1211,21 @@ export class FinanceController {
 
     const existing = await this.prisma.payment.findFirst({
       where: { id, tenantId: req.user.tenantId },
-      include: { invoice: true },
+      include: {
+        invoice: {
+          include: { serviceCase: { select: { branchId: true, assignedStaffId: true } } },
+        },
+      },
     });
     if (!existing) {
       throw new NotFoundException('Payment record not found');
+    }
+    await this.assertCaseScope(req.user, 'invoices', {
+      branchId: existing.invoice.branchId ?? existing.invoice.serviceCase?.branchId,
+      assignedStaffId: existing.invoice.serviceCase?.assignedStaffId,
+    });
+    if (existing.invoice.isCancelled || existing.invoice.status === 'REFUNDED') {
+      throw new BadRequestException('Cannot delete payments on a cancelled or refunded invoice.');
     }
 
     return this.prisma.$transaction(async (tx) => {
@@ -1028,11 +1253,8 @@ export class FinanceController {
         data: { paidAmount: totalPaid, status: nextStatus },
       });
 
-      if (existing.invoice.invoiceType === 'MAIN') {
-        await tx.serviceCase.update({
-          where: { id: existing.invoice.serviceCaseId },
-          data: { advancePayment: totalPaid },
-        });
+      if (existing.invoice.serviceCaseId) {
+        await this.syncServiceCaseFromInvoices(tx, req.user.tenantId, existing.invoice.serviceCaseId);
       }
 
       await tx.auditLog.create({
@@ -1634,13 +1856,51 @@ export class FinanceController {
       }
     }
 
-    const method = (body.paymentMethod || 'BANK_TRANSFER').trim().toUpperCase();
+    const emp = await this.prisma.employeeProfile.findUnique({
+      where: { id: item.employeeId },
+      select: { id: true, fullName: true, employeeCode: true, position: true, branchId: true },
+    });
+    this.assertBranchScope(req.user, 'payroll', emp?.branchId);
+    const empBranch = emp?.branchId
+      ? await this.prisma.branch.findUnique({
+          where: { id: emp.branchId },
+          select: { code: true },
+        })
+      : null;
+
+    const { code: cashCode, label: method } = normalizeCashAccountCode(body.paymentMethod || 'BANK_TRANSFER');
     const paidAtIso =
       body.paidDate && /^\d{4}-\d{2}-\d{2}$/.test(body.paidDate.trim())
         ? `${body.paidDate.trim()}T12:00:00.000Z`
         : new Date().toISOString();
 
-    const { updated, wasFirstPayout, nextSnap, paidNetAmount, originalNetAmount, updatedRunTotal } =
+    const companyId = item.payrollRun.companyId;
+    const [cashAcc, salAcc] = await Promise.all([
+      this.prisma.account.upsert({
+        where: { companyId_code: { companyId, code: cashCode } },
+        update: {},
+        create: {
+          tenantId: req.user.tenantId,
+          companyId,
+          code: cashCode,
+          name: `${method} Account`,
+          type: 'ASSET',
+        },
+      }),
+      this.prisma.account.upsert({
+        where: { companyId_code: { companyId, code: '5000-SALARY' } },
+        update: {},
+        create: {
+          tenantId: req.user.tenantId,
+          companyId,
+          code: '5000-SALARY',
+          name: 'Staff Salary Payout',
+          type: 'EXPENSE',
+        },
+      }),
+    ]);
+
+    const { updated, wasFirstPayout, nextSnap, paidNetAmount, originalNetAmount, updatedRunTotal, journalEntry } =
       await this.prisma.$transaction(async (tx) => {
         const freshItem = await tx.payrollItem.findUnique({
           where: { id: item.id },
@@ -1657,6 +1917,7 @@ export class FinanceController {
             paidNetAmount: freshItem.netPayable,
             originalNetAmount: freshItem.netPayable,
             updatedRunTotal: freshItem.payrollRun.totalNetPay,
+            journalEntry: null,
           };
         }
 
@@ -1769,6 +2030,43 @@ export class FinanceController {
           data: { totalNetPay: newRunTotal },
         });
 
+        // Atomically post balanced Double-Entry GL Expense inside the same transaction
+        let createdJournal: { id: string; entryNumber: string } | null = null;
+        if (firstTime && effectiveNet.gt(0)) {
+          const branchTag = formatJournalBranchTag(empBranch?.code);
+          const entryNumber = `JE-${Date.now()}-${randomBytes(2).toString('hex').toUpperCase()}`;
+          createdJournal = await tx.journalEntry.create({
+            data: {
+              tenantId: req.user.tenantId,
+              companyId,
+              entryNumber,
+              entryDate: new Date(paidAtIso.slice(0, 10)),
+              description: `[EXPENSE] ${branchTag}Staff Salary Payout (For ${freshItem.payrollRun.periodMonth}) — ${emp?.fullName ?? 'Employee'} [${method}]${!effectiveNet.equals(originalNet) ? ` (Adjusted from ${originalNet.toFixed(2)})` : ''}`,
+              status: 'POSTED',
+              createdById: req.user.userId,
+              lines: {
+                create: [
+                  {
+                    accountId: salAcc.id,
+                    debit: effectiveNet,
+                    credit: new Prisma.Decimal(0),
+                    currency: 'BDT',
+                    exchangeRate: new Prisma.Decimal(1),
+                  },
+                  {
+                    accountId: cashAcc.id,
+                    debit: new Prisma.Decimal(0),
+                    credit: effectiveNet,
+                    currency: 'BDT',
+                    exchangeRate: new Prisma.Decimal(1),
+                  },
+                ],
+              },
+            },
+            select: { id: true, entryNumber: true },
+          });
+        }
+
         return {
           updated: { ...saved, payrollRun: updatedRun },
           wasFirstPayout: firstTime,
@@ -1776,58 +2074,22 @@ export class FinanceController {
           paidNetAmount: effectiveNet,
           originalNetAmount: originalNet,
           updatedRunTotal: newRunTotal,
+          journalEntry: createdJournal,
         };
       });
 
-    const emp = await this.prisma.employeeProfile.findUnique({
-      where: { id: item.employeeId },
-      select: { id: true, fullName: true, employeeCode: true, position: true, branchId: true },
-    });
-    const empBranch = emp?.branchId
-      ? await this.prisma.branch.findUnique({
-          where: { id: emp.branchId },
-          select: { code: true },
-        })
-      : null;
-
-    // Auto-post balanced Double-Entry GL Expense for first-time payout using actual paid amount
     const netAmt = Number(paidNetAmount ?? 0);
-    if (wasFirstPayout && netAmt > 0) {
-      const companyId = item.payrollRun.companyId;
-      const cashCode = `1010-${method.replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'CASH'}`;
-      const [cashAcc, salAcc] = await Promise.all([
-        this.prisma.account.upsert({
-          where: { companyId_code: { companyId, code: cashCode } },
-          update: {},
-          create: {
-            tenantId: req.user.tenantId,
-            companyId,
-            code: cashCode,
-            name: `${method} Account`,
-            type: 'ASSET',
-          },
-        }),
-        this.prisma.account.upsert({
-          where: { companyId_code: { companyId, code: '5000-SALARY' } },
-          update: {},
-          create: {
-            tenantId: req.user.tenantId,
-            companyId,
-            code: '5000-SALARY',
-            name: 'Staff Salary Payout',
-            type: 'EXPENSE',
-          },
-        }),
-      ]);
-      const branchTag = empBranch?.code ? ` [${empBranch.code}]` : '';
-      await this.financeService.postJournalEntry(req.user.tenantId, req.user.userId, {
-        companyId,
-        entryDate: paidAtIso.slice(0, 10),
-        description: `[EXPENSE]${branchTag} Staff Salary Payout (For ${item.payrollRun.periodMonth}) — ${emp?.fullName ?? 'Employee'} [${method}]${!paidNetAmount.equals(originalNetAmount) ? ` (Adjusted from ${originalNetAmount.toFixed(2)})` : ''}`,
-        lines: [
-          { accountId: salAcc.id, debit: netAmt.toFixed(2), credit: '0' },
-          { accountId: cashAcc.id, debit: '0', credit: netAmt.toFixed(2) },
-        ],
+    if (wasFirstPayout && journalEntry) {
+      await this.auditService.log({
+        tenantId: req.user.tenantId,
+        actorId: req.user.userId,
+        action: 'JOURNAL_POSTED',
+        entityType: 'JournalEntry',
+        entityId: journalEntry.id,
+        afterJson: {
+          entryNumber: journalEntry.entryNumber,
+          totalDebit: paidNetAmount.toFixed(4),
+        },
       });
     }
 
@@ -1858,24 +2120,19 @@ export class FinanceController {
     @Query('branchId') branchId?: string,
   ) {
     const scope = resolveResourceScope(req.user, 'commissions', branchId);
-    let ownEmpProfileId: string | undefined;
-    if (scope.ownUserIdOnly) {
-      const ep = await this.prisma.employeeProfile.findFirst({
-        where: { tenantId: req.user.tenantId, userId: scope.ownUserIdOnly },
-        select: { id: true },
-      });
-      ownEmpProfileId = ep?.id ?? scope.ownUserIdOnly;
-    }
+    const ownIds = scope.ownUserIdOnly
+      ? await resolveOwnStaffIds(this.prisma, req.user.tenantId, scope.ownUserIdOnly)
+      : undefined;
 
     const [list, employees, branches, branchContacts] = await Promise.all([
       this.prisma.commissionSnapshot.findMany({
         where: {
           tenantId: req.user.tenantId,
-          status: { not: 'VOIDED' },
+          status: { notIn: ['VOIDED', 'REVERSED'] },
           ...(scope.enforcedBranchId
             ? { serviceCase: { branchId: scope.enforcedBranchId } }
             : {}),
-          ...(ownEmpProfileId ? { beneficiaryId: ownEmpProfileId } : {}),
+          ...(ownIds ? { beneficiaryId: { in: ownIds } } : {}),
         },
         include: {
           serviceCase: {
@@ -1894,7 +2151,7 @@ export class FinanceController {
           },
         },
         orderBy: { createdAt: 'desc' },
-        take: 100,
+        take: 2000,
       }),
       this.prisma.employeeProfile.findMany({
         where: { tenantId: req.user.tenantId },
@@ -1966,14 +2223,17 @@ export class FinanceController {
           select: {
             caseCode: true,
             companyId: true,
+            branchId: true,
+            assignedStaffId: true,
             invoices: { where: { isCancelled: false }, select: { status: true } },
           },
         },
       },
     });
     if (!snap) throw new NotFoundException('Commission record not found');
-    if (snap.status === 'VOIDED') {
-      throw new BadRequestException('Cannot settle a voided commission.');
+    await this.assertCaseScope(req.user, 'commissions', snap.serviceCase);
+    if (snap.status === 'VOIDED' || snap.status === 'REVERSED') {
+      throw new BadRequestException('Cannot settle a voided or reversed commission.');
     }
     const scInvs = snap.serviceCase?.invoices ?? [];
     if (scInvs.length > 0 && scInvs.every((i) => i.status === 'REFUNDED')) {
@@ -1981,27 +2241,29 @@ export class FinanceController {
         'Cannot settle commission for a refunded service case.',
       );
     }
-    const settled = await this.prisma.commissionSnapshot.updateMany({
-      where: { id: snap.id, tenantId: req.user.tenantId, status: { notIn: ['SETTLED', 'VOIDED'] } },
-      data: { status: 'SETTLED' },
-    });
-    const updated =
-      (await this.prisma.commissionSnapshot.findUnique({ where: { id: snap.id } })) ?? snap;
 
-    // Auto-post balanced Double-Entry GL Expense when settling for the first time
     const amt = Number(snap.commissionAmt ?? 0);
-    if (settled.count === 1 && amt > 0 && snap.serviceCase?.companyId) {
+    const { code: cashCode, label: method } = normalizeCashAccountCode(body?.paymentMethod || 'CASH');
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: {
+        tenantId: req.user.tenantId,
+        OR: [{ id: snap.beneficiaryId }, { userId: snap.beneficiaryId }],
+      },
+      select: { fullName: true, employeeCode: true, branchId: true },
+    });
+    const resolvedBranchId = snap.serviceCase?.branchId ?? emp?.branchId ?? null;
+    const branchRow = resolvedBranchId
+      ? await this.prisma.branch.findUnique({
+          where: { id: resolvedBranchId },
+          select: { code: true },
+        })
+      : null;
+
+    let cashAcc: { id: string } | null = null;
+    let commAcc: { id: string } | null = null;
+    if (amt > 0 && snap.serviceCase?.companyId) {
       const companyId = snap.serviceCase.companyId;
-      const method = (body?.paymentMethod || 'CASH').trim().toUpperCase();
-      const cashCode = `1010-${method.replace(/[^A-Z0-9]/g, '').slice(0, 10) || 'CASH'}`;
-      const emp = await this.prisma.employeeProfile.findFirst({
-        where: {
-          tenantId: req.user.tenantId,
-          OR: [{ id: snap.beneficiaryId }, { userId: snap.beneficiaryId }],
-        },
-        select: { fullName: true, employeeCode: true },
-      });
-      const [cashAcc, commAcc] = await Promise.all([
+      [cashAcc, commAcc] = await Promise.all([
         this.prisma.account.upsert({
           where: { companyId_code: { companyId, code: cashCode } },
           update: {},
@@ -2012,6 +2274,7 @@ export class FinanceController {
             name: `${method} Account`,
             type: 'ASSET',
           },
+          select: { id: true },
         }),
         this.prisma.account.upsert({
           where: { companyId_code: { companyId, code: '5000-COMMISSION' } },
@@ -2023,16 +2286,73 @@ export class FinanceController {
             name: 'Staff Commission Payout',
             type: 'EXPENSE',
           },
+          select: { id: true },
         }),
       ]);
-      await this.financeService.postJournalEntry(req.user.tenantId, req.user.userId, {
-        companyId,
-        entryDate: new Date().toISOString().slice(0, 10),
-        description: `[EXPENSE] Commission Payout — ${emp?.fullName ?? 'Staff'} (${snap.serviceCase.caseCode})`,
-        lines: [
-          { accountId: commAcc.id, debit: amt.toFixed(2), credit: '0' },
-          { accountId: cashAcc.id, debit: '0', credit: amt.toFixed(2) },
-        ],
+    }
+
+    const { updated, journalEntry } = await this.prisma.$transaction(async (tx) => {
+      const settled = await tx.commissionSnapshot.updateMany({
+        where: {
+          id: snap.id,
+          tenantId: req.user.tenantId,
+          status: { notIn: ['SETTLED', 'VOIDED', 'REVERSED'] },
+        },
+        data: { status: 'SETTLED' },
+      });
+      const fresh =
+        (await tx.commissionSnapshot.findUnique({ where: { id: snap.id } })) ?? snap;
+
+      let createdJournal: { id: string; entryNumber: string } | null = null;
+      if (settled.count === 1 && amt > 0 && snap.serviceCase?.companyId && cashAcc && commAcc) {
+        const branchTag = formatJournalBranchTag(branchRow?.code);
+        const entryNumber = `JE-${Date.now()}-${randomBytes(2).toString('hex').toUpperCase()}`;
+        const decAmt = new Prisma.Decimal(amt.toFixed(2));
+        createdJournal = await tx.journalEntry.create({
+          data: {
+            tenantId: req.user.tenantId,
+            companyId: snap.serviceCase.companyId,
+            entryNumber,
+            entryDate: new Date(new Date().toISOString().slice(0, 10)),
+            description: `[EXPENSE] ${branchTag}Commission Payout — ${emp?.fullName ?? 'Staff'} (${snap.serviceCase.caseCode}) [${method}]`,
+            status: 'POSTED',
+            createdById: req.user.userId,
+            lines: {
+              create: [
+                {
+                  accountId: commAcc.id,
+                  debit: decAmt,
+                  credit: new Prisma.Decimal(0),
+                  currency: 'BDT',
+                  exchangeRate: new Prisma.Decimal(1),
+                },
+                {
+                  accountId: cashAcc.id,
+                  debit: new Prisma.Decimal(0),
+                  credit: decAmt,
+                  currency: 'BDT',
+                  exchangeRate: new Prisma.Decimal(1),
+                },
+              ],
+            },
+          },
+          select: { id: true, entryNumber: true },
+        });
+      }
+      return { updated: fresh, journalEntry: createdJournal };
+    });
+
+    if (journalEntry) {
+      await this.auditService.log({
+        tenantId: req.user.tenantId,
+        actorId: req.user.userId,
+        action: 'JOURNAL_POSTED',
+        entityType: 'JournalEntry',
+        entityId: journalEntry.id,
+        afterJson: {
+          entryNumber: journalEntry.entryNumber,
+          totalDebit: amt.toFixed(4),
+        },
       });
     }
     return updated;
@@ -2040,7 +2360,7 @@ export class FinanceController {
 
   @Post('commissions/split')
   @RequirePermission('commissions', PermissionAction.CREATE)
-  recordCommissionSplit(
+  async recordCommissionSplit(
     @Req() req: Request & { user: AuthenticatedUser },
     @Body()
     body: {
@@ -2055,6 +2375,12 @@ export class FinanceController {
       }>;
     },
   ) {
+    const sc = await this.prisma.serviceCase.findFirst({
+      where: { id: body.serviceCaseId, tenantId: req.user.tenantId },
+      select: { branchId: true, assignedStaffId: true },
+    });
+    if (!sc) throw new NotFoundException('Service case not found');
+    await this.assertCaseScope(req.user, 'commissions', sc);
     return this.financeService.recordCommissionSplit(
       req.user.tenantId,
       req.user.userId,
@@ -2067,10 +2393,15 @@ export class FinanceController {
   async listCreditNotes(@Req() req: Request & { user: AuthenticatedUser }) {
     const scope = resolveResourceScope(req.user, 'invoices');
     if (scope.ownUserIdOnly) {
+      const ownIds = await resolveOwnStaffIds(
+        this.prisma,
+        req.user.tenantId,
+        scope.ownUserIdOnly,
+      );
       const ownInvoices = await this.prisma.invoice.findMany({
         where: {
           tenantId: req.user.tenantId,
-          serviceCase: { assignedStaffId: scope.ownUserIdOnly },
+          serviceCase: { assignedStaffId: { in: ownIds } },
         },
         select: { id: true },
       });
@@ -2082,7 +2413,7 @@ export class FinanceController {
           ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
         },
         orderBy: { createdAt: 'desc' },
-        take: 100,
+        take: 200,
       });
     }
     return this.prisma.creditNote.findMany({
@@ -2091,7 +2422,7 @@ export class FinanceController {
         ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
       },
       orderBy: { createdAt: 'desc' },
-      take: 100,
+      take: 200,
     });
   }
 
@@ -2117,8 +2448,13 @@ export class FinanceController {
     }
     const invoice = await this.prisma.invoice.findFirst({
       where: { id, tenantId: req.user.tenantId },
+      include: { serviceCase: { select: { branchId: true, assignedStaffId: true } } },
     });
     if (!invoice) throw new NotFoundException('Invoice not found');
+    await this.assertCaseScope(req.user, 'invoices', {
+      branchId: invoice.branchId ?? invoice.serviceCase?.branchId,
+      assignedStaffId: invoice.serviceCase?.assignedStaffId,
+    });
     if (invoice.isCancelled || invoice.status === 'REFUNDED') {
       throw new BadRequestException(
         'This invoice is already refunded or cancelled.',
@@ -2126,7 +2462,7 @@ export class FinanceController {
     }
 
     const kind = body.kind ?? 'REFUND';
-    const method = (body.method || 'CASH').trim().toUpperCase();
+    const { code: cashCode, label: method } = normalizeCashAccountCode(body.method || 'CASH');
     const cnNum = `FF-CN-${new Date().getFullYear()}-${randomBytes(3).toString('hex').toUpperCase()}`;
 
     if (kind === 'REFUND' && amt.gt(invoice.paidAmount)) {
@@ -2140,10 +2476,10 @@ export class FinanceController {
       );
     }
 
-    const [refundAcc, cashAcc] = await Promise.all([
+    const [refundAcc, cashAcc, invBranch] = await Promise.all([
       this.prisma.account.upsert({
         where: { companyId_code: { companyId: invoice.companyId, code: '4900-REFUNDS' } },
-        update: {},
+        update: { type: 'REVENUE' },
         create: {
           tenantId: req.user.tenantId,
           companyId: invoice.companyId,
@@ -2154,16 +2490,22 @@ export class FinanceController {
         },
       }),
       this.prisma.account.upsert({
-        where: { companyId_code: { companyId: invoice.companyId, code: `1010-${method.slice(0, 8) || 'CASH'}` } },
+        where: { companyId_code: { companyId: invoice.companyId, code: cashCode } },
         update: {},
         create: {
           tenantId: req.user.tenantId,
           companyId: invoice.companyId,
-          code: `1010-${method.slice(0, 8) || 'CASH'}`,
+          code: cashCode,
           name: `${method} Account`,
           type: 'ASSET',
         },
       }),
+      invoice.branchId
+        ? this.prisma.branch.findUnique({
+            where: { id: invoice.branchId },
+            select: { code: true },
+          })
+        : Promise.resolve(null),
     ]);
     // A cash refund reduces cash; a credit note/adjustment reduces the receivable instead.
     const creditAcc =
@@ -2261,45 +2603,25 @@ export class FinanceController {
       });
 
       if (invoice.serviceCaseId) {
-        const sc = await tx.serviceCase.findUnique({
-          where: { id: invoice.serviceCaseId },
-          select: { id: true, supplierCost: true },
-        });
-        if (sc) {
-          if (kind === 'REFUND') {
-            if (invoice.invoiceType === 'MAIN') {
-              await tx.serviceCase.update({
-                where: { id: sc.id },
-                data: { advancePayment: nextPaid },
-              });
-            }
-            if (nextStatus === 'REFUNDED') {
-              await tx.commissionSnapshot.updateMany({
-                where: {
-                  tenantId: req.user.tenantId,
-                  serviceCaseId: sc.id,
-                  status: { not: 'SETTLED' },
-                },
-                data: { status: 'VOIDED' },
-              });
-            }
-          } else if (invoice.invoiceType === 'MAIN') {
-            // Tax is collected on behalf of the government, so exclude tax from sales revenue/profit.
-            const preTaxNet = Prisma.Decimal.max(
-              new Prisma.Decimal(0),
-              nextTotal.sub(freshInvoice.taxAmount),
-            );
-            await tx.serviceCase.update({
-              where: { id: sc.id },
-              data: {
-                sellingPrice: preTaxNet,
-                profitAmount: preTaxNet.sub(sc.supplierCost),
+        if (kind === 'REFUND') {
+          await this.syncServiceCaseFromInvoices(tx, req.user.tenantId, invoice.serviceCaseId);
+          if (nextStatus === 'REFUNDED') {
+            await tx.commissionSnapshot.updateMany({
+              where: {
+                tenantId: req.user.tenantId,
+                serviceCaseId: invoice.serviceCaseId,
+                status: { not: 'SETTLED' },
               },
+              data: { status: 'VOIDED' },
             });
           }
+        } else {
+          // Charge adjustment / credit note directly reduces active invoice total & ServiceCase sellingPrice
+          await this.syncServiceCaseFromInvoices(tx, req.user.tenantId, invoice.serviceCaseId);
         }
       }
 
+      const branchTag = formatJournalBranchTag(invBranch?.code);
       const entryNumber = `JE-${Date.now()}-${randomBytes(2).toString('hex').toUpperCase()}`;
       const journalEntry = await tx.journalEntry.create({
         data: {
@@ -2307,7 +2629,7 @@ export class FinanceController {
           companyId: freshInvoice.companyId,
           entryNumber,
           entryDate: new Date(new Date().toISOString().slice(0, 10)),
-          description: `[${kind}] ${cnNum} on ${freshInvoice.invoiceNumber} — ${body.reason.trim()}`,
+          description: `[${kind}] ${branchTag}${cnNum} on ${freshInvoice.invoiceNumber} — ${body.reason.trim()}`,
           status: 'POSTED',
           createdById: req.user.userId,
           lines: {
@@ -2368,6 +2690,9 @@ export class FinanceController {
     @Query('dateTo') dateTo?: string,
   ) {
     const scope = resolveResourceScope(req.user, 'accounting', branchId);
+    const ownIds = scope.ownUserIdOnly
+      ? await resolveOwnStaffIds(this.prisma, req.user.tenantId, scope.ownUserIdOnly)
+      : undefined;
     const dateFilter =
       dateFrom || dateTo
         ? {
@@ -2376,13 +2701,10 @@ export class FinanceController {
           }
         : undefined;
 
-    const [branches, cases, invoices, payments, rawCreditNotes, cancelledInvoices, journals, commissions] =
+    const [allTenantBranches, cases, invoices, payments, rawCreditNotes, cancelledInvoices, allJournals, commissions] =
       await Promise.all([
         this.prisma.branch.findMany({
-          where: {
-            tenantId: req.user.tenantId,
-            ...(scope.enforcedBranchId ? { id: scope.enforcedBranchId } : {}),
-          },
+          where: { tenantId: req.user.tenantId },
         }),
         this.prisma.serviceCase.findMany({
           where: {
@@ -2391,7 +2713,7 @@ export class FinanceController {
             // for refunded cases so refunds are deducted once as contra-revenue.
             status: { notIn: ['CANCELLED'] },
             ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-            ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
+            ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
             ...(dateFilter ? { createdAt: dateFilter } : {}),
           },
         }),
@@ -2401,9 +2723,7 @@ export class FinanceController {
             isCancelled: false,
             status: { not: 'REFUNDED' },
             ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-            ...(scope.ownUserIdOnly
-              ? { serviceCase: { assignedStaffId: scope.ownUserIdOnly } }
-              : {}),
+            ...(ownIds ? { serviceCase: { assignedStaffId: { in: ownIds } } } : {}),
             ...(dateFilter ? { createdAt: dateFilter } : {}),
           },
         }),
@@ -2415,19 +2735,17 @@ export class FinanceController {
               // Keep payments from REFUNDED invoices so cash refunds subtract once
               // below (avoiding negative method totals and fake unlogged collections).
               ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-              ...(scope.ownUserIdOnly
-                ? { serviceCase: { assignedStaffId: scope.ownUserIdOnly } }
-                : {}),
+              ...(ownIds ? { serviceCase: { assignedStaffId: { in: ownIds } } } : {}),
             },
             ...(dateFilter ? { receivedAt: dateFilter } : {}),
           },
         }),
-        scope.ownUserIdOnly
+        ownIds
           ? this.prisma.invoice
               .findMany({
                 where: {
                   tenantId: req.user.tenantId,
-                  serviceCase: { assignedStaffId: scope.ownUserIdOnly },
+                  serviceCase: { assignedStaffId: { in: ownIds } },
                 },
                 select: { id: true },
               })
@@ -2474,11 +2792,11 @@ export class FinanceController {
             OR: [
               {
                 status: 'SETTLED',
-                ...(scope.enforcedBranchId || scope.ownUserIdOnly
+                ...(scope.enforcedBranchId || ownIds
                   ? {
                       serviceCase: {
                         ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-                        ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
+                        ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
                       },
                     }
                   : {}),
@@ -2494,7 +2812,7 @@ export class FinanceController {
                     },
                   },
                   ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-                  ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
+                  ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
                 },
               },
             ],
@@ -2502,6 +2820,23 @@ export class FinanceController {
           include: { serviceCase: { select: { branchId: true } } },
         }),
       ]);
+
+    const branches = scope.enforcedBranchId
+      ? allTenantBranches.filter((b) => b.id === scope.enforcedBranchId)
+      : allTenantBranches;
+    const knownBranchCodes = new Set(
+      allTenantBranches.map((b) => String(b.code || '').trim().toUpperCase()).filter(Boolean),
+    );
+    const targetBranchCode = scope.enforcedBranchId
+      ? allTenantBranches.find((b) => b.id === scope.enforcedBranchId)?.code ?? null
+      : null;
+    const journals = scope.enforcedBranchId
+      ? targetBranchCode
+        ? allJournals.filter((j) =>
+            matchesJournalBranch(j.description, targetBranchCode, knownBranchCodes),
+          )
+        : []
+      : allJournals;
 
     // Exclude credit notes/refunds belonging to CANCELLED cases (whose revenue is excluded).
     const cancelledInvoiceIds = new Set(cancelledInvoices.map((i) => i.id));

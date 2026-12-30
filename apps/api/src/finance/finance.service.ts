@@ -8,6 +8,7 @@ import { Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
 import { AuditService } from '../audit/audit.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { validateBinaryFileSignature } from '../rbac/scope.util';
 
 export interface JournalLineInput {
   accountId: string;
@@ -379,7 +380,15 @@ export class FinanceService {
 
     const total = invoice.totalAmount;
     const paid = invoice.paidAmount;
-    const due = total.sub(paid);
+    const isCancelled = invoice.isCancelled || invoice.status === 'CANCELLED';
+    const isRefunded = invoice.status === 'REFUNDED';
+    const authenticityStatus: 'VALID' | 'CANCELLED' | 'REFUNDED' = isCancelled
+      ? 'CANCELLED'
+      : isRefunded
+        ? 'REFUNDED'
+        : 'VALID';
+    const rawDue = total.sub(paid);
+    const due = isCancelled || isRefunded || rawDue.lt(0) ? new Prisma.Decimal(0) : rawDue;
     const fullName = invoice.serviceCase?.customer?.fullName ?? 'Valued Customer';
     const maskedCustomerName = fullName
       .split(' ')
@@ -401,7 +410,7 @@ export class FinanceService {
         afterJson: {
           source: 'PUBLIC_QR_SCANNER',
           invoiceNumber: invoice.invoiceNumber,
-          authenticityStatus: invoice.isCancelled ? 'CANCELLED' : 'VALID',
+          authenticityStatus,
         },
       });
     } catch {
@@ -420,11 +429,11 @@ export class FinanceService {
       null;
 
     return {
-      authenticityStatus: invoice.isCancelled ? 'CANCELLED' : 'VALID',
+      authenticityStatus,
       invoiceNumber: invoice.invoiceNumber,
       invoiceType: invoice.invoiceType,
       status: invoice.status,
-      isCancelled: invoice.isCancelled,
+      isCancelled,
       issuedAt: invoice.issuedAt,
       branchName: branch?.name ?? 'Fly Foreign',
       customerCode: invoice.serviceCase?.customer?.customerCode ?? null,
@@ -435,7 +444,7 @@ export class FinanceService {
       currency: invoice.currency,
       totalAmount: total.toFixed(2),
       paidAmount: paid.toFixed(2),
-      dueAmount: (due.lt(0) ? new Prisma.Decimal(0) : due).toFixed(2),
+      dueAmount: due.toFixed(2),
       verifiedAt: new Date().toISOString(),
     };
   }
@@ -575,11 +584,13 @@ export class FinanceService {
     const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
     const dir = path.resolve(baseDir, 'uploads', 'payment-slips', tenantId);
     fs.mkdirSync(dir, { recursive: true });
-    const ext = match[1].includes('pdf')
-      ? 'pdf'
-      : match[1].includes('png')
-        ? 'png'
-        : 'jpg';
+    const { detectedExt } = validateBinaryFileSignature(
+      buf,
+      `slip.${match[1].includes('pdf') ? 'pdf' : match[1].includes('png') ? 'png' : match[1].includes('webp') ? 'webp' : 'jpg'}`,
+      match[1],
+      'PDF,JPG,JPEG,PNG,WEBP',
+    );
+    const ext = detectedExt.toLowerCase();
     const fname = `${invoice.invoiceNumber}-${Date.now()}.${ext}`;
     fs.writeFileSync(path.join(dir, fname), buf);
 
@@ -647,19 +658,21 @@ export class FinanceService {
       throw new BadRequestException('Receipt file must be 10 MB or smaller.');
     }
 
+    const { detectedMime, detectedExt } = validateBinaryFileSignature(
+      buf,
+      originalFileName || `receipt.${mimeType.includes('pdf') ? 'pdf' : 'jpg'}`,
+      mimeType,
+      'PDF,JPG,JPEG,PNG,WEBP',
+    );
+
     const fs = await import('fs');
     const path = await import('path');
     const baseDir = process.env.VERCEL ? '/tmp' : process.cwd();
     const dir = path.resolve(baseDir, 'uploads', 'journal-receipts', tenantId);
     fs.mkdirSync(dir, { recursive: true });
 
-    const ext = mimeType.includes('pdf')
-      ? 'pdf'
-      : mimeType.includes('png')
-        ? 'png'
-        : mimeType.includes('webp')
-          ? 'webp'
-          : 'jpg';
+    const ext = detectedExt.toLowerCase();
+    const verifiedMime = detectedMime;
     const safePrefix = (entryNumber || 'JE').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || 'JE';
     const storageFileName = `${safePrefix}-${Date.now()}.${ext}`;
     const fullPath = path.join(dir, storageFileName);
@@ -691,7 +704,7 @@ export class FinanceService {
         ownerId: entryId,
         documentType: 'RECEIPT',
         fileName: safeDisplayName,
-        mimeType,
+        mimeType: verifiedMime,
         fileSizeBytes: buf.length,
         storageKey,
         uploadedById: actorId,

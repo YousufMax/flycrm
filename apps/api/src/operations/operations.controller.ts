@@ -16,6 +16,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { PermissionAction } from '@fly-foreign/shared';
 import { Prisma } from '@prisma/client';
 import { randomBytes } from 'crypto';
@@ -29,7 +30,11 @@ import { getBranchContactMap } from '../organization/branch-contact.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
-import { resolveResourceScope } from '../rbac/scope.util';
+import {
+  resolveResourceScope,
+  validateBinaryFileSignature,
+} from '../rbac/scope.util';
+import { RecordPassportCustodyDto } from './dto/record-passport-custody.dto';
 import { OperationsService } from './operations.service';
 
 @ApiTags('CRM & Travel Operations')
@@ -41,6 +46,62 @@ export class OperationsController {
     private readonly opsService: OperationsService,
     private readonly prisma: PrismaService,
   ) {}
+
+  private async resolveOwnIds(tenantId: string, userId: string): Promise<string[]> {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { tenantId, userId },
+      select: { id: true },
+    });
+    return Array.from(new Set([userId, ...(emp ? [emp.id] : [])]));
+  }
+
+  private async assertLeadScope(
+    user: AuthenticatedUser,
+    lead: { branchId: string; assignedToId?: string | null },
+  ) {
+    const scope = resolveResourceScope(user, 'crm');
+    if (scope.enforcedBranchId && lead.branchId !== scope.enforcedBranchId) {
+      throw new ForbiddenException('Access denied: this lead belongs to a different branch.');
+    }
+    if (scope.ownUserIdOnly) {
+      const ownIds = await this.resolveOwnIds(user.tenantId, scope.ownUserIdOnly);
+      if (!lead.assignedToId || !ownIds.includes(lead.assignedToId)) {
+        throw new ForbiddenException('Access denied: you are not assigned to this lead.');
+      }
+    }
+  }
+
+  private async assertCaseScope(
+    user: AuthenticatedUser,
+    serviceCase: {
+      branchId: string;
+      assignedStaffId?: string | null;
+      assignedAgentId?: string | null;
+    },
+    resource: 'travel_ops' | 'crm' = 'travel_ops',
+  ) {
+    const scope = resolveResourceScope(user, resource);
+    if (
+      scope.enforcedBranchId &&
+      serviceCase.branchId &&
+      serviceCase.branchId !== scope.enforcedBranchId
+    ) {
+      throw new ForbiddenException(
+        'Access denied: this application belongs to a different branch.',
+      );
+    }
+    if (scope.ownUserIdOnly) {
+      const ownIds = await this.resolveOwnIds(user.tenantId, scope.ownUserIdOnly);
+      const isAssigned =
+        (serviceCase.assignedStaffId && ownIds.includes(serviceCase.assignedStaffId)) ||
+        (serviceCase.assignedAgentId && ownIds.includes(serviceCase.assignedAgentId));
+      if (!isAssigned) {
+        throw new ForbiddenException(
+          'Access denied: you are not assigned to this application.',
+        );
+      }
+    }
+  }
 
   @Get('relationships')
   @RequirePermission('crm', PermissionAction.VIEW)
@@ -111,6 +172,7 @@ export class OperationsController {
       req.user.tenantId,
       req.user.userId,
       body,
+      req.user,
     );
   }
 
@@ -120,26 +182,60 @@ export class OperationsController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('code') code: string,
   ) {
-    return this.opsService.findCustomerByBarcode(req.user.tenantId, code);
+    return this.opsService.findCustomerByBarcode(req.user.tenantId, code, req.user);
   }
 
   @Get('customers')
   @RequirePermission('crm', PermissionAction.VIEW)
-  async listCustomers(@Req() req: Request & { user: AuthenticatedUser }) {
-    const scope = resolveResourceScope(req.user, 'crm');
-    let ownIds: string[] | undefined;
-    if (scope.ownUserIdOnly) {
-      const emp = await this.prisma.employeeProfile.findFirst({
-        where: { tenantId: req.user.tenantId, userId: scope.ownUserIdOnly },
-        select: { id: true },
+  async listCustomers(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Query('branchId') branchId?: string,
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+  ) {
+    const scope = resolveResourceScope(req.user, 'crm', branchId);
+    const ownIds = scope.ownUserIdOnly
+      ? await this.resolveOwnIds(req.user.tenantId, scope.ownUserIdOnly)
+      : undefined;
+    const andClauses: Prisma.CustomerWhereInput[] = [];
+    if (scope.enforcedBranchId) {
+      andClauses.push({
+        OR: [
+          { assignedBranchId: scope.enforcedBranchId },
+          { serviceCases: { some: { branchId: scope.enforcedBranchId } } },
+        ],
       });
-      ownIds = [scope.ownUserIdOnly, ...(emp ? [emp.id] : [])];
+    }
+    if (dateFrom || dateTo) {
+      andClauses.push({
+        createdAt: {
+          ...(dateFrom ? { gte: new Date(dateFrom) } : {}),
+          ...(dateTo ? { lte: new Date(`${dateTo}T23:59:59.999Z`) } : {}),
+        },
+      });
+    }
+    if (ownIds) {
+      andClauses.push({
+        OR: [
+          { assignedEmployeeId: { in: ownIds } },
+          {
+            serviceCases: {
+              some: {
+                OR: [
+                  { assignedStaffId: { in: ownIds } },
+                  { assignedAgentId: { in: ownIds } },
+                ],
+              },
+            },
+          },
+        ],
+      });
     }
     return this.prisma.customer.findMany({
       where: {
         tenantId: req.user.tenantId,
-        ...(scope.enforcedBranchId ? { assignedBranchId: scope.enforcedBranchId } : {}),
-        ...(ownIds ? { assignedEmployeeId: { in: ownIds } } : {}),
+        status: { not: 'MERGED_ARCHIVED' },
+        ...(andClauses.length > 0 ? { AND: andClauses } : {}),
       },
       include: {
         _count: { select: { serviceCases: true, applicants: true } },
@@ -195,6 +291,7 @@ export class OperationsController {
       req.user.userId,
       id,
       body.dataUrl,
+      req.user,
     );
   }
 
@@ -274,7 +371,8 @@ export class OperationsController {
       presentAddress?: string;
       permanentAddress?: string;
       internalNotes?: string;
-      assignedEmployeeId?: string;
+      assignedBranchId?: string | null;
+      assignedEmployeeId?: string | null;
     },
   ) {
     return this.opsService.updateCustomer(
@@ -282,6 +380,7 @@ export class OperationsController {
       req.user.userId,
       id,
       body,
+      req.user,
     );
   }
 
@@ -297,6 +396,7 @@ export class OperationsController {
       req.user.userId,
       id,
       body.status ?? 'ARCHIVED',
+      req.user,
     );
   }
 
@@ -335,6 +435,7 @@ export class OperationsController {
       presentAddress?: string;
       permanentAddress?: string;
       internalNotes?: string;
+      assignedBranchId?: string;
       assignedEmployeeId?: string;
       forceCreate?: boolean;
       applicationMode?: 'SINGLE' | 'MULTIPLE';
@@ -382,6 +483,7 @@ export class OperationsController {
       req.user.tenantId,
       req.user.userId,
       body,
+      req.user,
     );
   }
 
@@ -466,82 +568,97 @@ export class OperationsController {
   @RequirePermission('crm', PermissionAction.VIEW)
   async listLeads(@Req() req: Request & { user: AuthenticatedUser }) {
     const scope = resolveResourceScope(req.user, 'crm');
-    let ownIds: string[] | undefined;
-    if (scope.ownUserIdOnly) {
-      const emp = await this.prisma.employeeProfile.findFirst({
-        where: { tenantId: req.user.tenantId, userId: scope.ownUserIdOnly },
-        select: { id: true },
-      });
-      ownIds = [scope.ownUserIdOnly, ...(emp ? [emp.id] : [])];
-    }
-    const [leads, leadDocs] = await Promise.all([
-      this.prisma.lead.findMany({
-        where: {
-          tenantId: req.user.tenantId,
-          ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-          ...(ownIds ? { assignedToId: { in: ownIds } } : {}),
-        },
-        include: {
-          customer: {
-            select: {
-              id: true,
-              customerCode: true,
-              fullName: true,
-              photoUrl: true,
-            },
+    const ownIds = scope.ownUserIdOnly
+      ? await this.resolveOwnIds(req.user.tenantId, scope.ownUserIdOnly)
+      : undefined;
+
+    const leads = await this.prisma.lead.findMany({
+      where: {
+        tenantId: req.user.tenantId,
+        ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+        ...(ownIds ? { assignedToId: { in: ownIds } } : {}),
+      },
+      include: {
+        customer: {
+          select: {
+            id: true,
+            customerCode: true,
+            fullName: true,
+            photoUrl: true,
           },
         },
-        orderBy: { createdAt: 'desc' },
-        take: 200,
-      }),
-      this.prisma.documentRecord.findMany({
-        where: {
-          tenantId: req.user.tenantId,
-          ownerType: 'LEAD',
-          isTrashed: false,
-          isCurrentVersion: true,
-        },
-        select: {
-          id: true,
-          ownerId: true,
-          documentType: true,
-          fileName: true,
-          mimeType: true,
-          fileSizeBytes: true,
-          createdAt: true,
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
-    ]);
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 500,
+    });
 
+    const leadIds = leads.map((l) => l.id);
+    const branchIds = Array.from(new Set(leads.map((l) => l.branchId).filter(Boolean)));
+    const assignedIds = Array.from(
+      new Set(leads.map((l) => l.assignedToId).filter((x): x is string => Boolean(x))),
+    );
     const converterIds = Array.from(
       new Set(leads.map((l) => l.convertedById).filter((x): x is string => Boolean(x))),
     );
-    const [converters, converterProfiles] = converterIds.length
-      ? await Promise.all([
-          this.prisma.user.findMany({
-            where: { id: { in: converterIds } },
+    const lookupUserOrEmpIds = Array.from(new Set([...assignedIds, ...converterIds]));
+
+    const [leadDocs, branches, users, empProfiles] = await Promise.all([
+      leadIds.length > 0
+        ? this.prisma.documentRecord.findMany({
+            where: {
+              tenantId: req.user.tenantId,
+              ownerType: 'LEAD',
+              ownerId: { in: leadIds },
+              isTrashed: false,
+              isCurrentVersion: true,
+            },
             select: {
               id: true,
-              username: true,
-              email: true,
+              ownerId: true,
+              documentType: true,
+              fileName: true,
+              mimeType: true,
+              fileSizeBytes: true,
+              createdAt: true,
             },
-          }),
-          this.prisma.employeeProfile.findMany({
-            where: { userId: { in: converterIds } },
-            select: { userId: true, fullName: true },
-          }),
-        ])
-      : [[], []];
-    const profileNameMap = new Map(
-      converterProfiles.filter((p) => p.userId).map((p) => [p.userId!, p.fullName]),
-    );
-    const converterMap = new Map(
-      converters.map((u) => [
-        u.id,
-        profileNameMap.get(u.id) || u.username || u.email,
-      ]),
-    );
+            orderBy: { createdAt: 'desc' },
+          })
+        : Promise.resolve([]),
+      branchIds.length > 0
+        ? this.prisma.branch.findMany({
+            where: { tenantId: req.user.tenantId, id: { in: branchIds } },
+            select: { id: true, name: true, code: true },
+          })
+        : Promise.resolve([]),
+      lookupUserOrEmpIds.length > 0
+        ? this.prisma.user.findMany({
+            where: { id: { in: lookupUserOrEmpIds } },
+            select: { id: true, username: true, email: true },
+          })
+        : Promise.resolve([]),
+      lookupUserOrEmpIds.length > 0
+        ? this.prisma.employeeProfile.findMany({
+            where: {
+              tenantId: req.user.tenantId,
+              OR: [
+                { id: { in: lookupUserOrEmpIds } },
+                { userId: { in: lookupUserOrEmpIds } },
+              ],
+            },
+            select: { id: true, userId: true, fullName: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const nameMap = new Map<string, string>();
+    for (const u of users) {
+      nameMap.set(u.id, u.username || u.email);
+    }
+    for (const ep of empProfiles) {
+      nameMap.set(ep.id, ep.fullName);
+      if (ep.userId) nameMap.set(ep.userId, ep.fullName);
+    }
+    const branchMap = new Map(branches.map((b) => [b.id, b]));
 
     const docMap = new Map<string, typeof leadDocs>();
     for (const d of leadDocs) {
@@ -550,11 +667,17 @@ export class OperationsController {
       docMap.set(d.ownerId, arr);
     }
 
-    return leads.map((l) => ({
-      ...l,
-      convertedByName: l.convertedById ? converterMap.get(l.convertedById) ?? null : null,
-      documents: docMap.get(l.id) ?? [],
-    }));
+    return leads.map((l) => {
+      const br = branchMap.get(l.branchId);
+      return {
+        ...l,
+        branchName: br?.name ?? null,
+        branchCode: br?.code ?? null,
+        assignedToName: l.assignedToId ? nameMap.get(l.assignedToId) ?? null : null,
+        convertedByName: l.convertedById ? nameMap.get(l.convertedById) ?? null : null,
+        documents: docMap.get(l.id) ?? [],
+      };
+    });
   }
 
   @Get('leads/:id')
@@ -572,6 +695,7 @@ export class OperationsController {
       },
     });
     if (!lead) throw new NotFoundException('Lead not found');
+    await this.assertLeadScope(req.user, lead);
     const docs = await this.prisma.documentRecord.findMany({
       where: {
         tenantId: req.user.tenantId,
@@ -604,23 +728,42 @@ export class OperationsController {
       where: { id, tenantId: req.user.tenantId },
     });
     if (!lead) throw new NotFoundException('Lead not found');
+    await this.assertLeadScope(req.user, lead);
     const match = /^data:(image\/(?:png|jpeg|jpg|webp));base64,(.+)$/i.exec(
       String(body.dataUrl || '').trim(),
     );
     if (!match) {
       throw new BadRequestException('Invalid image format. Use PNG, JPG, or WEBP.');
     }
-    const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
-    const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+    const claimedMime =
+      match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
     const buffer = Buffer.from(match[2], 'base64');
     if (buffer.length > 4 * 1024 * 1024) {
       throw new BadRequestException('Lead photo must be smaller than 4 MB.');
     }
+    const { detectedMime } = validateBinaryFileSignature(
+      buffer,
+      'lead-photo.jpg',
+      claimedMime,
+      'JPG,JPEG,PNG,WEBP',
+    );
+    const mimeType = detectedMime;
+    const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
     const dir = path.join(process.cwd(), 'uploads', 'lead-photos');
     fs.mkdirSync(dir, { recursive: true });
     const fileName = `lead_${lead.id}_${Date.now()}.${ext}`;
     const fullPath = path.join(dir, fileName);
     fs.writeFileSync(fullPath, buffer);
+    if (lead.photoStorageKey) {
+      const oldPath = path.join(dir, path.basename(lead.photoStorageKey));
+      if (fs.existsSync(oldPath)) {
+        try {
+          fs.unlinkSync(oldPath);
+        } catch {
+          // ignore cleanup error
+        }
+      }
+    }
     const photoUrl = `/api/v1/operations/leads/${lead.id}/photo`;
     await this.prisma.lead.update({
       where: { id: lead.id },
@@ -643,17 +786,19 @@ export class OperationsController {
   ) {
     const lead = await this.prisma.lead.findFirst({
       where: { id, tenantId: req.user.tenantId },
-      select: { photoStorageKey: true, photoMimeType: true },
+      select: { branchId: true, assignedToId: true, photoStorageKey: true, photoMimeType: true },
     });
     if (!lead?.photoStorageKey) {
       throw new NotFoundException('Lead photo not found');
     }
+    await this.assertLeadScope(req.user, lead);
     const safeName = path.basename(lead.photoStorageKey);
     const filePath = path.join(process.cwd(), 'uploads', 'lead-photos', safeName);
     if (!fs.existsSync(filePath)) {
       throw new NotFoundException('Lead photo file missing');
     }
     res.setHeader('Content-Type', lead.photoMimeType || 'image/jpeg');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     return res.sendFile(filePath);
@@ -670,6 +815,7 @@ export class OperationsController {
       where: { id, tenantId: req.user.tenantId },
     });
     if (!lead) throw new NotFoundException('Lead not found');
+    await this.assertLeadScope(req.user, lead);
     const docName = String(body.documentName || '').trim();
     if (!docName) {
       throw new BadRequestException('Document name is required.');
@@ -678,13 +824,20 @@ export class OperationsController {
     if (!match) {
       throw new BadRequestException('Invalid file data.');
     }
-    const mimeType = match[1];
+    const claimedMime = match[1].toLowerCase();
     const buffer = Buffer.from(match[2], 'base64');
     if (buffer.length > 5 * 1024 * 1024) {
       throw new BadRequestException('File size must be under 5 MB.');
     }
-    fs.mkdirSync(DOCUMENTS_UPLOAD_ROOT, { recursive: true });
     const safeFile = String(body.fileName || 'file').replace(/[^a-zA-Z0-9._-]/g, '_');
+    // Enforce binary magic-byte validation to block HTML/SVG/JS Stored XSS uploads
+    const { detectedMime } = validateBinaryFileSignature(
+      buffer,
+      safeFile,
+      claimedMime,
+      'PDF,JPG,JPEG,PNG,WEBP',
+    );
+    fs.mkdirSync(DOCUMENTS_UPLOAD_ROOT, { recursive: true });
     const storageKey = `${Date.now()}_${randomBytes(3).toString('hex')}_${safeFile}`;
     fs.writeFileSync(path.join(DOCUMENTS_UPLOAD_ROOT, storageKey), buffer);
 
@@ -696,7 +849,7 @@ export class OperationsController {
         ownerId: lead.id,
         documentType: docName.slice(0, 180),
         fileName: safeFile.slice(0, 240),
-        mimeType,
+        mimeType: detectedMime,
         fileSizeBytes: buffer.length,
         storageKey,
         uploadedById: req.user.userId,
@@ -720,6 +873,14 @@ export class OperationsController {
     @Param('docId') docId: string,
     @Res() res: Response,
   ) {
+    const lead = await this.prisma.lead.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      select: { id: true, branchId: true, assignedToId: true },
+    });
+    if (!lead) {
+      throw new NotFoundException('Lead not found');
+    }
+    await this.assertLeadScope(req.user, lead);
     const doc = await this.prisma.documentRecord.findFirst({
       where: {
         id: docId,
@@ -738,11 +899,23 @@ export class OperationsController {
     if (!fs.existsSync(fullPath)) {
       throw new NotFoundException('Document file missing on disk');
     }
-    res.setHeader('Content-Type', doc.mimeType || 'application/octet-stream');
+    const safeInlineMimes = new Set([
+      'application/pdf',
+      'image/jpeg',
+      'image/png',
+      'image/webp',
+    ]);
+    const cleanMime = (doc.mimeType || '').toLowerCase();
+    const disposition = safeInlineMimes.has(cleanMime) ? 'inline' : 'attachment';
+    res.setHeader(
+      'Content-Type',
+      safeInlineMimes.has(cleanMime) ? cleanMime : 'application/octet-stream',
+    );
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="${doc.fileName.replace(/["\r\n]/g, '')}"`,
+      `${disposition}; filename="${doc.fileName.replace(/["\r\n]/g, '')}"`,
     );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
     return res.sendFile(fullPath);
@@ -769,7 +942,25 @@ export class OperationsController {
       lostReason?: string;
     },
   ) {
-    const scope = resolveResourceScope(req.user, 'crm');
+    const cleanName = String(body.fullName ?? '').trim();
+    const rawPhone = String(body.phone ?? '').trim();
+    const cleanPhone = rawPhone.replace(/\D/g, '') || rawPhone;
+    if (!cleanName) {
+      throw new BadRequestException('Lead full name is required.');
+    }
+    if (!cleanPhone) {
+      throw new BadRequestException('Lead phone number is required.');
+    }
+    let parsedFollowUp: Date | undefined;
+    if (body.followUpAt && String(body.followUpAt).trim()) {
+      const dt = new Date(body.followUpAt);
+      if (Number.isNaN(dt.getTime())) {
+        throw new BadRequestException('Invalid follow-up date.');
+      }
+      parsedFollowUp = dt;
+    }
+
+    const scope = resolveResourceScope(req.user, 'crm', body.branchId);
     const ownEmp = await this.prisma.employeeProfile.findFirst({
       where: { tenantId: req.user.tenantId, userId: req.user.userId },
       select: { id: true, companyId: true, branchId: true },
@@ -777,6 +968,20 @@ export class OperationsController {
 
     let companyId = body.companyId ?? ownEmp?.companyId;
     let branchId = scope.enforcedBranchId ?? body.branchId ?? ownEmp?.branchId;
+    if (branchId) {
+      const validBr = await this.prisma.branch.findFirst({
+        where: { id: branchId, tenantId: req.user.tenantId, deletedAt: null },
+        select: { id: true, companyId: true },
+      });
+      if (!validBr) {
+        if (body.branchId && !scope.enforcedBranchId) {
+          throw new BadRequestException('Selected branch does not exist or is archived.');
+        }
+        branchId = undefined;
+      } else {
+        companyId = companyId ?? validBr.companyId;
+      }
+    }
     if (!companyId || !branchId) {
       const branch = await this.prisma.branch.findFirst({
         where: { tenantId: req.user.tenantId, deletedAt: null },
@@ -786,18 +991,18 @@ export class OperationsController {
       companyId = companyId ?? branch.companyId;
       branchId = branchId ?? branch.id;
     }
-    const cleanPhone = (body.phone ?? '').replace(/\D/g, '') || body.phone.trim();
+
     const cleanWhatsapp = body.whatsappNumber
-      ? body.whatsappNumber.replace(/\D/g, '') || undefined
+      ? String(body.whatsappNumber).replace(/\D/g, '') || undefined
       : undefined;
     return this.prisma.lead.create({
       data: {
         tenantId: req.user.tenantId,
         companyId,
         branchId,
-        assignedToId: ownEmp?.id ?? req.user.userId,
-        source: body.source || 'WALK_IN',
-        fullName: body.fullName.trim(),
+        assignedToId: ownEmp?.id ?? null,
+        source: (body.source || 'Walk-In').trim(),
+        fullName: cleanName,
         phone: cleanPhone,
         whatsappNumber: cleanWhatsapp,
         email: body.email?.trim() || undefined,
@@ -806,9 +1011,9 @@ export class OperationsController {
             ? body.profession.trim()
             : undefined,
         nationality: body.nationality?.trim() || undefined,
-        serviceInterest: body.serviceInterest || 'TOURIST_VISA',
-        stage: body.stage || 'NEW',
-        followUpAt: body.followUpAt ? new Date(body.followUpAt) : undefined,
+        serviceInterest: (body.serviceInterest || 'Tourist Visa').trim(),
+        stage: (body.stage || 'NEW').trim().toUpperCase(),
+        followUpAt: parsedFollowUp,
         lostReason: body.lostReason?.trim() || undefined,
       },
     });
@@ -821,6 +1026,11 @@ export class OperationsController {
     @Param('id') id: string,
     @Body()
     body: {
+      fullName?: string;
+      phone?: string;
+      email?: string | null;
+      branchId?: string;
+      assignedToId?: string | null;
       stage?: string;
       source?: string;
       serviceInterest?: string;
@@ -836,73 +1046,175 @@ export class OperationsController {
       where: { id, tenantId: req.user.tenantId },
     });
     if (!existing) throw new NotFoundException('Lead not found');
-    const updatedLead = await this.prisma.lead.update({
-      where: { id: existing.id },
-      data: {
-        ...(body.stage ? { stage: body.stage } : {}),
-        ...(body.source ? { source: body.source } : {}),
-        ...(body.serviceInterest ? { serviceInterest: body.serviceInterest } : {}),
-        ...(body.whatsappNumber !== undefined
-          ? { whatsappNumber: body.whatsappNumber ? body.whatsappNumber.replace(/\D/g, '') || null : null }
-          : {}),
-        ...(body.profession !== undefined
-          ? {
-              profession:
-                body.profession?.trim() && body.profession.trim() !== '__CUSTOM__'
-                  ? body.profession.trim()
-                  : null,
-            }
-          : {}),
-        ...(body.nationality !== undefined ? { nationality: body.nationality?.trim() || null } : {}),
-        ...(body.followUpAt !== undefined
-          ? { followUpAt: body.followUpAt ? new Date(body.followUpAt) : null }
-          : {}),
-        ...(body.lostReason !== undefined ? { lostReason: body.lostReason } : {}),
-        ...(body.customerId
-          ? {
-              customerId: body.customerId,
-              stage: 'WON',
-              convertedAt: existing.convertedAt ?? new Date(),
-              convertedById: existing.convertedById ?? req.user.userId,
-            }
-          : {}),
-      },
-    });
+    await this.assertLeadScope(req.user, existing);
 
-    // On Lead -> Client conversion, automatically transfer all Lead custom documents
-    // and copy Lead photo into Customer if the Customer does not already have one.
-    if (body.customerId) {
-      await this.prisma.documentRecord.updateMany({
+    if (body.fullName !== undefined && !String(body.fullName).trim()) {
+      throw new BadRequestException('Lead full name cannot be empty.');
+    }
+    if (body.phone !== undefined) {
+      const cleaned = String(body.phone).replace(/\D/g, '') || String(body.phone).trim();
+      if (!cleaned) {
+        throw new BadRequestException('Lead phone number cannot be empty.');
+      }
+    }
+
+    let parsedFollowUp: Date | null | undefined = undefined;
+    if (body.followUpAt !== undefined) {
+      if (!body.followUpAt || !String(body.followUpAt).trim()) {
+        parsedFollowUp = null;
+      } else {
+        const dt = new Date(body.followUpAt);
+        if (Number.isNaN(dt.getTime())) {
+          throw new BadRequestException('Invalid follow-up date.');
+        }
+        parsedFollowUp = dt;
+      }
+    }
+
+    let nextBranchId: string | undefined;
+    if (body.branchId !== undefined && body.branchId) {
+      const scope = resolveResourceScope(req.user, 'crm', body.branchId);
+      const validBr = await this.prisma.branch.findFirst({
         where: {
+          id: scope.enforcedBranchId ?? body.branchId,
           tenantId: req.user.tenantId,
-          ownerType: 'LEAD',
-          ownerId: existing.id,
+          deletedAt: null,
         },
+        select: { id: true },
+      });
+      if (!validBr) {
+        throw new BadRequestException('Selected branch does not exist or is archived.');
+      }
+      nextBranchId = validBr.id;
+    }
+
+    let nextAssignedToId: string | null | undefined = undefined;
+    if (body.assignedToId !== undefined) {
+      if (!body.assignedToId) {
+        nextAssignedToId = null;
+      } else {
+        const emp = await this.prisma.employeeProfile.findFirst({
+          where: {
+            tenantId: req.user.tenantId,
+            OR: [{ id: body.assignedToId }, { userId: body.assignedToId }],
+          },
+          select: { id: true },
+        });
+        if (!emp) {
+          throw new BadRequestException('Selected assigned employee was not found.');
+        }
+        nextAssignedToId = emp.id;
+      }
+    }
+
+    // Prevent reverting a converted lead away from WON
+    const normalizedStage = body.stage ? body.stage.trim().toUpperCase() : undefined;
+    if (
+      existing.customerId &&
+      normalizedStage &&
+      normalizedStage !== 'WON' &&
+      !body.customerId
+    ) {
+      throw new BadRequestException(
+        'Cannot change stage of a lead that has already been converted to a client.',
+      );
+    }
+
+    let linkedCustomer: { id: string; photoStorageKey: string | null } | null = null;
+    if (body.customerId) {
+      linkedCustomer = await this.prisma.customer.findFirst({
+        where: {
+          id: body.customerId,
+          tenantId: req.user.tenantId,
+          status: { not: 'MERGED_ARCHIVED' },
+        },
+        select: { id: true, photoStorageKey: true },
+      });
+      if (!linkedCustomer) {
+        throw new BadRequestException('Target client for lead conversion was not found.');
+      }
+    }
+
+    const updatedLead = await this.prisma.$transaction(async (tx) => {
+      const saved = await tx.lead.update({
+        where: { id: existing.id },
         data: {
-          ownerType: 'CUSTOMER',
-          ownerId: body.customerId,
+          ...(body.fullName !== undefined ? { fullName: String(body.fullName).trim() } : {}),
+          ...(body.phone !== undefined
+            ? { phone: String(body.phone).replace(/\D/g, '') || String(body.phone).trim() }
+            : {}),
+          ...(body.email !== undefined ? { email: body.email?.trim() || null } : {}),
+          ...(nextBranchId !== undefined ? { branchId: nextBranchId } : {}),
+          ...(nextAssignedToId !== undefined ? { assignedToId: nextAssignedToId } : {}),
+          ...(normalizedStage ? { stage: normalizedStage } : {}),
+          ...(body.source ? { source: body.source.trim() } : {}),
+          ...(body.serviceInterest ? { serviceInterest: body.serviceInterest.trim() } : {}),
+          ...(body.whatsappNumber !== undefined
+            ? {
+                whatsappNumber: body.whatsappNumber
+                  ? String(body.whatsappNumber).replace(/\D/g, '') || null
+                  : null,
+              }
+            : {}),
+          ...(body.profession !== undefined
+            ? {
+                profession:
+                  body.profession?.trim() && body.profession.trim() !== '__CUSTOM__'
+                    ? body.profession.trim()
+                    : null,
+              }
+            : {}),
+          ...(body.nationality !== undefined ? { nationality: body.nationality?.trim() || null } : {}),
+          ...(parsedFollowUp !== undefined ? { followUpAt: parsedFollowUp } : {}),
+          ...(body.lostReason !== undefined ? { lostReason: body.lostReason } : {}),
+          ...(linkedCustomer
+            ? {
+                customerId: linkedCustomer.id,
+                stage: 'WON',
+                convertedAt: existing.convertedAt ?? new Date(),
+                convertedById: existing.convertedById ?? req.user.userId,
+              }
+            : {}),
         },
       });
-      if (existing.photoStorageKey) {
-        const cust = await this.prisma.customer.findFirst({
-          where: { id: body.customerId, tenantId: req.user.tenantId },
-          select: { id: true, photoStorageKey: true },
+
+      if (linkedCustomer) {
+        await tx.documentRecord.updateMany({
+          where: {
+            tenantId: req.user.tenantId,
+            ownerType: 'LEAD',
+            ownerId: existing.id,
+          },
+          data: {
+            ownerType: 'CUSTOMER',
+            ownerId: linkedCustomer.id,
+          },
         });
-        if (cust && !cust.photoStorageKey) {
-          const srcPath = path.join(
-            process.cwd(),
-            'uploads',
-            'lead-photos',
-            path.basename(existing.photoStorageKey),
-          );
-          if (fs.existsSync(srcPath)) {
-            const buffer = fs.readFileSync(srcPath);
-            const dataUrl = `data:${existing.photoMimeType || 'image/jpeg'};base64,${buffer.toString('base64')}`;
-            await this.opsService
-              .uploadCustomerPhoto(req.user.tenantId, req.user.userId, cust.id, dataUrl)
-              .catch(() => {});
-          }
-        }
+      }
+
+      return saved;
+    });
+
+    // Copy Lead photo into Customer after transaction if Customer does not already have one.
+    if (linkedCustomer && existing.photoStorageKey && !linkedCustomer.photoStorageKey) {
+      const srcPath = path.join(
+        process.cwd(),
+        'uploads',
+        'lead-photos',
+        path.basename(existing.photoStorageKey),
+      );
+      if (fs.existsSync(srcPath)) {
+        const buffer = fs.readFileSync(srcPath);
+        const dataUrl = `data:${existing.photoMimeType || 'image/jpeg'};base64,${buffer.toString('base64')}`;
+        await this.opsService
+          .uploadCustomerPhoto(
+            req.user.tenantId,
+            req.user.userId,
+            linkedCustomer.id,
+            dataUrl,
+            req.user,
+          )
+          .catch(() => {});
       }
     }
 
@@ -955,6 +1267,35 @@ export class OperationsController {
         },
       });
     });
+
+    // Clean up orphaned disk files after DB commit
+    if (existing.photoStorageKey) {
+      const photoPath = path.join(
+        process.cwd(),
+        'uploads',
+        'lead-photos',
+        path.basename(existing.photoStorageKey),
+      );
+      if (fs.existsSync(photoPath)) {
+        try {
+          fs.unlinkSync(photoPath);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    for (const d of leadDocs) {
+      if (d.storageKey) {
+        const docPath = path.join(DOCUMENTS_UPLOAD_ROOT, path.basename(d.storageKey));
+        if (fs.existsSync(docPath)) {
+          try {
+            fs.unlinkSync(docPath);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
     return { ok: true, id };
   }
 
@@ -993,18 +1334,25 @@ export class OperationsController {
       });
       const invoiceIds = linkedInvoices.map((i) => i.id);
 
-      const [paidPaymentCount, creditNoteCount] = await Promise.all([
+      const [paidPaymentCount, creditNoteCount, settledCommissionCount] = await Promise.all([
         invoiceIds.length > 0
           ? this.prisma.payment.count({ where: { invoiceId: { in: invoiceIds } } })
           : Promise.resolve(0),
         invoiceIds.length > 0
           ? this.prisma.creditNote.count({ where: { tenantId: req.user.tenantId, invoiceId: { in: invoiceIds } } })
           : Promise.resolve(0),
+        this.prisma.commissionSnapshot.count({
+          where: {
+            tenantId: req.user.tenantId,
+            serviceCaseId: { in: caseIds },
+            status: 'SETTLED',
+          },
+        }),
       ]);
 
-      if (paidPaymentCount > 0 || creditNoteCount > 0) {
+      if (paidPaymentCount > 0 || creditNoteCount > 0 || settledCommissionCount > 0) {
         throw new ConflictException(
-          `Cannot permanently delete customer with ${paidPaymentCount} recorded payment(s) and ${creditNoteCount} refund/credit note(s). Clear those first to keep accounting accurate.`,
+          `Cannot permanently delete customer with ${paidPaymentCount} recorded payment(s), ${creditNoteCount} refund/credit note(s), and ${settledCommissionCount} settled commission(s). Clear or archive instead to keep accounting accurate.`,
         );
       }
     }
@@ -1083,13 +1431,20 @@ export class OperationsController {
       });
       ownIds = [scope.ownUserIdOnly, ...(emp ? [emp.id] : [])];
     }
-    const [cases, branches, branchContacts] = await Promise.all([
+    const [cases, branches, branchContacts, branchPhotoPolicies] = await Promise.all([
       this.prisma.serviceCase.findMany({
         where: {
           tenantId: req.user.tenantId,
           ...(category ? { category } : {}),
           ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-          ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
+          ...(ownIds
+            ? {
+                OR: [
+                  { assignedStaffId: { in: ownIds } },
+                  { assignedAgentId: { in: ownIds } },
+                ],
+              }
+            : {}),
           ...(dateFrom || dateTo
             ? {
                 createdAt: {
@@ -1104,7 +1459,7 @@ export class OperationsController {
           supplier: true,
           applicants: { include: { applicant: true } },
           statusHistory: { orderBy: { createdAt: 'desc' }, take: 5 },
-          passportCustody: { orderBy: { createdAt: 'desc' }, take: 2 },
+          passportCustody: { orderBy: { createdAt: 'desc' }, take: 20 },
           invoices: {
             where: { isCancelled: false },
             select: {
@@ -1126,6 +1481,7 @@ export class OperationsController {
         select: { id: true, name: true, code: true, city: true, address: true },
       }),
       getBranchContactMap(this.prisma, req.user.tenantId),
+      this.opsService.getBranchCustodyPhotoPolicyMap(req.user.tenantId),
     ]);
 
     const brMap = new Map(branches.map((b) => [b.id, b]));
@@ -1139,13 +1495,16 @@ export class OperationsController {
         branchAddress: br?.address ?? null,
         branchPhone: contact?.phone ?? null,
         branchEmail: contact?.email ?? null,
+        branchRequireCustodyPhoto: branchPhotoPolicies.get(sc.branchId) ?? false,
         passportCustody: (sc.passportCustody ?? []).map((pc) => ({
           ...pc,
-          receivedPhotoUrl: this.opsService.findReceivedPhotoUrl(
-            req.user.tenantId,
-            sc.id,
-            pc.barcodeCode,
-          ),
+          receivedPhotoUrl:
+            pc.receivedPhotoUrl ??
+            this.opsService.findReceivedPhotoUrl(
+              req.user.tenantId,
+              sc.id,
+              pc.barcodeCode,
+            ),
         })),
       };
     });
@@ -1191,6 +1550,7 @@ export class OperationsController {
       req.user.tenantId,
       req.user.userId,
       body,
+      req.user,
     );
   }
 
@@ -1216,6 +1576,7 @@ export class OperationsController {
       req.user.userId,
       id,
       body,
+      req.user,
     );
   }
 
@@ -1239,54 +1600,46 @@ export class OperationsController {
       req.user.userId,
       id,
       body,
+      req.user,
     );
   }
 
   @Post('cases/:id/custody')
-  @RequirePermission('documents', PermissionAction.CREATE)
   recordPassportCustody(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
-    @Body()
-    body: {
-      applicantName: string;
-      passportNumber?: string;
-      passportReceived: boolean;
-      docsReceivedInOffice: boolean;
-      officeHoldsPassport: boolean;
-      officeHoldsDocs: boolean;
-      deliveryRequired: boolean;
-      deliveryMethod?: string;
-      deliveryAddress?: string;
-      receivedPhotoDataUrl?: string;
-      deliveryPhotoDataUrl?: string;
-      receiverName?: string;
-      receiverPhone?: string;
-      internalRemarks?: string;
-      markDelivered?: boolean;
-    },
+    @Body() body: RecordPassportCustodyDto,
   ) {
     return this.opsService.upsertPassportCustody(
       req.user.tenantId,
       req.user.userId,
       id,
       body,
+      req.user,
     );
   }
 
   @Get('cases/:id/custody-photo/:fileName')
-  @RequirePermission('documents', PermissionAction.VIEW)
   async getCustodyPhoto(
     @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
     @Param('fileName') fileName: string,
     @Res() res: Response,
   ) {
-    const filePath = await this.opsService.getCustodyPhotoFile(
-      req.user.tenantId,
-      fileName,
-    );
+    const { buffer, filePath, mimeType } =
+      await this.opsService.getCustodyPhotoFile(
+        req.user.tenantId,
+        id,
+        fileName,
+        req.user,
+      );
     res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-    return res.sendFile(filePath);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Type', mimeType);
+    if (buffer) {
+      return res.send(buffer);
+    }
+    return res.sendFile(filePath!);
   }
 
   @Patch('cases/:id/deadline')
@@ -1300,15 +1653,26 @@ export class OperationsController {
       where: { id, tenantId: req.user.tenantId },
     });
     if (!existing) {
-      return { ok: false, message: 'Service case not found' };
+      throw new NotFoundException('Service case not found');
     }
-    const nextDate = body.expectedCompletionDate
-      ? new Date(body.expectedCompletionDate)
-      : null;
+    await this.assertCaseScope(req.user, existing, 'crm');
+
+    let nextDate: Date | null = null;
+    if (body.expectedCompletionDate && String(body.expectedCompletionDate).trim()) {
+      const parsed = new Date(body.expectedCompletionDate);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new BadRequestException('Invalid deadline date/time value.');
+      }
+      nextDate = parsed;
+    }
+
     const updated = await this.prisma.serviceCase.update({
       where: { id: existing.id },
-      data: { expectedCompletionAt: nextDate },
-      select: { id: true, caseCode: true, expectedCompletionAt: true },
+      data: {
+        expectedCompletionAt: nextDate,
+        deadlineAt: nextDate,
+      },
+      select: { id: true, caseCode: true, expectedCompletionAt: true, deadlineAt: true },
     });
     return { ok: true, ...updated };
   }
@@ -1339,19 +1703,47 @@ export class OperationsController {
     if (!existing) {
       throw new NotFoundException('Application case not found');
     }
+    await this.assertCaseScope(req.user, existing, 'travel_ops');
 
-    const regular =
-      body.regularPrice !== undefined
-        ? new Prisma.Decimal(body.regularPrice)
-        : existing.regularPrice;
-    const disc =
-      body.discount !== undefined
-        ? new Prisma.Decimal(body.discount)
-        : existing.discount;
+    if (body.branchId !== undefined && body.branchId !== existing.branchId) {
+      const scope = resolveResourceScope(req.user, 'travel_ops', body.branchId);
+      if (scope.ownUserIdOnly) {
+        throw new ForbiddenException(
+          'Access denied: you cannot move an application to another branch.',
+        );
+      }
+      const validBr = await this.prisma.branch.findFirst({
+        where: {
+          id: scope.enforcedBranchId ?? body.branchId,
+          tenantId: req.user.tenantId,
+          deletedAt: null,
+        },
+        select: { id: true },
+      });
+      if (!validBr) {
+        throw new BadRequestException('Selected branch does not exist or is archived.');
+      }
+    }
+
+    const parseSafeDec = (
+      raw: string | number | undefined,
+      fallback: Prisma.Decimal,
+      label: string,
+    ) => {
+      if (raw === undefined) return fallback;
+      const num = Number(String(raw).replace(/,/g, '').trim());
+      if (!Number.isFinite(num) || num < 0) {
+        throw new BadRequestException(`Invalid amount for ${label}.`);
+      }
+      return new Prisma.Decimal(num.toFixed(4));
+    };
+
+    const regular = parseSafeDec(body.regularPrice, existing.regularPrice, 'regularPrice');
+    const disc = parseSafeDec(body.discount, existing.discount, 'discount');
     const selling =
       body.sellingPrice !== undefined
-        ? new Prisma.Decimal(body.sellingPrice)
-        : regular.sub(disc);
+        ? parseSafeDec(body.sellingPrice, existing.sellingPrice, 'sellingPrice')
+        : Prisma.Decimal.max(new Prisma.Decimal(0), regular.sub(disc));
     const existingDetails =
       existing.details && typeof existing.details === 'object' && !Array.isArray(existing.details)
         ? (existing.details as Record<string, unknown>)
@@ -1359,6 +1751,25 @@ export class OperationsController {
     const nextDetails = body.customFields
       ? { ...existingDetails, customFields: body.customFields }
       : existing.details;
+
+    let resolvedStaffId = existing.assignedStaffId;
+    if (body.assignedStaffId !== undefined) {
+      if (!body.assignedStaffId) {
+        resolvedStaffId = null;
+      } else {
+        const emp = await this.prisma.employeeProfile.findFirst({
+          where: {
+            tenantId: req.user.tenantId,
+            OR: [{ id: body.assignedStaffId }, { userId: body.assignedStaffId }],
+          },
+          select: { id: true },
+        });
+        if (!emp) {
+          throw new BadRequestException('Assigned employee was not found in this organization.');
+        }
+        resolvedStaffId = emp.id;
+      }
+    }
 
     return this.prisma.$transaction(async (tx) => {
       const updated = await tx.serviceCase.update({
@@ -1370,10 +1781,7 @@ export class OperationsController {
           destination:
             body.destination !== undefined ? body.destination : existing.destination,
           priority: body.priority ?? existing.priority,
-          assignedStaffId:
-            body.assignedStaffId !== undefined
-              ? body.assignedStaffId
-              : existing.assignedStaffId,
+          assignedStaffId: resolvedStaffId,
           branchId: body.branchId ?? existing.branchId,
           regularPrice: regular,
           discount: disc,
@@ -1485,10 +1893,51 @@ export class OperationsController {
   ) {
     const existing = await this.prisma.applicant.findFirst({
       where: { id, tenantId: req.user.tenantId },
+      include: {
+        customer: {
+          select: {
+            assignedBranchId: true,
+            assignedEmployeeId: true,
+          },
+        },
+      },
     });
     if (!existing) {
       throw new NotFoundException('Applicant not found');
     }
+    const crmScope = resolveResourceScope(req.user, 'crm');
+    if (
+      crmScope.enforcedBranchId &&
+      existing.customer?.assignedBranchId &&
+      existing.customer.assignedBranchId !== crmScope.enforcedBranchId
+    ) {
+      throw new ForbiddenException(
+        'Access denied: this applicant belongs to a different branch.',
+      );
+    }
+    if (crmScope.ownUserIdOnly) {
+      const ownIds = await this.resolveOwnIds(req.user.tenantId, crmScope.ownUserIdOnly);
+      if (
+        !existing.customer?.assignedEmployeeId ||
+        !ownIds.includes(existing.customer.assignedEmployeeId)
+      ) {
+        throw new ForbiddenException(
+          'Access denied: you are not assigned to this applicant.',
+        );
+      }
+    }
+
+    const parseOptDate = (raw: string | null | undefined, label: string): Date | null | undefined => {
+      if (raw === undefined) return undefined;
+      if (!raw) return null;
+      const d = new Date(raw);
+      if (Number.isNaN(d.getTime())) {
+        throw new BadRequestException(`Invalid ${label} date.`);
+      }
+      return d;
+    };
+    const nextPassportExpiry = parseOptDate(body.passportExpiry, 'passportExpiry');
+    const nextDateOfBirth = parseOptDate(body.dateOfBirth, 'dateOfBirth');
 
     const nextFirst =
       body.firstName !== undefined ? body.firstName : existing.firstName;
@@ -1513,16 +1962,12 @@ export class OperationsController {
               ? body.passportNumber
               : existing.passportNumber,
           passportExpiry:
-            body.passportExpiry !== undefined
-              ? body.passportExpiry
-                ? new Date(body.passportExpiry)
-                : null
+            nextPassportExpiry !== undefined
+              ? nextPassportExpiry
               : existing.passportExpiry,
           dateOfBirth:
-            body.dateOfBirth !== undefined
-              ? body.dateOfBirth
-                ? new Date(body.dateOfBirth)
-                : null
+            nextDateOfBirth !== undefined
+              ? nextDateOfBirth
               : existing.dateOfBirth,
           gender: body.gender !== undefined ? body.gender : existing.gender,
           nationality:
@@ -1562,21 +2007,27 @@ export class OperationsController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
-    return this.opsService.deleteCase(req.user.tenantId, req.user.userId, id);
+    return this.opsService.deleteCase(req.user.tenantId, req.user.userId, id, req.user);
   }
 
   @Get('cases/:id/documents')
   @RequirePermission('documents', PermissionAction.VIEW)
-  listCaseDocuments(
+  async listCaseDocuments(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
+    const sc = await this.prisma.serviceCase.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      select: { branchId: true, assignedStaffId: true, assignedAgentId: true },
+    });
+    if (!sc) throw new NotFoundException('Service case not found');
+    await this.assertCaseScope(req.user, sc, 'travel_ops');
     return this.opsService.listCaseDocuments(req.user.tenantId, id);
   }
 
   @Post('cases/:id/documents')
   @RequirePermission('documents', PermissionAction.CREATE)
-  uploadCaseDocument(
+  async uploadCaseDocument(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
     @Body()
@@ -1590,6 +2041,12 @@ export class OperationsController {
       maxSizeMb?: number;
     },
   ) {
+    const sc = await this.prisma.serviceCase.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      select: { branchId: true, assignedStaffId: true, assignedAgentId: true },
+    });
+    if (!sc) throw new NotFoundException('Service case not found');
+    await this.assertCaseScope(req.user, sc, 'travel_ops');
     return this.opsService.uploadCaseDocument(
       req.user.tenantId,
       req.user.userId,
@@ -1600,20 +2057,32 @@ export class OperationsController {
 
   @Get('cases/:id/tasks')
   @RequirePermission('travel_ops', PermissionAction.VIEW)
-  listCaseTasks(
+  async listCaseTasks(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
+    const sc = await this.prisma.serviceCase.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      select: { branchId: true, assignedStaffId: true, assignedAgentId: true },
+    });
+    if (!sc) throw new NotFoundException('Service case not found');
+    await this.assertCaseScope(req.user, sc, 'travel_ops');
     return this.opsService.listCaseTasks(req.user.tenantId, id);
   }
 
   @Post('cases/:id/tasks')
   @RequirePermission('travel_ops', PermissionAction.EDIT)
-  createCaseTask(
+  async createCaseTask(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
     @Body() body: { title: string; assignedEmployeeId?: string; dueDate?: string },
   ) {
+    const sc = await this.prisma.serviceCase.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      select: { branchId: true, assignedStaffId: true, assignedAgentId: true },
+    });
+    if (!sc) throw new NotFoundException('Service case not found');
+    await this.assertCaseScope(req.user, sc, 'travel_ops');
     return this.opsService.createCaseTask(
       req.user.tenantId,
       req.user.userId,
@@ -1624,21 +2093,33 @@ export class OperationsController {
 
   @Patch('cases/:id/tasks/:taskId')
   @RequirePermission('travel_ops', PermissionAction.EDIT)
-  toggleCaseTask(
+  async toggleCaseTask(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
     @Param('taskId') taskId: string,
   ) {
+    const sc = await this.prisma.serviceCase.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      select: { branchId: true, assignedStaffId: true, assignedAgentId: true },
+    });
+    if (!sc) throw new NotFoundException('Service case not found');
+    await this.assertCaseScope(req.user, sc, 'travel_ops');
     return this.opsService.toggleCaseTask(req.user.tenantId, id, taskId);
   }
 
   @Delete('cases/:id/documents/:docId')
   @RequirePermission('documents', PermissionAction.DELETE)
-  deleteCaseDocument(
+  async deleteCaseDocument(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
     @Param('docId') docId: string,
   ) {
+    const sc = await this.prisma.serviceCase.findFirst({
+      where: { id, tenantId: req.user.tenantId },
+      select: { branchId: true, assignedStaffId: true, assignedAgentId: true },
+    });
+    if (!sc) throw new NotFoundException('Service case not found');
+    await this.assertCaseScope(req.user, sc, 'travel_ops');
     return this.opsService.deleteCaseDocument(
       req.user.tenantId,
       req.user.userId,
@@ -1665,6 +2146,7 @@ export class PublicOperationsTrackController {
   constructor(private readonly opsService: OperationsService) {}
 
   @Get()
+  @Throttle({ default: { limit: 15, ttl: 60000 } })
   track(@Query('code') code: string, @Query('phone') phone?: string) {
     return this.opsService.publicTrackCase(code, phone);
   }

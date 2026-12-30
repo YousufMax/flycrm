@@ -10,6 +10,21 @@ const COMPLETED_STATUSES = new Set([
   'WON',
 ]);
 
+const CLOSED_STATUSES = new Set([
+  'CANCELLED',
+  'REJECTED',
+  'REFUNDED',
+  'LOST',
+]);
+
+function toLocalDateTimeInput(iso?: string | null): string {
+  if (!iso) return '';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+}
+
 function formatCountdown(diffMs: number): string {
   const absSec = Math.floor(Math.abs(diffMs) / 1000);
   const days = Math.floor(absSec / 86400);
@@ -44,11 +59,17 @@ export function SlaTimerBadge({
     return () => clearInterval(id);
   }, [deadlineIso]);
 
-  const isCompleted = COMPLETED_STATUSES.has(String(status || '').toUpperCase());
-  const targetMs = deadlineIso ? new Date(deadlineIso).getTime() : null;
-  const diffMs = targetMs ? targetMs - nowMs : null;
-  const isOverdue = !isCompleted && diffMs !== null && diffMs <= 0;
-  const isActive = !isCompleted && diffMs !== null && diffMs > 0;
+  const normalizedStatus = String(status || '')
+    .trim()
+    .toUpperCase()
+    .replace(/\s+/g, '_');
+  const isCompleted = COMPLETED_STATUSES.has(normalizedStatus);
+  const isClosed = CLOSED_STATUSES.has(normalizedStatus);
+  const parsedMs = deadlineIso ? new Date(deadlineIso).getTime() : NaN;
+  const targetMs = Number.isFinite(parsedMs) ? parsedMs : null;
+  const diffMs = targetMs !== null ? targetMs - nowMs : null;
+  const isOverdue = !isCompleted && !isClosed && diffMs !== null && diffMs <= 0;
+  const isActive = !isCompleted && !isClosed && diffMs !== null && diffMs > 0;
 
   const applyPresetHours = async (hours: number) => {
     setSaving(true);
@@ -89,23 +110,31 @@ export function SlaTimerBadge({
         type="button"
         onClick={(e) => {
           e.stopPropagation();
+          setCustomVal(toLocalDateTimeInput(deadlineIso));
           setOpen(true);
         }}
         title="Click to set or update completion deadline timer"
         className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-bold transition ${
           isCompleted
             ? 'border border-emerald-200 bg-emerald-50 text-emerald-700'
-            : isOverdue
-              ? 'border border-rose-300 bg-rose-50 text-rose-700 shadow-xs hover:bg-rose-100'
-              : isActive
-                ? 'border border-emerald-300 bg-emerald-50 text-emerald-700 shadow-xs hover:bg-emerald-100'
-                : 'border border-dashed border-slate-300 bg-white text-slate-500 hover:border-[#E2136E] hover:text-[#E2136E]'
+            : isClosed
+              ? 'border border-slate-200 bg-slate-100 text-slate-500'
+              : isOverdue
+                ? 'border border-rose-300 bg-rose-50 text-rose-700 shadow-xs hover:bg-rose-100'
+                : isActive
+                  ? 'border border-emerald-300 bg-emerald-50 text-emerald-700 shadow-xs hover:bg-emerald-100'
+                  : 'border border-dashed border-slate-300 bg-white text-slate-500 hover:border-[#E2136E] hover:text-[#E2136E]'
         }`}
       >
         {isCompleted ? (
           <>
             <CheckCircle2 className="h-3 w-3 shrink-0" />
             <span>Completed</span>
+          </>
+        ) : isClosed ? (
+          <>
+            <Clock className="h-3 w-3 shrink-0" />
+            <span>Closed</span>
           </>
         ) : isOverdue ? (
           <>

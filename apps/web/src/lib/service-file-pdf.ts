@@ -614,13 +614,69 @@ export interface CustodyStickerPdfInput {
   caseCode: string;
   orderCode: string;
   applicantName: string;
+  customerPhone?: string | null;
+  categoryLabel?: string | null;
+  destination?: string | null;
   passportNumber?: string | null;
   officeHoldsPassport: boolean;
   officeHoldsDocs: boolean;
+  heldCategories?: string[] | null;
+  submittedByName?: string | null;
+  receivedByName?: string | null;
+  receiverName?: string | null;
+  receiverPhone?: string | null;
+  deliveryAddress?: string | null;
+  internalRemarks?: string | null;
   deliveryMethod: string;
+  isDelivered?: boolean;
+  deliveredDate?: string | null;
+  receivedDate?: string | null;
   branchName?: string | null;
   branchCode?: string | null;
+  branchAddress?: string | null;
+  branchPhone?: string | null;
+  branchEmail?: string | null;
   verifyUrl?: string;
+}
+
+const PDF_HELD_PRESETS = [
+  'Office Document',
+  'Original Certificate',
+  'Result',
+  'Passport',
+] as const;
+
+function formatDeliveryMethodLabel(raw?: string | null): string {
+  if (!raw) return 'Office Pickup';
+  const clean = raw.trim();
+  if (clean === 'OFFICE_PICKUP') return 'Office Pickup';
+  if (clean === 'COURIER') return 'Courier Dispatch';
+  if (clean === 'BY_HAND') return 'By Hand Delivery';
+  return clean.replace(/_/g, ' ');
+}
+
+function drawVectorCheckbox(
+  doc: jsPDF,
+  x: number,
+  y: number,
+  checked: boolean,
+) {
+  const size = 3.5;
+  if (checked) {
+    doc.setFillColor(226, 19, 110);
+    doc.setDrawColor(226, 19, 110);
+    doc.roundedRect(x, y, size, size, 0.7, 0.7, 'FD');
+    doc.setDrawColor(255, 255, 255);
+    doc.setLineWidth(0.55);
+    doc.line(x + 0.75, y + 1.85, x + 1.45, y + 2.6);
+    doc.line(x + 1.45, y + 2.6, x + 2.8, y + 0.9);
+    doc.setLineWidth(0.25);
+  } else {
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(148, 163, 184);
+    doc.setLineWidth(0.3);
+    doc.roundedRect(x, y, size, size, 0.7, 0.7, 'FD');
+  }
 }
 
 export async function downloadCustodyBarcodeStickerPdf(
@@ -629,13 +685,13 @@ export async function downloadCustodyBarcodeStickerPdf(
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
-    format: [105, 112],
+    format: 'a4',
     compress: true,
   });
 
-  const pageW = 105;
-  const pageH = 112;
-  const margin = 8;
+  const pageW = 210;
+  const pageH = 297;
+  const margin = 15;
   const contentW = pageW - margin * 2;
 
   const company = getCompanySettingsSnapshot();
@@ -644,100 +700,424 @@ export async function downloadCustodyBarcodeStickerPdf(
     (await loadLogoMeta('/fly-foreign-logo.png')) ??
     (await loadLogoMeta('/assets/logo.jpg'));
 
-  doc.setFillColor(226, 19, 110);
-  doc.rect(0, 0, pageW, 2.5, 'F');
+  const resolvedVerifyUrl =
+    input.verifyUrl ||
+    (typeof window !== 'undefined'
+      ? `${window.location.origin}/track?code=${encodeURIComponent(input.barcodeCode)}`
+      : `https://flymiva.com/track?code=${encodeURIComponent(input.barcodeCode)}`);
 
-  if (logoMeta) {
-    const logoH = 12;
-    const logoW = Math.min(40, (logoMeta.width / logoMeta.height) * logoH);
-    doc.addImage(logoMeta.dataUrl, 'PNG', margin, 5.5, logoW, logoH);
-  }
+  const qrDataUrl = await generateBrandedQrDataUrl(resolvedVerifyUrl, 360);
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.2);
-  doc.setTextColor(226, 19, 110);
-  doc.text('OFFICIAL CUSTODY BARCODE', pageW - margin, 12, { align: 'right' });
-
-  // Scannable Barcode Box
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(226, 232, 240);
-  doc.roundedRect(margin, 21, contentW, 26, 2.5, 2.5, 'FD');
-
-  drawVectorCode39Barcode(
-    doc,
-    input.barcodeCode,
-    margin + 6,
-    24.5,
-    contentW - 12,
-    13,
+  const resolvedHeld: string[] =
+    Array.isArray(input.heldCategories) && input.heldCategories.length > 0
+      ? input.heldCategories.filter((x) => typeof x === 'string' && x.trim().length > 0)
+      : [
+          ...(input.officeHoldsPassport ? ['Passport'] : []),
+          ...(input.officeHoldsDocs ? ['Office Document'] : []),
+        ];
+  const heldLowerSet = new Set(resolvedHeld.map((x) => x.trim().toLowerCase()));
+  const presetLowerSet = new Set(PDF_HELD_PRESETS.map((p) => p.toLowerCase()));
+  const customHeldItems = resolvedHeld.filter(
+    (x) => !presetLowerSet.has(x.trim().toLowerCase()),
   );
-  doc.setFont('courier', 'bold');
-  doc.setFontSize(10);
-  doc.setTextColor(15, 23, 42);
-  doc.text(input.barcodeCode, pageW / 2, 43.5, { align: 'center' });
 
-  // Details Card
-  doc.setFillColor(248, 250, 252);
-  doc.setDrawColor(226, 232, 240);
-  doc.roundedRect(margin, 51, contentW, 47, 2.5, 2.5, 'FD');
+  const branchNameClean = (input.branchName || company.companyName || 'Fly Foreign').trim();
+  const branchHeading = `${branchNameClean}${input.branchCode ? ` (${input.branchCode})` : ''}`;
+  const headerAddr = (input.branchAddress || company.address || '').trim();
+  const headerPhone = (input.branchPhone || company.phone || '').trim();
+  const headerEmail = (input.branchEmail || company.email || '').trim();
+  const contactParts = [
+    headerPhone ? `Tel: ${headerPhone}` : '',
+    headerEmail,
+  ].filter(Boolean);
 
-  let y = 57.5;
-  const rows: Array<[string, string]> = [
-    ['Applicant:', input.applicantName],
-    ['App / Order:', `${input.caseCode} / ${input.orderCode}`],
-    ['Passport No:', input.passportNumber || 'Not Provided'],
-    ['Holds Passport:', input.officeHoldsPassport ? 'YES (In Office)' : 'NO'],
-    ['Holds Orig. Docs:', input.officeHoldsDocs ? 'YES (In Office)' : 'NO'],
-    ['Delivery Method:', input.deliveryMethod],
-  ];
+  const recordDate = input.deliveredDate
+    ? new Date(input.deliveredDate).toLocaleDateString('en-GB')
+    : input.receivedDate
+      ? new Date(input.receivedDate).toLocaleDateString('en-GB')
+      : new Date().toLocaleDateString('en-GB');
 
-  rows.forEach(([lbl, val]) => {
+  const receiverDisplay = [input.receiverName?.trim(), input.receiverPhone?.trim()]
+    .filter(Boolean)
+    .join(' • ');
+
+  const copies: Array<'OFFICE COPY' | 'CLIENT COPY'> = ['OFFICE COPY', 'CLIENT COPY'];
+
+  copies.forEach((copyLabel, idx) => {
+    if (idx > 0) doc.addPage();
+
+    // 1. Top Corporate Pink Accent Bar (matching Payment Invoice)
+    doc.setFillColor(226, 19, 110);
+    doc.rect(0, 0, pageW, 2.5, 'F');
+
+    // 2. Header Left: Big Logo + Dynamic Branch Info
+    if (logoMeta) {
+      const logoH = 21;
+      const logoW = Math.min(68, (logoMeta.width / logoMeta.height) * logoH);
+      doc.addImage(logoMeta.dataUrl, 'PNG', margin, 6.5, logoW, logoH);
+    } else {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(14);
+      doc.setTextColor(15, 23, 42);
+      doc.text(company.companyName || 'FLY FOREIGN', margin, 18);
+    }
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(7.2);
-    doc.setTextColor(100, 116, 139);
-    doc.text(lbl, margin + 3.5, y);
-    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(doc.splitTextToSize(branchHeading, 122)[0] ?? branchHeading, margin, 29.8);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.4);
+    doc.setTextColor(71, 85, 105);
+    if (headerAddr) {
+      doc.text(doc.splitTextToSize(headerAddr, 122)[0] ?? headerAddr, margin, 33.4);
+    }
+    if (contactParts.length > 0) {
+      const contactStr = contactParts.join(' • ');
+      doc.text(
+        doc.splitTextToSize(contactStr, 122)[0] ?? contactStr,
+        margin,
+        headerAddr ? 36.8 : 33.4,
+      );
+    }
+
+    // 3. Header Right: Scannable Code-39 Barcode (FF-DOC-...)
+    const bcW = 54;
+    const bcX = pageW - margin - bcW;
+    drawVectorCode39Barcode(doc, input.barcodeCode, bcX, 9.5, bcW, 12.5);
+    doc.setFont('courier', 'bold');
     doc.setFontSize(7.8);
     doc.setTextColor(15, 23, 42);
-    doc.text(val, margin + 30, y);
-    y += 7;
+    doc.text(input.barcodeCode, bcX + bcW / 2, 26, { align: 'center' });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.5);
+    doc.setTextColor(148, 163, 184);
+    doc.text(`Scannable Custody ID (${input.barcodeCode})`, bcX + bcW / 2, 29.5, {
+      align: 'center',
+    });
+
+    // Header Divider
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.35);
+    doc.line(margin, 39.2, pageW - margin, 39.2);
+
+    // 4. Title Row: Passport Delivery + Original Document Submitted Record inside heading + Status Pill
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Passport Delivery', margin, 47.2);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(226, 19, 110);
+    doc.text('Original Document Submitted Record', margin, 52.8);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`${copyLabel} • Date: ${recordDate}`, margin, 57.4);
+
+    // Status Pill on Right
+    const pillW = 38;
+    const pillX = pageW - margin - pillW;
+    if (input.isDelivered) {
+      doc.setFillColor(236, 253, 245);
+      doc.setDrawColor(167, 243, 208);
+      doc.setTextColor(4, 120, 87);
+    } else {
+      doc.setFillColor(255, 241, 242);
+      doc.setDrawColor(254, 205, 211);
+      doc.setTextColor(190, 18, 60);
+    }
+    doc.roundedRect(pillX, 42.5, pillW, 7.5, 3.5, 3.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.3);
+    doc.text(
+      input.isDelivered ? 'DELIVERED' : 'IN OFFICE CUSTODY',
+      pillX + pillW / 2,
+      47.5,
+      { align: 'center' },
+    );
+
+    // Copy Tag Pill right below status pill
+    doc.setFillColor(241, 245, 249);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(pillX, 51.8, pillW, 6.2, 3, 3, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(copyLabel, pillX + pillW / 2, 55.9, { align: 'center' });
+
+    // 5. 2-Column Rounded Metadata Cards (NO Passport Number per Step 6)
+    const cardY = 63;
+    const cardW = (contentW - 6) / 2;
+    const cardH = 38;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(margin, cardY, cardW, cardH, 3, 3, 'FD');
+    doc.roundedRect(margin + cardW + 6, cardY, cardW, cardH, 3, 3, 'FD');
+
+    // Left Card: Client & Handover Details
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(148, 163, 184);
+    doc.text('APPLICANT & HANDOVER DETAILS', margin + 5, cardY + 6.5);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.setTextColor(15, 23, 42);
+    doc.text(
+      doc.splitTextToSize(input.applicantName || '—', cardW - 10)[0] ?? '—',
+      margin + 5,
+      cardY + 13,
+    );
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text(`Phone: ${input.customerPhone || '—'}`, margin + 5, cardY + 19);
+    doc.text(
+      `Delivery Method: ${formatDeliveryMethodLabel(input.deliveryMethod)}`,
+      margin + 5,
+      cardY + 24,
+    );
+    doc.text(
+      doc.splitTextToSize(`Delivered To: ${receiverDisplay || '—'}`, cardW - 10)[0] ?? '',
+      margin + 5,
+      cardY + 29,
+    );
+    if (input.deliveryAddress?.trim()) {
+      doc.text(
+        doc.splitTextToSize(`Address: ${input.deliveryAddress.trim()}`, cardW - 10)[0] ?? '',
+        margin + 5,
+        cardY + 34,
+      );
+    }
+
+    // Right Card: Original Document Record (Document Submitted By & Document Received By)
+    const rx = margin + cardW + 11;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7);
+    doc.setTextColor(148, 163, 184);
+    doc.text('ORIGINAL DOCUMENT RECORD', rx, cardY + 6.5);
+
+    const rightRows: Array<[string, string, boolean?]> = [
+      ['Doc Submitted By:', input.submittedByName?.trim() || '—'],
+      ['Doc Received By:', input.receivedByName?.trim() || '—'],
+      ['Custody Barcode:', input.barcodeCode, true],
+      [
+        'Branch Code:',
+        input.branchCode?.trim() ||
+          doc.splitTextToSize(branchNameClean, cardW - 39)[0] ||
+          '—',
+      ],
+      ['Record Date:', recordDate],
+    ];
+    let ry = cardY + 13;
+    rightRows.forEach(([lbl, val, isMonoPink]) => {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.8);
+      doc.setTextColor(71, 85, 105);
+      doc.text(lbl, rx, ry);
+      doc.setFont(isMonoPink ? 'courier' : 'helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(isMonoPink ? 226 : 15, isMonoPink ? 19 : 23, isMonoPink ? 110 : 42);
+      doc.text(
+        doc.splitTextToSize(val, cardW - 39)[0] ?? val,
+        rx + 31,
+        ry,
+      );
+      ry += 5.4;
+    });
+
+    // 6. Full-Width HELD BY FLY FOREIGN Checklist Card (4 presets + custom docs)
+    const heldY = 107;
+    const customRows = customHeldItems.length > 0 ? Math.ceil(customHeldItems.length / 2) : 0;
+    const heldH = 29 + customRows * 7.5;
+    doc.setFillColor(255, 247, 251);
+    doc.setDrawColor(244, 198, 220);
+    doc.roundedRect(margin, heldY, contentW, heldH, 3, 3, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.6);
+    doc.setTextColor(226, 19, 110);
+    doc.text('HELD BY FLY FOREIGN — ORIGINAL DOCUMENTS CHECKLIST', margin + 5, heldY + 6.5);
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text(`${resolvedHeld.length} SELECTED`, pageW - margin - 5, heldY + 6.5, {
+      align: 'right',
+    });
+    doc.setDrawColor(244, 198, 220);
+    doc.line(margin, heldY + 9.5, pageW - margin, heldY + 9.5);
+
+    const hCol1 = margin + 5;
+    const hCol2 = margin + contentW / 2 + 2;
+    PDF_HELD_PRESETS.forEach((label, pIdx) => {
+      const colX = pIdx % 2 === 0 ? hCol1 : hCol2;
+      const rowY = heldY + 15 + Math.floor(pIdx / 2) * 7.5;
+      const checked = heldLowerSet.has(label.toLowerCase());
+      drawVectorCheckbox(doc, colX, rowY - 2.7, checked);
+      doc.setFont('helvetica', checked ? 'bold' : 'normal');
+      doc.setFontSize(8.6);
+      doc.setTextColor(checked ? 15 : 100, checked ? 23 : 116, checked ? 42 : 139);
+      doc.text(`${pIdx + 1}. ${label}`, colX + 5.5, rowY + 0.3);
+    });
+
+    if (customHeldItems.length > 0) {
+      customHeldItems.forEach((item, cIdx) => {
+        const colX = cIdx % 2 === 0 ? hCol1 : hCol2;
+        const rowY = heldY + 30 + Math.floor(cIdx / 2) * 7.5;
+        drawVectorCheckbox(doc, colX, rowY - 2.7, true);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(8.6);
+        doc.setTextColor(15, 23, 42);
+        const clipped =
+          doc.splitTextToSize(`${item} (Custom)`, contentW / 2 - 14)[0] ?? item;
+        doc.text(clipped, colX + 5.5, rowY + 0.3);
+      });
+    }
+
+    // 7. Bottom Verification Row: Left = Working Branded QR Code ("SCAN TO VERIFY") | Right = App / Order & Notes (App/Order at bottom per Step 6)
+    const verifyRowY = Math.min(heldY + heldH + 7, 158);
+    const qrCardW = 38;
+    const qrCardH = 46;
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(margin, verifyRowY, qrCardW, qrCardH, 3, 3, 'FD');
+    if (qrDataUrl) {
+      doc.addImage(qrDataUrl, 'PNG', margin + 4, verifyRowY + 3, 30, 30);
+    }
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text('SCAN TO VERIFY', margin + qrCardW / 2, verifyRowY + 38.5, {
+      align: 'center',
+    });
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(6.2);
+    doc.setTextColor(226, 19, 110);
+    doc.text(input.barcodeCode, margin + qrCardW / 2, verifyRowY + 42.8, {
+      align: 'center',
+    });
+
+    const sumX = margin + qrCardW + 6;
+    const sumW = contentW - qrCardW - 6;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(sumX, verifyRowY, sumW, qrCardH, 3, 3, 'FD');
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(148, 163, 184);
+    doc.text('HANDOVER SUMMARY & REFERENCE', sumX + 5, verifyRowY + 6.5);
+
+    let sy = verifyRowY + 13;
+    if (input.categoryLabel || input.destination) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8);
+      doc.setTextColor(71, 85, 105);
+      doc.text('Service File:', sumX + 5, sy);
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
+      const svcText = [input.categoryLabel, input.destination].filter(Boolean).join(' • ');
+      doc.text(doc.splitTextToSize(svcText, sumW - 36)[0] ?? svcText, sumX + 30, sy);
+      sy += 6;
+    }
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Remarks:', sumX + 5, sy);
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(15, 23, 42);
+    const remarksText = input.internalRemarks?.trim() || 'Original documents verified and recorded at office desk.';
+    const remarkLines = (doc.splitTextToSize(remarksText, sumW - 36) as string[]).slice(0, 2);
+    doc.text(remarkLines, sumX + 30, sy);
+
+    // App / Order explicitly positioned at the bottom of the form card (Step 6)
+    const appOrderY = verifyRowY + qrCardH - 8.5;
+    doc.setDrawColor(226, 232, 240);
+    doc.line(sumX + 5, appOrderY - 4.5, sumX + sumW - 5, appOrderY - 4.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(100, 116, 139);
+    doc.text('App / Order:', sumX + 5, appOrderY + 1);
+    doc.setFont('courier', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(226, 19, 110);
+    doc.text(`${input.caseCode} / ${input.orderCode}`, sumX + 30, appOrderY + 1);
+
+    // 8. 3-Column Corporate Signature Footer (Step 6: 1. Authorized By, 2. Delivered By, 3. Received By)
+    const sigY = 264;
+    const sigW = 46;
+    const sigPositions = [
+      { x: margin + 2, title: 'Authorized By', sub: `${company.companyName || 'Fly Foreign'} Authority` },
+      { x: (pageW - sigW) / 2, title: 'Delivered By', sub: 'Office Representative' },
+      { x: pageW - margin - sigW - 2, title: 'Received By', sub: 'Client / Authorized Receiver' },
+    ];
+    sigPositions.forEach((sp) => {
+      doc.setDrawColor(148, 163, 184);
+      doc.setLineWidth(0.35);
+      doc.line(sp.x, sigY, sp.x + sigW, sigY);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.2);
+      doc.setTextColor(15, 23, 42);
+      doc.text(sp.title, sp.x + sigW / 2, sigY + 4.5, { align: 'center' });
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(6.8);
+      doc.setTextColor(100, 116, 139);
+      doc.text(sp.sub, sp.x + sigW / 2, sigY + 8.5, { align: 'center' });
+    });
+
+    // 9. Large Centered Corporate Logo Watermark (matching Payment Invoice)
+    if (logoMeta) {
+      doc.saveGraphicsState();
+      const GStateCtor = (
+        doc as unknown as {
+          GState?: new (opts: { opacity: number }) => unknown;
+        }
+      ).GState;
+      if (GStateCtor) {
+        doc.setGState(new GStateCtor({ opacity: 0.09 }));
+      }
+      const wmW = 155;
+      const wmH = (logoMeta.height / logoMeta.width) * wmW;
+      doc.addImage(
+        logoMeta.dataUrl,
+        'PNG',
+        (pageW - wmW) / 2,
+        (pageH - wmH) / 2 + 4,
+        wmW,
+        wmH,
+      );
+      doc.restoreGraphicsState();
+    }
   });
 
-  // Watermark
-  if (logoMeta) {
-    doc.saveGraphicsState();
-    const GStateCtor = (
-      doc as unknown as {
-        GState?: new (opts: { opacity: number }) => unknown;
-      }
-    ).GState;
-    if (GStateCtor) {
-      doc.setGState(new GStateCtor({ opacity: 0.08 }));
-    }
-    const wmW = 72;
-    const wmH = (logoMeta.height / logoMeta.width) * wmW;
-    doc.addImage(
-      logoMeta.dataUrl,
-      'PNG',
-      (pageW - wmW) / 2,
-      (pageH - wmH) / 2,
-      wmW,
-      wmH,
-    );
-    doc.restoreGraphicsState();
-  }
+  doc.save(`${input.barcodeCode}-2Copy-Passport-Delivery-Record.pdf`);
+}
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.5);
-  doc.setTextColor(100, 116, 139);
-  doc.text(
-    `${company.companyName || 'Fly Foreign'} • Recorded ${new Date().toLocaleDateString('en-GB')}`,
-    pageW / 2,
-    105.5,
-    { align: 'center' },
-  );
+export const downloadPassportDeliveryRecordPdf = downloadCustodyBarcodeStickerPdf;
 
-  doc.save(`${input.barcodeCode}-Custody-Barcode-Sticker.pdf`);
+export function downloadBarcodeOnlyPdf(barcodeCode: string) {
+  const cleanCode = (barcodeCode || 'FF-DOC-00000000').trim().toUpperCase();
+  const doc = new jsPDF({
+    orientation: 'landscape',
+    unit: 'mm',
+    format: [80, 34],
+    compress: true,
+  });
+
+  const pageW = 80;
+  const padX = 6;
+
+  drawVectorCode39Barcode(doc, cleanCode, padX, 5.5, pageW - padX * 2, 16.5);
+
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(15, 23, 42);
+  doc.text(cleanCode, pageW / 2, 28.5, { align: 'center' });
+
+  doc.save(`${cleanCode}-Barcode-Only.pdf`);
 }
 
 export interface ClientIdCardPdfInput {

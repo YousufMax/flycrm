@@ -785,7 +785,7 @@ model Customer {
   emergencyContactRelation String?   @db.VarChar(80)
   presentAddress           String?   @db.Text
   permanentAddress         String?   @db.Text
-  photoUrl                 String?   @db.VarChar(500)
+  photoUrl                 String?   @db.Text
   photoStorageKey          String?   @db.VarChar(300)
   photoMimeType            String?   @db.VarChar(80)
   photoUpdatedAt           DateTime? @db.Timestamptz()
@@ -832,8 +832,9 @@ model Applicant {
   createdAt      DateTime  @default(now()) @db.Timestamptz()
   updatedAt      DateTime  @updatedAt @db.Timestamptz()
 
-  customer     Customer               @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  applications ApplicationApplicant[]
+  customer        Customer                  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  applications    ApplicationApplicant[]
+  passportCustody PhysicalDocumentCustody[]
 
   @@unique([tenantId, applicantCode])
   @@index([customerId])
@@ -870,7 +871,7 @@ model Lead {
   assignedToId   String?   @db.Uuid
   followUpAt     DateTime? @db.Timestamptz()
   lostReason     String?   @db.Text
-  photoUrl        String?   @db.VarChar(500)
+  photoUrl        String?   @db.Text
   photoStorageKey String?   @db.VarChar(300)
   photoMimeType   String?   @db.VarChar(80)
   photoUpdatedAt  DateTime? @db.Timestamptz()
@@ -883,6 +884,9 @@ model Lead {
 
   @@index([tenantId, companyId, stage])
   @@index([tenantId, createdAt])
+  @@index([tenantId, branchId])
+  @@index([tenantId, assignedToId])
+  @@index([tenantId, phone])
 }
 
 model Supplier {
@@ -926,8 +930,8 @@ model ServiceCase {
   advancePayment       Decimal   @default(0) @db.Decimal(19, 4)
   profitAmount         Decimal   @default(0) @db.Decimal(19, 4)
   currency             String    @default("BDT") @db.VarChar(10)
-  expectedCompletionAt DateTime? @db.Date
-  deadlineAt           DateTime? @db.Date
+  expectedCompletionAt DateTime? @db.Timestamptz()
+  deadlineAt           DateTime? @db.Timestamptz()
   internalNotes        String?   @db.Text
   details              Json?     @db.JsonB
   createdAt            DateTime  @default(now()) @db.Timestamptz()
@@ -982,33 +986,42 @@ model ApplicationStatusHistory {
 }
 
 model PhysicalDocumentCustody {
-  id                  String    @id @default(uuid()) @db.Uuid
-  tenantId            String    @db.Uuid
-  serviceCaseId       String    @db.Uuid
-  applicantName       String    @db.VarChar(200)
-  passportNumber      String?   @db.VarChar(60)
-  passportReceived    Boolean   @default(false)
-  docsReceivedInOffice Boolean  @default(false)
-  officeHoldsPassport Boolean   @default(false)
-  officeHoldsDocs     Boolean   @default(false)
-  deliveryRequired    Boolean   @default(false)
-  receivedDate        DateTime? @db.Timestamptz()
-  receivedById        String?   @db.Uuid
-  deliveredDate       DateTime? @db.Timestamptz()
-  deliveredById       String?   @db.Uuid
-  deliveryMethod      String?   @db.VarChar(60)
-  deliveryAddress     String?   @db.Text
-  deliveryPhotoUrl    String?   @db.VarChar(500)
-  receiverName        String?   @db.VarChar(150)
-  receiverPhone       String?   @db.VarChar(40)
-  barcodeCode         String    @db.VarChar(80)
-  internalRemarks     String?   @db.Text
-  createdAt           DateTime  @default(now()) @db.Timestamptz()
-  updatedAt           DateTime  @updatedAt @db.Timestamptz()
+  id                   String    @id @default(uuid()) @db.Uuid
+  tenantId             String    @db.Uuid
+  serviceCaseId        String    @db.Uuid
+  applicantId          String?   @db.Uuid
+  applicantName        String    @db.VarChar(200)
+  passportNumber       String?   @db.VarChar(60)
+  passportReceived     Boolean   @default(false)
+  docsReceivedInOffice Boolean   @default(false)
+  officeHoldsPassport  Boolean   @default(false)
+  officeHoldsDocs      Boolean   @default(false)
+  heldCategories       Json?     @db.JsonB
+  submittedByName      String?   @db.VarChar(150)
+  receivedByName       String?   @db.VarChar(150)
+  deliveryRequired     Boolean   @default(false)
+  receivedDate         DateTime? @db.Timestamptz()
+  receivedById         String?   @db.Uuid
+  receivedPhotoUrl     String?   @db.Text
+  deliveredDate        DateTime? @db.Timestamptz()
+  deliveredById        String?   @db.Uuid
+  deliveryMethod       String?   @db.VarChar(60)
+  deliveryAddress      String?   @db.Text
+  deliveryPhotoUrl     String?   @db.Text
+  receiverName         String?   @db.VarChar(150)
+  receiverPhone        String?   @db.VarChar(40)
+  barcodeCode          String    @db.VarChar(80)
+  internalRemarks      String?   @db.Text
+  createdAt            DateTime  @default(now()) @db.Timestamptz()
+  updatedAt            DateTime  @updatedAt @db.Timestamptz()
 
   serviceCase ServiceCase @relation(fields: [serviceCaseId], references: [id], onDelete: Cascade)
+  applicant   Applicant?  @relation(fields: [applicantId], references: [id], onDelete: SetNull)
 
+  @@unique([tenantId, barcodeCode])
   @@index([tenantId, serviceCaseId])
+  @@index([tenantId, serviceCaseId, applicantId])
+  @@index([tenantId, passportNumber])
 }
 
 // ============================================================

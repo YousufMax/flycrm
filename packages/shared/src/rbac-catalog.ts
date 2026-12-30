@@ -17,9 +17,11 @@ export const RBAC_MODULES: RbacModuleDef[] = [
   { code: 'departments', name: 'Department Management', group: 'Organization' },
   { code: 'organization', name: 'Organization & Structure', group: 'Organization' },
   { code: 'crm', name: 'CRM', group: 'CRM & Sales' },
+  { code: 'travel_ops', name: 'Travel Operations & Service Files', group: 'CRM & Sales' },
   { code: 'leads', name: 'Leads', group: 'CRM & Sales' },
   { code: 'customers', name: 'Customers', group: 'CRM & Sales' },
   { code: 'sales', name: 'Sales', group: 'CRM & Sales' },
+  { code: 'support', name: 'Support Tickets', group: 'CRM & Sales' },
   { code: 'marketing', name: 'Marketing', group: 'CRM & Sales' },
   { code: 'hr', name: 'HR', group: 'HRM' },
   { code: 'attendance', name: 'Attendance', group: 'HRM' },
@@ -27,12 +29,16 @@ export const RBAC_MODULES: RbacModuleDef[] = [
   { code: 'payroll', name: 'Payroll', group: 'Finance & Payroll', isSensitive: true },
   { code: 'salary', name: 'Salary', group: 'Finance & Payroll', isSensitive: true },
   { code: 'commission', name: 'Commission', group: 'Finance & Payroll', isSensitive: true },
+  { code: 'commissions', name: 'Staff Commissions', group: 'Finance & Payroll', isSensitive: true },
+  { code: 'invoices', name: 'Invoices & Billing', group: 'Finance & Payroll', isSensitive: true },
+  { code: 'accounting', name: 'Accounting & Financial Statements', group: 'Finance & Payroll', isSensitive: true },
   { code: 'finance', name: 'Finance', group: 'Finance & Payroll', isSensitive: true },
   { code: 'accounts', name: 'Accounts', group: 'Finance & Payroll', isSensitive: true },
   { code: 'income_expenses', name: 'Income & Expenses', group: 'Finance & Payroll', isSensitive: true },
   { code: 'reports', name: 'Reports & Analytics', group: 'BI & Reporting' },
   { code: 'documents', name: 'Document Management', group: 'Documents', isSensitive: true },
   { code: 'notifications', name: 'Notifications', group: 'Core' },
+  { code: 'workflows', name: 'Approval Workflows', group: 'Administration' },
   { code: 'settings', name: 'Settings', group: 'Administration' },
   { code: 'roles_permissions', name: 'Roles & Permissions', group: 'Security', isSensitive: true, isOwnershipProtected: true },
   { code: 'ownership', name: 'Ownership & Protected Admin Controls', group: 'Security', isSensitive: true, isOwnershipProtected: true },
@@ -116,3 +122,38 @@ export const DEFAULT_ROLES: DefaultRoleDef[] = [
 
 export const ALL_PERMISSION_ACTIONS = Object.values(PermissionAction);
 export const ALL_DATA_SCOPES = Object.values(DataScope);
+
+/**
+ * Canonical RBAC resource alias table shared between Backend (RbacGuard / resolveResourceScope)
+ * and Frontend (usePermissions). Ensures seeded/legacy module keys (e.g. `finance`, `commission`,
+ * `employees`, `crm`) interoperate cleanly with granular controller keys (`invoices`, `accounting`,
+ * `commissions`, `travel_ops`, `onboarding`).
+ *
+ * Security invariant: Ownership-protected resources (`ownership`, `system_config`,
+ * `roles_permissions`, `users`, `documents`, `reports`, `audit`) are NEVER aliased.
+ */
+export const RBAC_RESOURCE_ALIASES: Record<string, readonly string[]> = {
+  invoices: ['invoices', 'finance', 'accounts'],
+  accounting: ['accounting', 'finance', 'accounts'],
+  income_expenses: ['income_expenses', 'finance', 'accounts', 'accounting'],
+  commissions: ['commissions', 'commission', 'finance'],
+  commission: ['commission', 'commissions', 'finance'],
+  payroll: ['payroll', 'salary', 'finance'],
+  salary: ['salary', 'payroll', 'finance'],
+  travel_ops: ['travel_ops', 'crm', 'sales', 'customers'],
+  crm: ['crm', 'customers', 'leads'],
+  customers: ['customers', 'crm'],
+  leads: ['leads', 'crm'],
+  employees: ['employees', 'onboarding', 'hr'],
+  onboarding: ['onboarding', 'employees', 'hr'],
+  organization: ['organization', 'branches', 'departments'],
+  branches: ['branches', 'organization'],
+  departments: ['departments', 'organization'],
+  support: ['support', 'crm'],
+  workflows: ['workflows', 'organization', 'settings'],
+  settings: ['settings', 'organization'],
+};
+
+export function expandResourceAliases(resource: string): readonly string[] {
+  return RBAC_RESOURCE_ALIASES[resource] ?? [resource];
+}

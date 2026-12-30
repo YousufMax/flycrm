@@ -7,6 +7,7 @@ import {
 import { Prisma } from '@prisma/client';
 import {
   NormalizedInvoiceCurrencyDisplay,
+  PermissionAction,
   UserCategory,
   findCountryByNameOrCode,
   validateInvoiceCurrencyDisplay,
@@ -23,6 +24,7 @@ import {
   resolveResourceScope,
   validateBinaryFileSignature,
 } from '../rbac/scope.util';
+import { RecordPassportCustodyDto } from './dto/record-passport-custody.dto';
 
 const UPLOAD_BASE_DIR = process.env.VERCEL ? '/tmp' : process.cwd();
 
@@ -54,6 +56,131 @@ export class OperationsService {
 
   private generateUniqueCode(prefix: string, bytes = 3) {
     return `${prefix}-${randomBytes(bytes).toString('hex').toUpperCase()}`;
+  }
+
+  /**
+   * Resolves a candidate EmployeeProfile.id OR User.id into an authoritative EmployeeProfile.id.
+   * Prevents User.id from leaking into assignedEmployeeId / assignedStaffId / commission beneficiaryId.
+   */
+  private async resolveEmployeeProfileId(
+    tenantId: string,
+    candidateId?: string | null,
+  ): Promise<string | undefined> {
+    const clean = candidateId?.trim();
+    if (!clean) return undefined;
+    if (!this.prisma.employeeProfile?.findFirst) return clean;
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: {
+        tenantId,
+        OR: [{ id: clean }, { userId: clean }],
+      },
+      select: { id: true },
+    });
+    return emp?.id ?? undefined;
+  }
+
+  private async resolveOwnIdentityIds(
+    tenantId: string,
+    userId: string,
+  ): Promise<string[]> {
+    if (!this.prisma.employeeProfile?.findFirst) return [userId];
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { tenantId, userId },
+      select: { id: true },
+    });
+    return Array.from(new Set([userId, ...(emp ? [emp.id] : [])]));
+  }
+
+  private async assertCustomerScope(
+    tenantId: string,
+    user: AuthenticatedUser | undefined,
+    customer: {
+      id: string;
+      assignedBranchId?: string | null;
+      assignedEmployeeId?: string | null;
+    },
+    resource: 'crm' | 'travel_ops' = 'crm',
+  ) {
+    if (!user) return;
+    const scope = resolveResourceScope(user, resource);
+    if (
+      scope.enforcedBranchId &&
+      customer.assignedBranchId &&
+      customer.assignedBranchId !== scope.enforcedBranchId
+    ) {
+      throw new ForbiddenException('Access denied: customer belongs to a different branch.');
+    }
+    if (scope.ownUserIdOnly) {
+      const ownIds = await this.resolveOwnIdentityIds(tenantId, scope.ownUserIdOnly);
+      const ownSet = new Set(ownIds);
+      if (customer.assignedEmployeeId && ownSet.has(customer.assignedEmployeeId)) {
+        return;
+      }
+      const hasOwnCase = this.prisma.serviceCase?.findFirst
+        ? await this.prisma.serviceCase.findFirst({
+            where: {
+              tenantId,
+              customerId: customer.id,
+              OR: [
+                { assignedStaffId: { in: ownIds } },
+                { assignedAgentId: { in: ownIds } },
+              ],
+            },
+            select: { id: true },
+          })
+        : null;
+      if (!hasOwnCase) {
+        throw new ForbiddenException(
+          'Access denied: you are not authorized to access this customer record.',
+        );
+      }
+    }
+  }
+
+  private async assertCaseScope(
+    tenantId: string,
+    user: AuthenticatedUser | undefined,
+    serviceCase: {
+      branchId: string;
+      assignedStaffId?: string | null;
+      assignedAgentId?: string | null;
+    },
+    resource: 'travel_ops' | 'crm' = 'travel_ops',
+  ) {
+    if (!user) return;
+    const scope = resolveResourceScope(user, resource);
+    if (
+      scope.enforcedBranchId &&
+      serviceCase.branchId &&
+      serviceCase.branchId !== scope.enforcedBranchId
+    ) {
+      throw new ForbiddenException(
+        'Access denied: this application belongs to a different branch.',
+      );
+    }
+    if (scope.ownUserIdOnly) {
+      const ownIds = await this.resolveOwnIdentityIds(tenantId, scope.ownUserIdOnly);
+      const ownSet = new Set(ownIds);
+      const isAssigned =
+        (serviceCase.assignedStaffId && ownSet.has(serviceCase.assignedStaffId)) ||
+        (serviceCase.assignedAgentId && ownSet.has(serviceCase.assignedAgentId));
+      if (!isAssigned) {
+        throw new ForbiddenException(
+          'Access denied: you are not assigned to this application.',
+        );
+      }
+    }
+  }
+
+  private parseOptionalDate(raw: string | null | undefined, fieldLabel: string): Date | null {
+    if (raw === null || raw === undefined || String(raw).trim() === '') {
+      return null;
+    }
+    const parsed = new Date(raw);
+    if (Number.isNaN(parsed.getTime())) {
+      throw new BadRequestException(`Invalid date value for ${fieldLabel}.`);
+    }
+    return parsed;
   }
 
   async ensureDefaultRelationships(tenantId: string) {
@@ -139,6 +266,8 @@ export class OperationsService {
     const skip = (page - 1) * limit;
     const scope = resolveResourceScope(user, 'crm', query.branchId);
 
+    const andClauses: Prisma.CustomerWhereInput[] = [];
+    const baseScopeClauses: Prisma.CustomerWhereInput[] = [];
     const where: Prisma.CustomerWhereInput = {
       tenantId,
       status:
@@ -150,31 +279,55 @@ export class OperationsService {
       where.customerType = query.customerType;
     }
     if (scope.enforcedBranchId) {
-      where.OR = [
-        { assignedBranchId: scope.enforcedBranchId },
-        { serviceCases: { some: { branchId: scope.enforcedBranchId } } },
-      ];
-    }
-    if (scope.ownUserIdOnly) {
-      const emp = await this.prisma.employeeProfile.findFirst({
-        where: { tenantId, userId: scope.ownUserIdOnly },
-        select: { id: true },
-      });
-      where.assignedEmployeeId = {
-        in: [scope.ownUserIdOnly, ...(emp ? [emp.id] : [])],
+      const branchClause: Prisma.CustomerWhereInput = {
+        OR: [
+          { assignedBranchId: scope.enforcedBranchId },
+          { serviceCases: { some: { branchId: scope.enforcedBranchId } } },
+        ],
       };
+      andClauses.push(branchClause);
+      baseScopeClauses.push(branchClause);
+    }
+    let ownIds: string[] | undefined;
+    if (scope.ownUserIdOnly) {
+      ownIds = await this.resolveOwnIdentityIds(tenantId, scope.ownUserIdOnly);
+      const ownClause: Prisma.CustomerWhereInput = {
+        OR: [
+          { assignedEmployeeId: { in: ownIds } },
+          {
+            serviceCases: {
+              some: {
+                OR: [
+                  { assignedStaffId: { in: ownIds } },
+                  { assignedAgentId: { in: ownIds } },
+                ],
+              },
+            },
+          },
+        ],
+      };
+      andClauses.push(ownClause);
+      baseScopeClauses.push(ownClause);
     }
     if (query.applicationType && query.applicationType !== 'ALL') {
-      where.serviceCases = {
-        some: { applicationType: query.applicationType },
-      };
+      const appTypeFilter =
+        query.applicationType === 'MULTIPLE'
+          ? { in: ['MULTIPLE', 'FAMILY', 'GROUP'] }
+          : query.applicationType;
+      andClauses.push({
+        serviceCases: {
+          some: { applicationType: appTypeFilter },
+        },
+      });
     }
     if (query.dateFrom || query.dateTo) {
+      const parsedFrom = query.dateFrom ? this.parseOptionalDate(query.dateFrom, 'dateFrom') : null;
+      const parsedTo = query.dateTo
+        ? this.parseOptionalDate(`${query.dateTo}T23:59:59.999Z`, 'dateTo')
+        : null;
       where.createdAt = {
-        ...(query.dateFrom ? { gte: new Date(query.dateFrom) } : {}),
-        ...(query.dateTo
-          ? { lte: new Date(`${query.dateTo}T23:59:59.999Z`) }
-          : {}),
+        ...(parsedFrom ? { gte: parsedFrom } : {}),
+        ...(parsedTo ? { lte: parsedTo } : {}),
       };
     }
     if (query.search && query.search.trim()) {
@@ -185,20 +338,52 @@ export class OperationsService {
         { whatsappNumber: { contains: q, mode: 'insensitive' } },
         { customerCode: { contains: q, mode: 'insensitive' } },
         { barcodeCode: { contains: q, mode: 'insensitive' } },
+        { passportNumber: { contains: q, mode: 'insensitive' } },
         { email: { contains: q, mode: 'insensitive' } },
+        {
+          applicants: {
+            some: {
+              OR: [
+                { fullName: { contains: q, mode: 'insensitive' } },
+                { passportNumber: { contains: q, mode: 'insensitive' } },
+                { applicantCode: { contains: q, mode: 'insensitive' } },
+              ],
+            },
+          },
+        },
         {
           serviceCases: {
             some: {
               OR: [
                 { orderCode: { contains: q, mode: 'insensitive' } },
                 { caseCode: { contains: q, mode: 'insensitive' } },
+                {
+                  passportCustody: {
+                    some: {
+                      OR: [
+                        { barcodeCode: { contains: q, mode: 'insensitive' } },
+                        { passportNumber: { contains: q, mode: 'insensitive' } },
+                      ],
+                    },
+                  },
+                },
               ],
             },
           },
         },
       ];
-      where.AND = [...(Array.isArray(where.AND) ? where.AND : []), { OR: searchClauses }];
+      andClauses.push({ OR: searchClauses });
     }
+    if (andClauses.length > 0) {
+      where.AND = andClauses;
+    }
+
+    const baseStatsWhere: Prisma.CustomerWhereInput = {
+      tenantId,
+      status: { not: 'MERGED_ARCHIVED' },
+      ...(baseScopeClauses.length > 0 ? { AND: baseScopeClauses } : {}),
+      ...(where.createdAt ? { createdAt: where.createdAt } : {}),
+    };
 
     const sortOrder: Prisma.SortOrder =
       query.sortOrder === 'asc' ? 'asc' : 'desc';
@@ -239,25 +424,35 @@ export class OperationsService {
               advancePayment: true,
               createdAt: true,
               invoices: {
-                where: { isCancelled: false },
                 select: {
                   totalAmount: true,
                   paidAmount: true,
                   status: true,
+                  isCancelled: true,
                 },
               },
               passportCustody: {
                 orderBy: { createdAt: 'desc' },
-                take: 1,
+                take: 10,
                 select: {
                   id: true,
+                  applicantId: true,
+                  applicantName: true,
                   barcodeCode: true,
                   passportNumber: true,
                   officeHoldsPassport: true,
                   officeHoldsDocs: true,
+                  heldCategories: true,
+                  submittedByName: true,
+                  receivedByName: true,
+                  receivedPhotoUrl: true,
                   deliveredDate: true,
                   deliveryMethod: true,
+                  deliveryAddress: true,
                   deliveryPhotoUrl: true,
+                  receiverName: true,
+                  receiverPhone: true,
+                  internalRemarks: true,
                 },
               },
             },
@@ -278,56 +473,39 @@ export class OperationsService {
         take: limit,
       }),
       this.prisma.customer.count({
-        where: {
-          tenantId,
-          status: { not: 'MERGED_ARCHIVED' },
-          ...(where.OR ? { OR: where.OR } : {}),
-          ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
-          ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
-          ...(where.createdAt ? { createdAt: where.createdAt } : {}),
-        },
+        where: baseStatsWhere,
       }),
       this.prisma.customer.count({
         where: {
-          tenantId,
-          status: { not: 'MERGED_ARCHIVED' },
+          ...baseStatsWhere,
           customerType: 'EXISTING',
-          ...(where.OR ? { OR: where.OR } : {}),
-          ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
-          ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
-          ...(where.createdAt ? { createdAt: where.createdAt } : {}),
         },
       }),
       this.prisma.customer.count({
         where: {
-          tenantId,
-          status: { not: 'MERGED_ARCHIVED' },
+          ...baseStatsWhere,
           customerType: 'NEW',
-          ...(where.OR ? { OR: where.OR } : {}),
-          ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
-          ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
-          ...(where.createdAt ? { createdAt: where.createdAt } : {}),
         },
       }),
       this.prisma.applicant.count({
         where: {
           tenantId,
-          customer: {
-            status: { not: 'MERGED_ARCHIVED' },
-            ...(where.OR ? { OR: where.OR } : {}),
-            ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
-            ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
-            ...(where.createdAt ? { createdAt: where.createdAt } : {}),
-          },
+          customer: baseStatsWhere,
         },
       }),
       this.prisma.serviceCase.count({
         where: {
           tenantId,
           applicationType: 'SINGLE',
+          customer: { status: { not: 'MERGED_ARCHIVED' } },
           ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-          ...(where.assignedEmployeeId
-            ? { assignedStaffId: where.assignedEmployeeId as Prisma.UuidNullableFilter<'ServiceCase'> }
+          ...(ownIds
+            ? {
+                OR: [
+                  { assignedStaffId: { in: ownIds } },
+                  { assignedAgentId: { in: ownIds } },
+                ],
+              }
             : {}),
           ...(where.createdAt
             ? { createdAt: where.createdAt as Prisma.DateTimeFilter<'ServiceCase'> }
@@ -338,9 +516,15 @@ export class OperationsService {
         where: {
           tenantId,
           applicationType: { in: ['MULTIPLE', 'FAMILY', 'GROUP'] },
+          customer: { status: { not: 'MERGED_ARCHIVED' } },
           ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-          ...(where.assignedEmployeeId
-            ? { assignedStaffId: where.assignedEmployeeId as Prisma.UuidNullableFilter<'ServiceCase'> }
+          ...(ownIds
+            ? {
+                OR: [
+                  { assignedStaffId: { in: ownIds } },
+                  { assignedAgentId: { in: ownIds } },
+                ],
+              }
             : {}),
           ...(where.createdAt
             ? { createdAt: where.createdAt as Prisma.DateTimeFilter<'ServiceCase'> }
@@ -348,14 +532,7 @@ export class OperationsService {
         },
       }),
       this.prisma.customer.findMany({
-        where: {
-          tenantId,
-          status: { not: 'MERGED_ARCHIVED' },
-          ...(where.OR ? { OR: where.OR } : {}),
-          ...(where.assignedBranchId ? { assignedBranchId: where.assignedBranchId } : {}),
-          ...(where.assignedEmployeeId ? { assignedEmployeeId: where.assignedEmployeeId } : {}),
-          ...(where.createdAt ? { createdAt: where.createdAt } : {}),
-        },
+        where: baseStatsWhere,
         select: {
           id: true,
           customerCode: true,
@@ -397,9 +574,53 @@ export class OperationsService {
         : Promise.resolve([]),
       this.prisma.branch.findMany({
         where: { tenantId },
-        select: { id: true, name: true, code: true, address: true, city: true, country: true },
+        select: {
+          id: true,
+          name: true,
+          code: true,
+          address: true,
+          city: true,
+          country: true,
+          isActive: true,
+          deletedAt: true,
+        },
+        orderBy: [{ isActive: 'desc' }, { name: 'asc' }],
       }),
     ]);
+
+    const [usedCustBranchRows, usedCaseBranchRows] = await Promise.all([
+      this.prisma.customer.findMany({
+        where: {
+          tenantId,
+          status: { not: 'MERGED_ARCHIVED' },
+          assignedBranchId: { not: null },
+        },
+        distinct: ['assignedBranchId'],
+        select: { assignedBranchId: true },
+      }),
+      this.prisma.serviceCase.findMany({
+        where: {
+          tenantId,
+          customer: { status: { not: 'MERGED_ARCHIVED' } },
+        },
+        distinct: ['branchId'],
+        select: { branchId: true },
+      }),
+    ]);
+    const referencedBranchIds = new Set<string>([
+      ...usedCustBranchRows
+        .map((r) => r.assignedBranchId)
+        .filter((x): x is string => Boolean(x)),
+      ...usedCaseBranchRows.map((r) => r.branchId),
+    ]);
+    const availableBranches = branches
+      .filter((b) => (b.isActive && !b.deletedAt) || referencedBranchIds.has(b.id))
+      .map((b) => ({
+        id: b.id,
+        code: b.code,
+        name: b.name,
+        isActive: Boolean(b.isActive && !b.deletedAt),
+      }));
 
     const empMap = new Map<string, string>();
     for (const u of users) empMap.set(u.id, u.username);
@@ -423,12 +644,16 @@ export class OperationsService {
     const items = customers.map((c) => {
       let totalInvoiced = 0;
       let totalPaid = 0;
+      let hasRefundedInvoice = false;
       const categoriesSet = new Set<string>();
       for (const sc of c.serviceCases) {
         categoriesSet.add(sc.category);
         if (sc.invoices && sc.invoices.length > 0) {
           for (const inv of sc.invoices) {
-            if (inv.status !== 'REFUNDED') {
+            if (inv.status === 'REFUNDED') {
+              hasRefundedInvoice = true;
+            }
+            if (!inv.isCancelled && inv.status !== 'REFUNDED') {
               totalInvoiced += Number(inv.totalAmount || 0);
               totalPaid += Number(inv.paidAmount || 0);
             }
@@ -447,8 +672,11 @@ export class OperationsService {
         .trim()
         .toUpperCase()
         .replace(/\s+/g, '_');
+      const allCustodyDelivered =
+        Boolean(latestSc?.passportCustody?.length) &&
+        latestSc!.passportCustody.every((pc) => Boolean(pc.deliveredDate));
       const latestApplicationStatus =
-        latestSc?.passportCustody?.[0]?.deliveredDate &&
+        allCustodyDelivered &&
         !['DELIVERED', 'APPROVED', 'COMPLETED', 'CANCELLED', 'REJECTED', 'REFUNDED'].includes(
           latestNorm,
         )
@@ -457,6 +685,15 @@ export class OperationsService {
 
       return {
         ...c,
+        serviceCases: c.serviceCases.map((sc) => ({
+          ...sc,
+          passportCustody: (sc.passportCustody ?? []).map((pc) => ({
+            ...pc,
+            receivedPhotoUrl:
+              pc.receivedPhotoUrl ??
+              this.findReceivedPhotoUrl(tenantId, sc.id, pc.barcodeCode),
+          })),
+        })),
         assignedEmployeeName: c.assignedEmployeeId
           ? empMap.get(c.assignedEmployeeId) ?? null
           : null,
@@ -468,6 +705,7 @@ export class OperationsService {
         totalInvoiced,
         totalPaid,
         dueAmount: Math.max(0, totalInvoiced - totalPaid),
+        hasRefundedInvoice,
         latestApplicationStatus,
         applicationCategories: Array.from(categoriesSet),
       };
@@ -483,6 +721,7 @@ export class OperationsService {
         multipleApplications,
         recentlyAddedCustomers,
       },
+      availableBranches,
       items,
       total,
       page,
@@ -567,19 +806,35 @@ export class OperationsService {
         email?: string;
       }>;
     },
+    user?: AuthenticatedUser,
   ) {
+    const cleanFullName = (input.fullName ?? '').trim();
     const cleanPhone = (input.phone ?? '').replace(/\D/g, '');
     const rawPhoneTrimmed = (input.phone ?? '').trim();
+    if (!cleanFullName) {
+      throw new BadRequestException('Customer full name is required.');
+    }
+    if (!cleanPhone && !rawPhoneTrimmed) {
+      throw new BadRequestException('Customer phone number is required.');
+    }
 
-    // Duplicate detection by phone, email, or passport (never auto-merges)
+    const scope = resolveResourceScope(user, 'crm', input.assignedBranchId);
+    const requestedBranchId = scope.enforcedBranchId ?? input.assignedBranchId;
+    const cleanEmail = input.email?.trim() || undefined;
+    const cleanPassport = input.passportNumber?.trim() || undefined;
+
+    // Duplicate detection by phone, email, or passport (never auto-merges; ignores MERGED_ARCHIVED)
     const duplicates = await this.prisma.customer.findMany({
       where: {
         tenantId,
+        status: { not: 'MERGED_ARCHIVED' },
         OR: [
           { phone: cleanPhone || rawPhoneTrimmed },
           ...(rawPhoneTrimmed && rawPhoneTrimmed !== cleanPhone ? [{ phone: rawPhoneTrimmed }] : []),
-          ...(input.email ? [{ email: input.email }] : []),
-          ...(input.passportNumber ? [{ passportNumber: input.passportNumber }] : []),
+          ...(cleanEmail ? [{ email: { equals: cleanEmail, mode: 'insensitive' as const } }] : []),
+          ...(cleanPassport
+            ? [{ passportNumber: { equals: cleanPassport, mode: 'insensitive' as const } }]
+            : []),
         ],
       },
       take: 5,
@@ -605,16 +860,23 @@ export class OperationsService {
     const customerCode = `FF-CUS-${suffix}`;
     const barcodeCode = `FFBC-${suffix}-${randomBytes(2).toString('hex').toUpperCase()}`;
 
-    // Use the branch's saved Country as the authoritative source of defaults
-    // without silently guessing when a branch lacks a valid country.
-    let branchCountryMeta = null;
-    if (input.assignedBranchId && this.prisma.branch?.findFirst) {
-      const assignedBranch = await this.prisma.branch.findFirst({
-        where: { id: input.assignedBranchId, tenantId, deletedAt: null },
-        select: { id: true, country: true },
+    // Resolve branch (authoritative country defaults + consistent Customer & ServiceCase branchId)
+    let resolvedBranch: { id: string; companyId?: string; country?: string | null } | null = null;
+    if (requestedBranchId && this.prisma.branch?.findFirst) {
+      resolvedBranch = await this.prisma.branch.findFirst({
+        where: { id: requestedBranchId, tenantId, deletedAt: null },
+        select: { id: true, companyId: true, country: true },
       });
-      branchCountryMeta = findCountryByNameOrCode(assignedBranch?.country);
     }
+    if (!resolvedBranch && this.prisma.branch?.findFirst) {
+      resolvedBranch = await this.prisma.branch.findFirst({
+        where: { tenantId, deletedAt: null },
+        orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
+        select: { id: true, companyId: true, country: true },
+      });
+    }
+    const branchCountryMeta = findCountryByNameOrCode(resolvedBranch?.country);
+    const finalBranchId = resolvedBranch?.id ?? requestedBranchId;
 
     const resolvedCountry =
       input.country?.trim() || branchCountryMeta?.name || undefined;
@@ -631,14 +893,10 @@ export class OperationsService {
       : input.whatsappCountryCode?.trim() || resolvedDialCode;
     const emergencyCode = input.emergencyCountryCode?.trim() || resolvedDialCode;
 
-    let resolvedAssignedEmployeeId = input.assignedEmployeeId;
-    if (!resolvedAssignedEmployeeId && actorId && this.prisma.employeeProfile?.findFirst) {
-      const actorProfile = await this.prisma.employeeProfile.findFirst({
-        where: { tenantId, userId: actorId },
-        select: { id: true },
-      });
-      resolvedAssignedEmployeeId = actorProfile?.id ?? undefined;
-    }
+    const resolvedAssignedEmployeeId =
+      (await this.resolveEmployeeProfileId(tenantId, input.assignedEmployeeId)) ??
+      (await this.resolveEmployeeProfileId(tenantId, actorId));
+    const resolvedCaseStaffId = resolvedAssignedEmployeeId ?? undefined;
 
     const result = await this.prisma.$transaction(async (tx) => {
       const created = await tx.customer.create({
@@ -650,9 +908,9 @@ export class OperationsService {
           customerType: input.customerType ?? 'NEW',
           status: 'ACTIVE',
           title: input.title,
-          firstName: input.firstName,
-          lastName: input.lastName,
-          fullName: input.fullName,
+          firstName: input.firstName?.trim() || undefined,
+          lastName: input.lastName?.trim() || undefined,
+          fullName: cleanFullName,
           gender: input.gender,
           dateOfBirth: input.dateOfBirth && !Number.isNaN(Date.parse(input.dateOfBirth)) ? new Date(input.dateOfBirth) : null,
           nationality: input.nationality?.trim() || undefined,
@@ -661,7 +919,7 @@ export class OperationsService {
               ? input.profession.trim()
               : undefined,
           country: resolvedCountry,
-          city: input.city,
+          city: input.city?.trim() || undefined,
           districtState: input.districtState?.trim() || undefined,
           postalZipCode: input.postalZipCode?.trim() || undefined,
           countryCode: resolvedDialCode,
@@ -669,8 +927,8 @@ export class OperationsService {
           whatsappSameAsMobile: whatsappSame,
           whatsappCountryCode: whatsappCode,
           whatsappNumber: whatsapp,
-          email: input.email,
-          passportNumber: input.passportNumber,
+          email: cleanEmail,
+          passportNumber: cleanPassport,
           emergencyContactName: input.emergencyContactName,
           emergencyContactPerson: input.emergencyContactPerson,
           emergencyCountryCode: emergencyCode,
@@ -679,7 +937,7 @@ export class OperationsService {
           presentAddress: input.presentAddress,
           permanentAddress: input.permanentAddress,
           internalNotes: input.internalNotes,
-          assignedBranchId: input.assignedBranchId,
+          assignedBranchId: finalBranchId,
           assignedEmployeeId: resolvedAssignedEmployeeId,
         },
       });
@@ -702,14 +960,14 @@ export class OperationsService {
               dateOfBirth: app.dateOfBirth && !Number.isNaN(Date.parse(app.dateOfBirth)) ? new Date(app.dateOfBirth) : null,
               gender: app.gender,
               nationality: app.nationality ?? input.nationality,
-              passportNumber: app.passportNumber,
+              passportNumber: app.passportNumber?.trim() || undefined,
               passportExpiry:
                 app.passportExpiry && !Number.isNaN(Date.parse(app.passportExpiry))
                   ? new Date(app.passportExpiry)
                   : null,
-              countryCode: app.countryCode ?? input.countryCode ?? '+880',
+              countryCode: app.countryCode ?? resolvedDialCode,
               phone: app.phone,
-              email: app.email,
+              email: app.email?.trim() || undefined,
             },
           });
           createdApplicants.push(createdApp);
@@ -722,17 +980,17 @@ export class OperationsService {
             customerId: created.id,
             applicantCode: `FF-APL-${suffix}`,
             title: input.title,
-            firstName: input.firstName,
-            lastName: input.lastName,
-            fullName: input.fullName,
+            firstName: input.firstName?.trim() || undefined,
+            lastName: input.lastName?.trim() || undefined,
+            fullName: cleanFullName,
             relationship: 'Self',
             dateOfBirth: input.dateOfBirth && !Number.isNaN(Date.parse(input.dateOfBirth)) ? new Date(input.dateOfBirth) : null,
             gender: input.gender,
             nationality: input.nationality,
-            passportNumber: input.passportNumber,
-            countryCode: input.countryCode ?? '+880',
-            phone: input.phone,
-            email: input.email,
+            passportNumber: cleanPassport,
+            countryCode: resolvedDialCode,
+            phone: savedPhone,
+            email: cleanEmail,
           },
         });
         createdApplicants.push(selfApplicant);
@@ -741,9 +999,10 @@ export class OperationsService {
       let createdOrder: { id: string; caseCode: string; orderCode: string | null } | null = null;
       if (input.createOrder !== false) {
         const branch =
-          (input.assignedBranchId
+          resolvedBranch ??
+          (finalBranchId
             ? await tx.branch.findFirst({
-                where: { id: input.assignedBranchId, tenantId, deletedAt: null },
+                where: { id: finalBranchId, tenantId, deletedAt: null },
               })
             : null) ??
           (await tx.branch.findFirst({
@@ -761,7 +1020,10 @@ export class OperationsService {
           const cost = toDec(input.supplierCost);
           let regPrice = toDec(input.regularPrice ?? input.sellingPrice);
           const disc = toDec(input.discount);
-          let price = toDec(input.sellingPrice);
+          let price =
+            input.sellingPrice !== undefined && String(input.sellingPrice).trim() !== ''
+              ? toDec(input.sellingPrice)
+              : Prisma.Decimal.max(new Prisma.Decimal(0), regPrice.sub(disc));
           const advance = toDec(input.advancePayment);
 
           let orderDestination = input.orderDestination || input.country || undefined;
@@ -892,7 +1154,7 @@ export class OperationsService {
               sellingPrice: price,
               advancePayment: advance,
               profitAmount: profit,
-              assignedStaffId: input.assignedEmployeeId ?? actorId,
+              assignedStaffId: resolvedCaseStaffId ?? null,
               details: detailsJson as Prisma.InputJsonValue,
             },
           });
@@ -900,7 +1162,7 @@ export class OperationsService {
             tenantId,
             companyId: resolvedCompanyId!,
             serviceCaseId: sc.id,
-            employeeId: input.assignedEmployeeId ?? actorId,
+            employeeId: resolvedCaseStaffId,
             commissionType: input.commissionType,
             commissionValue: input.commissionValue,
             sellingPrice: price,
@@ -934,7 +1196,7 @@ export class OperationsService {
               previousStatus: null,
               newStatus: 'New Application',
               updatedById: actorId,
-              assignedEmployeeId: input.assignedEmployeeId ?? actorId,
+              assignedEmployeeId: resolvedCaseStaffId ?? null,
               description: 'Initial order created during customer registration',
             },
           });
@@ -985,7 +1247,7 @@ export class OperationsService {
       nationality?: string;
       profession?: string;
       country?: string;
-      city?: string;
+      city?: string | null;
       districtState?: string;
       postalZipCode?: string;
       countryCode?: string;
@@ -993,8 +1255,8 @@ export class OperationsService {
       whatsappSameAsMobile?: boolean;
       whatsappCountryCode?: string;
       whatsappNumber?: string;
-      email?: string;
-      passportNumber?: string;
+      email?: string | null;
+      passportNumber?: string | null;
       emergencyContactName?: string;
       emergencyContactPerson?: string;
       emergencyCountryCode?: string;
@@ -1003,17 +1265,76 @@ export class OperationsService {
       presentAddress?: string;
       permanentAddress?: string;
       internalNotes?: string;
-      assignedEmployeeId?: string;
+      assignedBranchId?: string | null;
+      assignedEmployeeId?: string | null;
     },
+    user?: AuthenticatedUser,
   ) {
     const existing = await this.prisma.customer.findFirst({
       where: { id: customerId, tenantId },
     });
     if (!existing) throw new NotFoundException('Customer not found');
+    await this.assertCustomerScope(tenantId, user, existing, 'crm');
+
+    if (
+      input.status !== undefined &&
+      !['ACTIVE', 'INACTIVE', 'ARCHIVED'].includes(input.status)
+    ) {
+      throw new BadRequestException('Invalid customer status.');
+    }
+    if (
+      input.customerType !== undefined &&
+      !['NEW', 'EXISTING'].includes(input.customerType)
+    ) {
+      throw new BadRequestException('Invalid customer type.');
+    }
+    if (input.fullName !== undefined && !input.fullName.trim()) {
+      throw new BadRequestException('Customer full name cannot be empty.');
+    }
+
+    const scope = resolveResourceScope(user, 'crm');
+    let nextBranchId: string | undefined;
+    if (input.assignedBranchId !== undefined && input.assignedBranchId) {
+      if (scope.enforcedBranchId && input.assignedBranchId !== scope.enforcedBranchId) {
+        throw new ForbiddenException('You cannot move a customer to another branch.');
+      }
+      const br = await this.prisma.branch.findFirst({
+        where: { id: input.assignedBranchId, tenantId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!br) {
+        throw new BadRequestException('Selected branch does not exist or is archived.');
+      }
+      nextBranchId = br.id;
+    }
+
+    let nextEmployeeId: string | null | undefined = undefined;
+    if (input.assignedEmployeeId !== undefined) {
+      if (!input.assignedEmployeeId) {
+        nextEmployeeId = null;
+      } else {
+        const resolvedEmp = await this.resolveEmployeeProfileId(
+          tenantId,
+          input.assignedEmployeeId,
+        );
+        if (!resolvedEmp) {
+          throw new BadRequestException('Selected assigned employee was not found.');
+        }
+        nextEmployeeId = resolvedEmp;
+      }
+    }
+
+    const parsedDob =
+      input.dateOfBirth !== undefined
+        ? this.parseOptionalDate(input.dateOfBirth, 'dateOfBirth')
+        : undefined;
 
     const nextPhone = input.phone !== undefined
       ? (input.phone.replace(/\D/g, '') || input.phone.trim())
       : (existing.phone.replace(/\D/g, '') || existing.phone);
+    if (!nextPhone) {
+      throw new BadRequestException('Customer phone number cannot be empty.');
+    }
     const nextCountryCode = input.countryCode ?? existing.countryCode ?? '+880';
     const nextWhatsappSame =
       input.whatsappSameAsMobile !== undefined
@@ -1022,8 +1343,8 @@ export class OperationsService {
     const nextWhatsappNumber = nextWhatsappSame
       ? nextPhone
       : input.whatsappNumber !== undefined
-        ? (input.whatsappNumber.replace(/\D/g, '') || undefined)
-        : (existing.whatsappNumber ? existing.whatsappNumber.replace(/\D/g, '') || existing.whatsappNumber : undefined);
+        ? (input.whatsappNumber.replace(/\D/g, '') || null)
+        : (existing.whatsappNumber ? existing.whatsappNumber.replace(/\D/g, '') || existing.whatsappNumber : null);
     const nextWhatsappCode = nextWhatsappSame
       ? nextCountryCode
       : input.whatsappCountryCode ?? existing.whatsappCountryCode ?? '+880';
@@ -1032,74 +1353,105 @@ export class OperationsService {
       existing.barcodeCode ??
       `FFBC-${randomBytes(3).toString('hex').toUpperCase()}`;
 
-    const updated = await this.prisma.customer.update({
-      where: { id: existing.id },
-      data: {
-        barcodeCode: nextBarcode,
-        ...(input.customerType !== undefined
-          ? { customerType: input.customerType }
-          : {}),
-        ...(input.status !== undefined ? { status: input.status } : {}),
-        ...(input.title !== undefined ? { title: input.title } : {}),
-        ...(input.firstName !== undefined ? { firstName: input.firstName } : {}),
-        ...(input.lastName !== undefined ? { lastName: input.lastName } : {}),
-        ...(input.fullName !== undefined ? { fullName: input.fullName } : {}),
-        ...(input.gender !== undefined ? { gender: input.gender } : {}),
-        ...(input.dateOfBirth !== undefined
-          ? { dateOfBirth: input.dateOfBirth ? new Date(input.dateOfBirth) : null }
-          : {}),
-        ...(input.nationality !== undefined
-          ? { nationality: input.nationality?.trim() || null }
-          : {}),
-        ...(input.profession !== undefined
-          ? {
-              profession:
-                input.profession?.trim() && input.profession.trim() !== '__CUSTOM__'
-                  ? input.profession.trim()
-                  : null,
-            }
-          : {}),
-        ...(input.country !== undefined ? { country: input.country } : {}),
-        ...(input.city !== undefined ? { city: input.city } : {}),
-        ...(input.districtState !== undefined ? { districtState: input.districtState?.trim() || null } : {}),
-        ...(input.postalZipCode !== undefined ? { postalZipCode: input.postalZipCode?.trim() || null } : {}),
-        countryCode: nextCountryCode,
-        phone: nextPhone,
-        whatsappSameAsMobile: nextWhatsappSame,
-        whatsappCountryCode: nextWhatsappCode,
-        whatsappNumber: nextWhatsappNumber,
-        ...(input.email !== undefined ? { email: input.email } : {}),
-        ...(input.passportNumber !== undefined
-          ? { passportNumber: input.passportNumber }
-          : {}),
-        ...(input.emergencyContactName !== undefined
-          ? { emergencyContactName: input.emergencyContactName }
-          : {}),
-        ...(input.emergencyContactPerson !== undefined
-          ? { emergencyContactPerson: input.emergencyContactPerson }
-          : {}),
-        ...(input.emergencyCountryCode !== undefined
-          ? { emergencyCountryCode: input.emergencyCountryCode }
-          : {}),
-        ...(input.emergencyContactPhone !== undefined
-          ? { emergencyContactPhone: input.emergencyContactPhone }
-          : {}),
-        ...(input.emergencyContactRelation !== undefined
-          ? { emergencyContactRelation: input.emergencyContactRelation }
-          : {}),
-        ...(input.presentAddress !== undefined
-          ? { presentAddress: input.presentAddress }
-          : {}),
-        ...(input.permanentAddress !== undefined
-          ? { permanentAddress: input.permanentAddress }
-          : {}),
-        ...(input.internalNotes !== undefined
-          ? { internalNotes: input.internalNotes }
-          : {}),
-        ...(input.assignedEmployeeId !== undefined
-          ? { assignedEmployeeId: input.assignedEmployeeId }
-          : {}),
-      },
+    const nextFullName = input.fullName !== undefined ? input.fullName.trim() : existing.fullName;
+    const nextEmail = input.email !== undefined ? input.email?.trim() || null : existing.email;
+    const nextCity = input.city !== undefined ? input.city?.trim() || null : existing.city;
+    const nextPassport =
+      input.passportNumber !== undefined
+        ? input.passportNumber?.trim() || null
+        : existing.passportNumber;
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const saved = await tx.customer.update({
+        where: { id: existing.id },
+        data: {
+          barcodeCode: nextBarcode,
+          ...(input.customerType !== undefined
+            ? { customerType: input.customerType }
+            : {}),
+          ...(input.status !== undefined ? { status: input.status } : {}),
+          ...(input.title !== undefined ? { title: input.title } : {}),
+          ...(input.firstName !== undefined ? { firstName: input.firstName.trim() || null } : {}),
+          ...(input.lastName !== undefined ? { lastName: input.lastName.trim() || null } : {}),
+          ...(input.fullName !== undefined ? { fullName: nextFullName } : {}),
+          ...(input.gender !== undefined ? { gender: input.gender } : {}),
+          ...(parsedDob !== undefined ? { dateOfBirth: parsedDob } : {}),
+          ...(input.nationality !== undefined
+            ? { nationality: input.nationality?.trim() || null }
+            : {}),
+          ...(input.profession !== undefined
+            ? {
+                profession:
+                  input.profession?.trim() && input.profession.trim() !== '__CUSTOM__'
+                    ? input.profession.trim()
+                    : null,
+              }
+            : {}),
+          ...(input.country !== undefined ? { country: input.country } : {}),
+          ...(input.city !== undefined ? { city: nextCity } : {}),
+          ...(input.districtState !== undefined ? { districtState: input.districtState?.trim() || null } : {}),
+          ...(input.postalZipCode !== undefined ? { postalZipCode: input.postalZipCode?.trim() || null } : {}),
+          countryCode: nextCountryCode,
+          phone: nextPhone,
+          whatsappSameAsMobile: nextWhatsappSame,
+          whatsappCountryCode: nextWhatsappCode,
+          whatsappNumber: nextWhatsappNumber,
+          ...(input.email !== undefined ? { email: nextEmail } : {}),
+          ...(input.passportNumber !== undefined ? { passportNumber: nextPassport } : {}),
+          ...(input.emergencyContactName !== undefined
+            ? { emergencyContactName: input.emergencyContactName }
+            : {}),
+          ...(input.emergencyContactPerson !== undefined
+            ? { emergencyContactPerson: input.emergencyContactPerson }
+            : {}),
+          ...(input.emergencyCountryCode !== undefined
+            ? { emergencyCountryCode: input.emergencyCountryCode }
+            : {}),
+          ...(input.emergencyContactPhone !== undefined
+            ? { emergencyContactPhone: input.emergencyContactPhone }
+            : {}),
+          ...(input.emergencyContactRelation !== undefined
+            ? { emergencyContactRelation: input.emergencyContactRelation }
+            : {}),
+          ...(input.presentAddress !== undefined
+            ? { presentAddress: input.presentAddress }
+            : {}),
+          ...(input.permanentAddress !== undefined
+            ? { permanentAddress: input.permanentAddress }
+            : {}),
+          ...(input.internalNotes !== undefined
+            ? { internalNotes: input.internalNotes }
+            : {}),
+          ...(nextBranchId !== undefined ? { assignedBranchId: nextBranchId } : {}),
+          ...(nextEmployeeId !== undefined
+            ? { assignedEmployeeId: nextEmployeeId }
+            : {}),
+        },
+      });
+
+      // Keep primary Self Applicant synchronized with Customer profile edits
+      await tx.applicant.updateMany({
+        where: {
+          tenantId,
+          customerId: existing.id,
+          relationship: { equals: 'Self', mode: 'insensitive' },
+        },
+        data: {
+          ...(input.title !== undefined ? { title: saved.title } : {}),
+          ...(input.firstName !== undefined ? { firstName: saved.firstName } : {}),
+          ...(input.lastName !== undefined ? { lastName: saved.lastName } : {}),
+          ...(input.fullName !== undefined ? { fullName: saved.fullName } : {}),
+          ...(input.gender !== undefined ? { gender: saved.gender } : {}),
+          ...(parsedDob !== undefined ? { dateOfBirth: saved.dateOfBirth } : {}),
+          ...(input.nationality !== undefined ? { nationality: saved.nationality } : {}),
+          ...(input.passportNumber !== undefined ? { passportNumber: saved.passportNumber } : {}),
+          countryCode: saved.countryCode,
+          phone: saved.phone,
+          ...(input.email !== undefined ? { email: saved.email } : {}),
+        },
+      });
+
+      return saved;
     });
 
     await this.auditService.log({
@@ -1108,7 +1460,12 @@ export class OperationsService {
       action: 'CUSTOMER_UPDATED',
       entityType: 'Customer',
       entityId: updated.id,
-      afterJson: { fullName: updated.fullName, phone: updated.phone },
+      afterJson: {
+        fullName: updated.fullName,
+        phone: updated.phone,
+        assignedBranchId: updated.assignedBranchId,
+        assignedEmployeeId: updated.assignedEmployeeId,
+      },
     });
 
     return updated;
@@ -1119,11 +1476,16 @@ export class OperationsService {
     actorId: string,
     customerId: string,
     status: 'ACTIVE' | 'INACTIVE' | 'ARCHIVED',
+    user?: AuthenticatedUser,
   ) {
+    if (!['ACTIVE', 'INACTIVE', 'ARCHIVED'].includes(status)) {
+      throw new BadRequestException('Invalid customer status.');
+    }
     const existing = await this.prisma.customer.findFirst({
       where: { id: customerId, tenantId },
     });
     if (!existing) throw new NotFoundException('Customer not found');
+    await this.assertCustomerScope(tenantId, user, existing, 'crm');
 
     const updated = await this.prisma.customer.update({
       where: { id: existing.id },
@@ -1143,27 +1505,57 @@ export class OperationsService {
     return updated;
   }
 
-  async findCustomerByBarcode(tenantId: string, code: string) {
+  async findCustomerByBarcode(
+    tenantId: string,
+    code: string,
+    user?: AuthenticatedUser,
+  ) {
     const clean = code.trim();
     const customer = await this.prisma.customer.findFirst({
       where: {
         tenantId,
+        status: { not: 'MERGED_ARCHIVED' },
         OR: [
           { barcodeCode: { equals: clean, mode: 'insensitive' } },
           { customerCode: { equals: clean, mode: 'insensitive' } },
+          { passportNumber: { equals: clean, mode: 'insensitive' } },
+          {
+            serviceCases: {
+              some: {
+                OR: [
+                  { caseCode: { equals: clean, mode: 'insensitive' } },
+                  { orderCode: { equals: clean, mode: 'insensitive' } },
+                  {
+                    passportCustody: {
+                      some: {
+                        OR: [
+                          { barcodeCode: { equals: clean, mode: 'insensitive' } },
+                          { passportNumber: { equals: clean, mode: 'insensitive' } },
+                        ],
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          },
         ],
       },
       include: {
         applicants: { orderBy: { createdAt: 'asc' } },
         serviceCases: {
           orderBy: { createdAt: 'desc' },
-          take: 5,
+          take: 10,
+          include: {
+            passportCustody: { orderBy: { createdAt: 'desc' }, take: 10 },
+          },
         },
       },
     });
     if (!customer) {
       throw new NotFoundException(`No customer found for barcode ${clean}`);
     }
+    await this.assertCustomerScope(tenantId, user, customer, 'crm');
     return customer;
   }
 
@@ -1172,11 +1564,13 @@ export class OperationsService {
     actorId: string,
     customerId: string,
     dataUrl: string,
+    user?: AuthenticatedUser,
   ) {
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, tenantId },
     });
     if (!customer) throw new NotFoundException('Customer not found');
+    await this.assertCustomerScope(tenantId, user, customer, 'crm');
 
     const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(
       dataUrl.trim(),
@@ -1187,12 +1581,19 @@ export class OperationsService {
       );
     }
 
-    const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
-    const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
+    const claimedMime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
     const buffer = Buffer.from(match[2], 'base64');
     if (buffer.length > 5 * 1024 * 1024) {
       throw new BadRequestException('Customer photo must be 5 MB or smaller.');
     }
+    const { detectedMime } = validateBinaryFileSignature(
+      buffer,
+      'customer-photo.jpg',
+      claimedMime,
+      'JPG,JPEG,PNG,WEBP',
+    );
+    const mimeType = detectedMime;
+    const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg';
 
     let storageKey: string;
     let photoUrl: string;
@@ -1203,6 +1604,16 @@ export class OperationsService {
     } else {
       const tenantDir = path.join(CUSTOMER_PHOTOS_ROOT, tenantId);
       fs.mkdirSync(tenantDir, { recursive: true });
+      for (const oldExt of ['jpg', 'png', 'webp']) {
+        const oldPath = path.join(tenantDir, `${customer.id}.${oldExt}`);
+        if (fs.existsSync(oldPath)) {
+          try {
+            fs.unlinkSync(oldPath);
+          } catch {
+            // ignore cleanup failure
+          }
+        }
+      }
       const fileName = `${customer.id}.${ext}`;
       const fullPath = path.join(tenantDir, fileName);
       fs.writeFileSync(fullPath, buffer);
@@ -1343,7 +1754,7 @@ export class OperationsService {
           include: {
             invoices: { include: { payments: true }, orderBy: { createdAt: 'desc' } },
             statusHistory: { orderBy: { createdAt: 'desc' } },
-            passportCustody: { orderBy: { createdAt: 'desc' }, take: 2 },
+            passportCustody: { orderBy: { createdAt: 'desc' }, take: 20 },
             applicants: { include: { applicant: true } },
           },
           orderBy: { createdAt: 'desc' },
@@ -1482,6 +1893,12 @@ export class OperationsService {
     const safeServiceCases = customer.serviceCases.map((sc) => ({
       ...sc,
       branch: relatedBranchMap.get(sc.branchId) ?? branch,
+      passportCustody: (sc.passportCustody ?? []).map((pc) => ({
+        ...pc,
+        receivedPhotoUrl:
+          pc.receivedPhotoUrl ??
+          this.findReceivedPhotoUrl(tenantId, sc.id, pc.barcodeCode),
+      })),
       invoices: sc.invoices.map((inv) => ({
         ...inv,
         branch: relatedBranchMap.get(inv.branchId) ?? relatedBranchMap.get(sc.branchId) ?? branch,
@@ -1744,9 +2161,40 @@ export class OperationsService {
         flightInfo?: string;
       };
     },
+    user?: AuthenticatedUser,
   ) {
-    let companyId = input.companyId;
-    let branchId = input.branchId;
+    const customer = await this.prisma.customer.findFirst({
+      where: { id: input.customerId, tenantId },
+      select: {
+        id: true,
+        companyId: true,
+        status: true,
+        customerType: true,
+        assignedBranchId: true,
+        assignedEmployeeId: true,
+        _count: { select: { serviceCases: true } },
+      },
+    });
+    if (!customer || customer.status === 'MERGED_ARCHIVED') {
+      throw new NotFoundException('Customer not found or has been merged/archived.');
+    }
+    await this.assertCustomerScope(tenantId, user, customer, 'travel_ops');
+
+    const scope = resolveResourceScope(user, 'travel_ops', input.branchId);
+    let companyId = input.companyId ?? customer.companyId;
+    let branchId =
+      scope.enforcedBranchId ?? input.branchId ?? customer.assignedBranchId ?? undefined;
+    if (branchId) {
+      const targetBranch = await this.prisma.branch.findFirst({
+        where: { id: branchId, tenantId, deletedAt: null },
+        select: { id: true, companyId: true },
+      });
+      if (!targetBranch) {
+        branchId = undefined;
+      } else {
+        companyId = companyId ?? targetBranch.companyId;
+      }
+    }
     if (!companyId || !branchId) {
       const branch = await this.prisma.branch.findFirst({
         where: { tenantId, deletedAt: null },
@@ -1764,14 +2212,39 @@ export class OperationsService {
     const cost = toDec(input.supplierCost);
     let regPrice = toDec(input.regularPrice ?? input.sellingPrice);
     const disc = toDec(input.discount);
-    let price = toDec(input.sellingPrice);
+    let price =
+      input.sellingPrice !== undefined && String(input.sellingPrice).trim() !== ''
+        ? toDec(input.sellingPrice)
+        : Prisma.Decimal.max(new Prisma.Decimal(0), regPrice.sub(disc));
     const advance = toDec(input.advancePayment);
     let nextDestination = input.destination;
     let nextDetails: Record<string, unknown> = { ...(input.details ?? {}) };
 
-    if (input.category === 'AIR_TICKET' && input.airTicket) {
-      const fromMeta = findCountryByNameOrCode(input.airTicket.fromCountry);
-      const toMeta = findCountryByNameOrCode(input.airTicket.toCountry);
+    const detailsAirTicket =
+      input.details &&
+      typeof input.details === 'object' &&
+      !Array.isArray(input.details) &&
+      input.details.airTicket &&
+      typeof input.details.airTicket === 'object'
+        ? (input.details.airTicket as {
+            fromCountry?: string;
+            toCountry?: string;
+            ticketType?: 'ONE_WAY' | 'RETURN';
+            departureDate?: string;
+            returnDate?: string;
+            flightInfo?: string;
+          })
+        : undefined;
+    const resolvedAirTicket = input.airTicket ?? detailsAirTicket;
+
+    if (input.category === 'AIR_TICKET') {
+      if (!resolvedAirTicket?.fromCountry || !resolvedAirTicket?.toCountry) {
+        throw new BadRequestException(
+          'Air Ticket route details (Departure, Arrival, Ticket Type) are required.',
+        );
+      }
+      const fromMeta = findCountryByNameOrCode(resolvedAirTicket.fromCountry);
+      const toMeta = findCountryByNameOrCode(resolvedAirTicket.toCountry);
       if (!fromMeta || !toMeta) {
         throw new BadRequestException(
           'Please select valid Departure and Arrival countries for Air Ticket.',
@@ -1783,17 +2256,17 @@ export class OperationsService {
         );
       }
       const ticketType =
-        String(input.airTicket.ticketType || '').toUpperCase() === 'RETURN'
+        String(resolvedAirTicket.ticketType || '').toUpperCase() === 'RETURN'
           ? 'RETURN'
           : 'ONE_WAY';
-      if (ticketType === 'RETURN' && !input.airTicket.returnDate) {
+      if (ticketType === 'RETURN' && !resolvedAirTicket.returnDate) {
         throw new BadRequestException('Return Date is required for Return Ticket.');
       }
       if (
         ticketType === 'RETURN' &&
-        input.airTicket.departureDate &&
-        input.airTicket.returnDate &&
-        input.airTicket.returnDate < input.airTicket.departureDate
+        resolvedAirTicket.departureDate &&
+        resolvedAirTicket.returnDate &&
+        resolvedAirTicket.returnDate < resolvedAirTicket.departureDate
       ) {
         throw new BadRequestException(
           'Return Date cannot be earlier than Departure Date.',
@@ -1814,6 +2287,11 @@ export class OperationsService {
       }
       const authoritativeUnitPrice =
         ticketType === 'RETURN' ? activeRoute.returnPrice : activeRoute.oneWayPrice;
+      if (authoritativeUnitPrice.lte(0)) {
+        throw new BadRequestException(
+          `Configured Air Ticket price for ${fromMeta.name} → ${toMeta.name} is invalid.`,
+        );
+      }
       regPrice = authoritativeUnitPrice;
       price = Prisma.Decimal.max(new Prisma.Decimal(0), regPrice.sub(disc));
       nextDestination = `${fromMeta.name} → ${toMeta.name}`;
@@ -1826,9 +2304,9 @@ export class OperationsService {
           toCountryCode: toMeta.code,
           toCountry: toMeta.name,
           ticketType,
-          departureDate: input.airTicket.departureDate || null,
-          returnDate: ticketType === 'RETURN' ? input.airTicket.returnDate || null : null,
-          flightInfo: input.airTicket.flightInfo?.trim() || null,
+          departureDate: resolvedAirTicket.departureDate || null,
+          returnDate: ticketType === 'RETURN' ? resolvedAirTicket.returnDate || null : null,
+          flightInfo: resolvedAirTicket.flightInfo?.trim() || null,
           snapshotPrice: Number(authoritativeUnitPrice),
           capturedAt: new Date().toISOString(),
         },
@@ -1850,6 +2328,27 @@ export class OperationsService {
       nextDetails = { ...nextDetails, paymentCategory: cleanPaymentCategory };
     }
 
+    let validApplicantIds: string[] = [];
+    if (input.applicantIds && input.applicantIds.length > 0) {
+      const validApps = await this.prisma.applicant.findMany({
+        where: {
+          tenantId,
+          customerId: customer.id,
+          id: { in: input.applicantIds },
+        },
+        select: { id: true },
+      });
+      validApplicantIds = validApps.map((a) => a.id);
+    }
+
+    const resolvedStaffId =
+      (await this.resolveEmployeeProfileId(
+        tenantId,
+        input.assignedEmployeeId ?? input.assignedStaffId,
+      )) ??
+      (await this.resolveEmployeeProfileId(tenantId, customer.assignedEmployeeId)) ??
+      (await this.resolveEmployeeProfileId(tenantId, actorId));
+
     const token = randomBytes(3).toString('hex').toUpperCase();
     const caseCode = `FF-APP-${token}`;
     const orderCode = `FF-ORD-${token}`;
@@ -1862,7 +2361,7 @@ export class OperationsService {
           branchId: branchId!,
           caseCode,
           orderCode,
-          customerId: input.customerId,
+          customerId: customer.id,
           category: input.category,
           subCategory: cleanPaymentCategory
             ? cleanPaymentCategory.slice(0, 80)
@@ -1879,18 +2378,26 @@ export class OperationsService {
           advancePayment: advance,
           profitAmount: profit,
           currency: input.currency ?? 'BDT',
-          assignedStaffId: input.assignedEmployeeId ?? input.assignedStaffId ?? actorId,
+          assignedStaffId: resolvedStaffId ?? null,
           assignedAgentId: input.assignedAgentId,
           internalNotes: input.internalNotes,
           details: nextDetails as Prisma.InputJsonValue,
         },
       });
 
+      // Automatically promote NEW client to EXISTING (Repeat) once they have 2+ applications
+      if (customer.customerType === 'NEW' && customer._count.serviceCases >= 1) {
+        await tx.customer.update({
+          where: { id: customer.id },
+          data: { customerType: 'EXISTING' },
+        });
+      }
+
       await this.recordCustomCommissionTx(tx, {
         tenantId,
         companyId: companyId!,
         serviceCaseId: created.id,
-        employeeId: input.assignedEmployeeId ?? input.assignedStaffId ?? actorId,
+        employeeId: resolvedStaffId,
         commissionType: input.commissionType,
         commissionValue: input.commissionValue,
         sellingPrice: price,
@@ -1920,9 +2427,9 @@ export class OperationsService {
         currencyDisplay: currencyValidation.value,
       });
 
-      if (input.applicantIds && input.applicantIds.length > 0) {
+      if (validApplicantIds.length > 0) {
         await tx.applicationApplicant.createMany({
-          data: input.applicantIds.map((applicantId) => ({
+          data: validApplicantIds.map((applicantId) => ({
             serviceCaseId: created.id,
             applicantId,
           })),
@@ -1937,7 +2444,7 @@ export class OperationsService {
           previousStatus: null,
           newStatus: 'New Application',
           updatedById: actorId,
-          assignedEmployeeId: input.assignedStaffId ?? actorId,
+          assignedEmployeeId: resolvedStaffId ?? null,
           description: 'Application created',
         },
       });
@@ -2073,12 +2580,31 @@ export class OperationsService {
           { caseCode: cleanCode },
           { orderCode: cleanCode },
           { customer: { customerCode: cleanCode } },
+          {
+            passportCustody: {
+              some: { barcodeCode: { equals: cleanCode, mode: 'insensitive' } },
+            },
+          },
         ],
       },
       orderBy: { createdAt: 'desc' },
       include: {
         customer: {
           select: { fullName: true, customerCode: true, phone: true },
+        },
+        passportCustody: {
+          orderBy: { createdAt: 'desc' },
+          take: 10,
+          select: {
+            barcodeCode: true,
+            passportReceived: true,
+            officeHoldsPassport: true,
+            officeHoldsDocs: true,
+            heldCategories: true,
+            receivedDate: true,
+            deliveredDate: true,
+            deliveryMethod: true,
+          },
         },
         statusHistory: {
           orderBy: { createdAt: 'desc' },
@@ -2091,8 +2617,8 @@ export class OperationsService {
           },
         },
         invoices: {
+          where: { isCancelled: false },
           orderBy: { createdAt: 'desc' },
-          take: 1,
           select: {
             invoiceNumber: true,
             totalAmount: true,
@@ -2126,9 +2652,16 @@ export class OperationsService {
       .join(' ');
 
     const selling = Number(sc.sellingPrice) || 0;
-    const inv = sc.invoices[0];
-    const paid = inv ? Number(inv.paidAmount) : Number(sc.advancePayment) || 0;
-    const total = inv ? Number(inv.totalAmount) : selling;
+    const activeInvs = sc.invoices.filter((i) => i.status !== 'REFUNDED');
+    const inv = activeInvs[0] ?? sc.invoices[0];
+    const paid =
+      sc.invoices.length > 0
+        ? activeInvs.reduce((s, i) => s + Number(i.paidAmount || 0), 0)
+        : Number(sc.advancePayment) || 0;
+    const total =
+      sc.invoices.length > 0
+        ? activeInvs.reduce((s, i) => s + Number(i.totalAmount || 0), 0)
+        : selling;
 
     return {
       caseCode: sc.caseCode,
@@ -2152,10 +2685,34 @@ export class OperationsService {
             qrVerifyToken: inv?.qrVerifyToken ?? null,
           }
         : null,
+      passportCustody: (() => {
+        const pc = sc.passportCustody?.[0];
+        if (!pc) return null;
+        const state = pc.deliveredDate
+          ? 'DELIVERED'
+          : pc.officeHoldsPassport
+            ? 'PASSPORT_IN_OFFICE'
+            : pc.officeHoldsDocs
+              ? 'DOCS_IN_OFFICE'
+              : 'NOT_IN_OFFICE';
+        return {
+          state,
+          barcodeCode: pc.barcodeCode,
+          officeHoldsPassport: pc.officeHoldsPassport,
+          officeHoldsDocs: pc.officeHoldsDocs,
+          heldCategories: Array.isArray(pc.heldCategories)
+            ? (pc.heldCategories as string[])
+            : [],
+          receivedDate: pc.receivedDate,
+          deliveredDate: pc.deliveredDate,
+          deliveryMethod: pc.deliveryMethod,
+        };
+      })(),
       timeline: sc.statusHistory.map((h) => ({
         id: h.id,
         status: h.newStatus,
-        note: h.customerVisibleNote || h.description || null,
+        // Strictly return customer-visible notes only; never leak internal staff remarks.
+        note: h.customerVisibleNote || null,
         at: h.createdAt,
       })),
     };
@@ -2228,17 +2785,32 @@ export class OperationsService {
       commissionType?: 'NONE' | 'FIXED' | 'PERCENT_SELLING' | 'PERCENT_MARGIN';
       commissionValue?: string;
     },
+    user?: AuthenticatedUser,
   ) {
     const existing = await this.prisma.serviceCase.findFirst({
       where: { id: caseId, tenantId },
     });
     if (!existing) throw new NotFoundException('Service file not found');
+    await this.assertCaseScope(tenantId, user, existing, 'travel_ops');
 
-    const cost = new Prisma.Decimal(input.supplierCost ?? existing.supplierCost.toString());
-    const regPrice = new Prisma.Decimal(input.regularPrice ?? input.sellingPrice ?? '0');
-    const disc = new Prisma.Decimal(input.discount ?? '0');
-    const price = new Prisma.Decimal(input.sellingPrice ?? '0');
-    const advance = new Prisma.Decimal(input.advancePayment ?? existing.advancePayment.toString());
+    const safeDec = (raw: string | undefined, fallback: Prisma.Decimal, label: string) => {
+      if (raw === undefined) return fallback;
+      const num = Number(String(raw).replace(/,/g, '').trim());
+      if (!Number.isFinite(num)) {
+        throw new BadRequestException(`Invalid numeric amount for ${label}.`);
+      }
+      return new Prisma.Decimal(num.toFixed(4));
+    };
+
+    const cost = safeDec(input.supplierCost, existing.supplierCost, 'supplierCost');
+    const regPrice = safeDec(
+      input.regularPrice ?? input.sellingPrice,
+      existing.regularPrice,
+      'regularPrice',
+    );
+    const disc = safeDec(input.discount, new Prisma.Decimal(0), 'discount');
+    const price = safeDec(input.sellingPrice, existing.sellingPrice, 'sellingPrice');
+    const advance = safeDec(input.advancePayment, existing.advancePayment, 'advancePayment');
     if (cost.lt(0) || regPrice.lt(0) || disc.lt(0) || price.lt(0) || advance.lt(0)) {
       throw new BadRequestException('Pricing amounts cannot be negative.');
     }
@@ -2246,6 +2818,9 @@ export class OperationsService {
       throw new BadRequestException('Advance payment cannot exceed selling price.');
     }
     const profit = price.sub(cost);
+    const resolvedEmpId = input.assignedEmployeeId
+      ? await this.resolveEmployeeProfileId(tenantId, input.assignedEmployeeId)
+      : undefined;
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const sc = await tx.serviceCase.update({
@@ -2257,7 +2832,7 @@ export class OperationsService {
           sellingPrice: price,
           advancePayment: advance,
           profitAmount: profit,
-          ...(input.assignedEmployeeId ? { assignedStaffId: input.assignedEmployeeId } : {}),
+          ...(resolvedEmpId ? { assignedStaffId: resolvedEmpId } : {}),
         },
       });
 
@@ -2265,7 +2840,7 @@ export class OperationsService {
         tenantId,
         companyId: existing.companyId,
         serviceCaseId: existing.id,
-        employeeId: input.assignedEmployeeId,
+        employeeId: resolvedEmpId ?? existing.assignedStaffId ?? undefined,
         commissionType: input.commissionType,
         commissionValue: input.commissionValue,
         sellingPrice: price,
@@ -2289,13 +2864,16 @@ export class OperationsService {
         orderBy: { createdAt: 'asc' },
       });
       const mainInv =
-        linkedInvs.find((i) => i.invoiceType === 'MAIN') ??
-        (linkedInvs.length === 1 ? linkedInvs[0] : null);
+        linkedInvs.find((i) => i.invoiceType === 'MAIN' && i.status !== 'REFUNDED') ??
+        (linkedInvs.length === 1 && linkedInvs[0].status !== 'REFUNDED'
+          ? linkedInvs[0]
+          : null);
       if (mainInv) {
-        const nextInvPaid =
-          input.advancePayment !== undefined ? advance : mainInv.paidAmount;
+        // Preserve authoritative paidAmount from recorded Payment ledger (never blindly overwrite paidAmount)
+        const nextInvPaid = mainInv.paidAmount;
+        const totalWithTax = price.add(mainInv.taxAmount);
         const nextInvStatus =
-          nextInvPaid.gte(price) && price.gt(0)
+          nextInvPaid.gte(totalWithTax) && totalWithTax.gt(0)
             ? 'PAID'
             : nextInvPaid.gt(0)
               ? 'PARTIALLY_PAID'
@@ -2305,8 +2883,7 @@ export class OperationsService {
           data: {
             subtotal: regPrice,
             discount: disc,
-            totalAmount: price,
-            paidAmount: nextInvPaid,
+            totalAmount: totalWithTax,
             status: nextInvStatus,
           },
         });
@@ -2343,39 +2920,66 @@ export class OperationsService {
       customerVisibleNote?: string;
       nextFollowUpAt?: string;
     },
+    user?: AuthenticatedUser,
   ) {
+    const cleanStatus = (input.newStatus ?? '').trim();
+    if (!cleanStatus) {
+      throw new BadRequestException('New status is required.');
+    }
     const existing = await this.prisma.serviceCase.findFirst({
       where: { id: caseId, tenantId },
     });
     if (!existing) throw new NotFoundException('Application not found');
+    await this.assertCaseScope(tenantId, user, existing, 'travel_ops');
 
-    const [updated, history] = await this.prisma.$transaction([
-      this.prisma.serviceCase.update({
+    const resolvedEmpId = input.assignedEmployeeId
+      ? await this.resolveEmployeeProfileId(tenantId, input.assignedEmployeeId)
+      : undefined;
+    const parsedFollowUp = this.parseOptionalDate(input.nextFollowUpAt, 'nextFollowUpAt');
+    const isDeliveredStatus =
+      cleanStatus.toUpperCase().replace(/\s+/g, '_') === 'DELIVERED';
+
+    const { updated, history } = await this.prisma.$transaction(async (tx) => {
+      const saved = await tx.serviceCase.update({
         where: { id: existing.id },
         data: {
-          status: input.newStatus,
-          ...(input.assignedEmployeeId
-            ? { assignedStaffId: input.assignedEmployeeId }
-            : {}),
+          status: cleanStatus,
+          ...(resolvedEmpId ? { assignedStaffId: resolvedEmpId } : {}),
         },
-      }),
-      this.prisma.applicationStatusHistory.create({
+      });
+      const hist = await tx.applicationStatusHistory.create({
         data: {
           tenantId,
           serviceCaseId: existing.id,
           previousStatus: existing.status,
-          newStatus: input.newStatus,
+          newStatus: cleanStatus,
           updatedById: actorId,
-          assignedEmployeeId: input.assignedEmployeeId ?? existing.assignedStaffId,
+          assignedEmployeeId: resolvedEmpId ?? existing.assignedStaffId,
           description: input.description,
           internalNotes: input.internalNotes,
           customerVisibleNote: input.customerVisibleNote,
-          nextFollowUpAt: input.nextFollowUpAt
-            ? new Date(input.nextFollowUpAt)
-            : null,
+          nextFollowUpAt: parsedFollowUp,
         },
-      }),
-    ]);
+      });
+      // Keep Passport Custody synchronized when application is marked DELIVERED
+      if (isDeliveredStatus) {
+        await tx.physicalDocumentCustody.updateMany({
+          where: {
+            tenantId,
+            serviceCaseId: existing.id,
+            deliveredDate: null,
+            OR: [{ officeHoldsPassport: true }, { officeHoldsDocs: true }],
+          },
+          data: {
+            officeHoldsPassport: false,
+            officeHoldsDocs: false,
+            deliveredDate: new Date(),
+            deliveredById: actorId,
+          },
+        });
+      }
+      return { updated: saved, history: hist };
+    });
 
     await this.auditService.log({
       tenantId,
@@ -2384,7 +2988,7 @@ export class OperationsService {
       entityType: 'ServiceCase',
       entityId: existing.id,
       beforeJson: { status: existing.status },
-      afterJson: { status: input.newStatus },
+      afterJson: { status: cleanStatus },
     });
 
     return { application: updated, historyEntry: history };
@@ -2406,120 +3010,433 @@ export class OperationsService {
     return null;
   }
 
+  async getBranchCustodyPhotoPolicyMap(
+    tenantId: string,
+  ): Promise<Map<string, boolean>> {
+    const map = new Map<string, boolean>();
+    const setting = await this.prisma.systemSetting.findUnique({
+      where: {
+        tenantId_settingKey: {
+          tenantId,
+          settingKey: 'BRANCH_CUSTOM_CONFIGS',
+        },
+      },
+    });
+    if (
+      setting?.valueJson &&
+      typeof setting.valueJson === 'object' &&
+      !Array.isArray(setting.valueJson)
+    ) {
+      for (const [branchId, cfg] of Object.entries(
+        setting.valueJson as Record<string, { requirePassportCustodyPhoto?: boolean }>,
+      )) {
+        if (cfg && typeof cfg.requirePassportCustodyPhoto === 'boolean') {
+          map.set(branchId, cfg.requirePassportCustodyPhoto);
+        }
+      }
+    }
+    return map;
+  }
+
+  private async assertCustodyPermissionAndScope(
+    tenantId: string,
+    user: AuthenticatedUser | undefined,
+    serviceCase: {
+      branchId: string;
+      assignedStaffId?: string | null;
+      assignedAgentId?: string | null;
+    },
+    mode: 'view' | 'write',
+  ) {
+    if (!user) return;
+    if (user.category === UserCategory.CUSTOMER) {
+      throw new ForbiddenException(
+        'Passport custody records are restricted to authorized office staff.',
+      );
+    }
+
+    const isPrivileged =
+      Boolean(user.isOwnership) || user.category === UserCategory.SUPER_ADMIN;
+
+    if (!isPrivileged) {
+      const perms = user.permissions ?? [];
+      const hasAction =
+        mode === 'write'
+          ? perms.some(
+              (p) =>
+                (p.resource === 'travel_ops' &&
+                  (p.action === PermissionAction.EDIT ||
+                    p.action === PermissionAction.CREATE)) ||
+                (p.resource === 'documents' &&
+                  p.action === PermissionAction.CREATE) ||
+                p.resource === '*',
+            )
+          : perms.some(
+              (p) =>
+                (['travel_ops', 'crm', 'documents'].includes(p.resource) &&
+                  p.action === PermissionAction.VIEW) ||
+                p.resource === '*',
+            );
+      if (!hasAction) {
+        throw new ForbiddenException(
+          mode === 'write'
+            ? 'Insufficient permission to update passport custody.'
+            : 'Insufficient permission to view passport custody photos.',
+        );
+      }
+    }
+
+    // Pick the resource the user actually holds permissions on for accurate data scoping
+    const perms = user.permissions ?? [];
+    const scopeResource =
+      mode === 'write'
+        ? perms.some((p) => p.resource === 'travel_ops')
+          ? 'travel_ops'
+          : 'documents'
+        : perms.some((p) => p.resource === 'travel_ops')
+          ? 'travel_ops'
+          : perms.some((p) => p.resource === 'crm')
+            ? 'crm'
+            : 'documents';
+
+    const scope = resolveResourceScope(user, scopeResource);
+    if (
+      scope.enforcedBranchId &&
+      serviceCase.branchId &&
+      serviceCase.branchId !== scope.enforcedBranchId
+    ) {
+      throw new ForbiddenException(
+        'Access denied: this application belongs to a different branch.',
+      );
+    }
+    if (scope.ownUserIdOnly) {
+      const emp = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId, userId: scope.ownUserIdOnly },
+        select: { id: true },
+      });
+      const ownSet = new Set(
+        [scope.ownUserIdOnly, emp?.id].filter((v): v is string => Boolean(v)),
+      );
+      const isAssigned =
+        (serviceCase.assignedStaffId && ownSet.has(serviceCase.assignedStaffId)) ||
+        (serviceCase.assignedAgentId && ownSet.has(serviceCase.assignedAgentId));
+      if (!isAssigned) {
+        throw new ForbiddenException(
+          'Access denied: you are not assigned to this application.',
+        );
+      }
+    }
+  }
+
+  private removeDiskCustodyPhotos(
+    tenantId: string,
+    barcodeCode: string,
+    kind: 'received' | 'delivered',
+  ) {
+    if (process.env.VERCEL) return;
+    const dir = path.join(CUSTOMER_PHOTOS_ROOT, tenantId, 'custody');
+    for (const oldExt of ['jpg', 'png', 'webp']) {
+      const oldPath = path.join(dir, `${barcodeCode}-${kind}.${oldExt}`);
+      if (fs.existsSync(oldPath)) {
+        try {
+          fs.unlinkSync(oldPath);
+        } catch {
+          // ignore cleanup failure
+        }
+      }
+    }
+  }
+
+  private saveCustodyPhoto(
+    tenantId: string,
+    serviceCaseId: string,
+    barcodeCode: string,
+    kind: 'received' | 'delivered',
+    dataUrl: string,
+    label: string,
+  ): string {
+    const m = /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(
+      dataUrl.trim(),
+    );
+    if (!m) {
+      throw new BadRequestException(`${label} must be JPEG, PNG, or WEBP.`);
+    }
+    const buf = Buffer.from(m[2], 'base64');
+    if (buf.length > 5 * 1024 * 1024) {
+      throw new BadRequestException(`${label} must be 5 MB or smaller.`);
+    }
+    const { detectedMime, detectedExt } = validateBinaryFileSignature(
+      buf,
+      `${kind}.${m[1].includes('png') ? 'png' : m[1].includes('webp') ? 'webp' : 'jpg'}`,
+      m[1],
+      'JPG,JPEG,PNG,WEBP',
+    );
+    const mimeType = detectedMime;
+
+    // On serverless/ephemeral hosting (Vercel), persist compact data URL directly in DB (@db.Text)
+    if (process.env.VERCEL) {
+      return `data:${mimeType};base64,${buf.toString('base64')}`;
+    }
+
+    const dir = path.join(CUSTOMER_PHOTOS_ROOT, tenantId, 'custody');
+    fs.mkdirSync(dir, { recursive: true });
+    this.removeDiskCustodyPhotos(tenantId, barcodeCode, kind);
+    const ext = detectedExt.toLowerCase();
+    const fname = `${barcodeCode}-${kind}.${ext}`;
+    fs.writeFileSync(path.join(dir, fname), buf);
+    return `/api/v1/operations/cases/${serviceCaseId}/custody-photo/${fname}`;
+  }
+
   async upsertPassportCustody(
     tenantId: string,
     actorId: string,
     caseId: string,
-    input: {
-      applicantName: string;
-      passportNumber?: string;
-      passportReceived: boolean;
-      docsReceivedInOffice: boolean;
-      officeHoldsPassport: boolean;
-      officeHoldsDocs: boolean;
-      deliveryRequired: boolean;
-      deliveryMethod?: string;
-      deliveryAddress?: string;
-      receivedPhotoDataUrl?: string;
-      deliveryPhotoDataUrl?: string;
-      receiverName?: string;
-      receiverPhone?: string;
-      internalRemarks?: string;
-      markDelivered?: boolean;
-    },
+    input: RecordPassportCustodyDto,
+    user?: AuthenticatedUser,
   ) {
     const serviceCase = await this.prisma.serviceCase.findFirst({
       where: { id: caseId, tenantId },
+      include: {
+        customer: { select: { id: true, fullName: true, passportNumber: true } },
+        applicants: {
+          include: {
+            applicant: {
+              select: { id: true, fullName: true, passportNumber: true },
+            },
+          },
+        },
+      },
     });
     if (!serviceCase) throw new NotFoundException('Application not found');
 
-    const existing = await this.prisma.physicalDocumentCustody.findFirst({
-      where: { tenantId, serviceCaseId: serviceCase.id },
-      orderBy: { createdAt: 'desc' },
-    });
+    await this.assertCustodyPermissionAndScope(
+      tenantId,
+      user,
+      serviceCase,
+      'write',
+    );
+
+    const targetApplicantId = input.applicantId?.trim() || null;
+    if (targetApplicantId) {
+      const applicantExists = await this.prisma.applicant.findFirst({
+        where: {
+          id: targetApplicantId,
+          tenantId,
+          customerId: serviceCase.customerId,
+        },
+        select: { id: true },
+      });
+      if (!applicantExists) {
+        throw new BadRequestException(
+          'Selected applicant does not belong to this client.',
+        );
+      }
+    }
+
+    let existing = targetApplicantId
+      ? await this.prisma.physicalDocumentCustody.findFirst({
+          where: {
+            tenantId,
+            serviceCaseId: serviceCase.id,
+            applicantId: targetApplicantId,
+          },
+          orderBy: { createdAt: 'desc' },
+        })
+      : await this.prisma.physicalDocumentCustody.findFirst({
+          where: { tenantId, serviceCaseId: serviceCase.id },
+          orderBy: { createdAt: 'desc' },
+        });
+
+    // If this is the first applicant selected on a legacy record with applicantId=null, reuse that record instead of duplicating
+    if (!existing && targetApplicantId) {
+      const legacyNull = await this.prisma.physicalDocumentCustody.findFirst({
+        where: {
+          tenantId,
+          serviceCaseId: serviceCase.id,
+          applicantId: null,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (legacyNull) {
+        existing = legacyNull;
+      }
+    }
 
     const barcodeCode =
       existing?.barcodeCode ||
       `FF-DOC-${randomBytes(4).toString('hex').toUpperCase()}`;
 
-    const dir = path.join(CUSTOMER_PHOTOS_ROOT, tenantId, 'custody');
-    let receivedPhotoUrl = this.findReceivedPhotoUrl(
-      tenantId,
-      serviceCase.id,
-      barcodeCode,
-    );
-    if (input.receivedPhotoDataUrl) {
-      const m = /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(
-        input.receivedPhotoDataUrl.trim(),
+    let receivedPhotoUrl: string | null =
+      existing?.receivedPhotoUrl ??
+      this.findReceivedPhotoUrl(tenantId, serviceCase.id, barcodeCode);
+
+    if (input.clearReceivedPhoto && !input.receivedPhotoDataUrl) {
+      this.removeDiskCustodyPhotos(tenantId, barcodeCode, 'received');
+      receivedPhotoUrl = null;
+    } else if (input.receivedPhotoDataUrl) {
+      receivedPhotoUrl = this.saveCustodyPhoto(
+        tenantId,
+        serviceCase.id,
+        barcodeCode,
+        'received',
+        input.receivedPhotoDataUrl,
+        'Received passport picture',
       );
-      if (!m) {
-        throw new BadRequestException('Received passport picture must be JPEG, PNG, or WEBP.');
-      }
-      const buf = Buffer.from(m[2], 'base64');
-      if (buf.length > 5 * 1024 * 1024) {
-        throw new BadRequestException('Received passport picture must be 5 MB or smaller.');
-      }
-      fs.mkdirSync(dir, { recursive: true });
-      // Remove any prior received photo with a different extension
-      for (const oldExt of ['jpg', 'png', 'webp']) {
-        const oldPath = path.join(dir, `${barcodeCode}-received.${oldExt}`);
-        if (fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
-      }
-      const ext = m[1].includes('png') ? 'png' : m[1].includes('webp') ? 'webp' : 'jpg';
-      const fname = `${barcodeCode}-received.${ext}`;
-      fs.writeFileSync(path.join(dir, fname), buf);
-      receivedPhotoUrl = `/api/v1/operations/cases/${serviceCase.id}/custody-photo/${fname}`;
     }
 
-    let deliveryPhotoUrl: string | undefined =
-      existing?.deliveryPhotoUrl ?? undefined;
-    if (input.deliveryPhotoDataUrl) {
-      const m = /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(
-        input.deliveryPhotoDataUrl.trim(),
+    let deliveryPhotoUrl: string | null = existing?.deliveryPhotoUrl ?? null;
+    if (input.clearDeliveryPhoto && !input.deliveryPhotoDataUrl) {
+      this.removeDiskCustodyPhotos(tenantId, barcodeCode, 'delivered');
+      deliveryPhotoUrl = null;
+    } else if (input.deliveryPhotoDataUrl) {
+      deliveryPhotoUrl = this.saveCustodyPhoto(
+        tenantId,
+        serviceCase.id,
+        barcodeCode,
+        'delivered',
+        input.deliveryPhotoDataUrl,
+        'Delivery picture',
       );
-      if (!m) {
-        throw new BadRequestException('Delivery picture must be JPEG, PNG, or WEBP.');
-      }
-      const buf = Buffer.from(m[2], 'base64');
-      if (buf.length > 5 * 1024 * 1024) {
-        throw new BadRequestException('Delivery picture must be 5 MB or smaller.');
-      }
-      fs.mkdirSync(dir, { recursive: true });
-      const ext = m[1].includes('png') ? 'png' : m[1].includes('webp') ? 'webp' : 'jpg';
-      const fname = `${barcodeCode}-delivered.${ext}`;
-      fs.writeFileSync(path.join(dir, fname), buf);
-      deliveryPhotoUrl = `/api/v1/operations/cases/${serviceCase.id}/custody-photo/${fname}`;
     }
+
+    const normalizeHeldCategories = (raw?: unknown): string[] => {
+      if (!Array.isArray(raw)) return [];
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const item of raw) {
+        const trimmed = typeof item === 'string' ? item.trim().slice(0, 80) : '';
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(trimmed);
+        if (out.length >= 20) break;
+      }
+      return out;
+    };
+
+    let resolvedHeldCategories: string[];
+    let resolvedHoldsPassport: boolean;
+    let resolvedHoldsDocs: boolean;
+
+    if (Array.isArray(input.heldCategories)) {
+      const normalized = normalizeHeldCategories(input.heldCategories);
+      if (input.markDelivered) {
+        resolvedHoldsPassport = false;
+        resolvedHoldsDocs = false;
+        resolvedHeldCategories =
+          normalized.length > 0
+            ? normalized
+            : normalizeHeldCategories(existing?.heldCategories);
+      } else {
+        resolvedHeldCategories = normalized;
+        resolvedHoldsPassport = normalized.some(
+          (c) => c.toLowerCase() === 'passport',
+        );
+        resolvedHoldsDocs = normalized.some(
+          (c) => c.toLowerCase() !== 'passport',
+        );
+      }
+    } else {
+      resolvedHoldsPassport = input.markDelivered
+        ? false
+        : input.officeHoldsPassport;
+      resolvedHoldsDocs = input.markDelivered ? false : input.officeHoldsDocs;
+      const existingCats = normalizeHeldCategories(existing?.heldCategories);
+      if (existingCats.length > 0) {
+        resolvedHeldCategories = existingCats;
+      } else {
+        resolvedHeldCategories = [
+          ...(input.officeHoldsPassport ? ['Passport'] : []),
+          ...(input.officeHoldsDocs ? ['Office Document'] : []),
+        ];
+      }
+    }
+
+    const resolvedPassportReceived =
+      input.passportReceived || resolvedHoldsPassport;
+    const resolvedDocsReceived =
+      input.docsReceivedInOffice || resolvedHoldsDocs;
+
+    // Enforce branch-level requirePassportCustodyPhoto policy when enabled.
+    // Only ownership/management roles may invoke skipPhotoPolicy bypass.
+    const exceptionReason = input.photoPolicyExceptionReason?.trim() || null;
+    const canBypassPhotoPolicy =
+      !user ||
+      Boolean(user.isOwnership) ||
+      ['SUPER_ADMIN', 'CEO', 'MANAGEMENT', 'BRANCH_MANAGER'].includes(user.category);
+    if (!(input.skipPhotoPolicy && canBypassPhotoPolicy)) {
+      const policyMap = await this.getBranchCustodyPhotoPolicyMap(tenantId);
+      const requirePhoto = policyMap.get(serviceCase.branchId) ?? false;
+      if (requirePhoto) {
+        if (input.markDelivered && !deliveryPhotoUrl && !exceptionReason) {
+          throw new BadRequestException(
+            'Branch policy requires a delivery proof photo (or an exception reason) to mark passport as delivered.',
+          );
+        }
+        if (
+          !input.markDelivered &&
+          resolvedHoldsPassport &&
+          !receivedPhotoUrl &&
+          !exceptionReason
+        ) {
+          throw new BadRequestException(
+            'Branch policy requires a received passport photo (or an exception reason) when holding a passport in office.',
+          );
+        }
+      }
+    }
+
+    const cleanPassportNumber = input.passportNumber?.trim() || null;
+    const cleanSubmittedBy =
+      input.submittedByName !== undefined
+        ? input.submittedByName.trim() || null
+        : existing?.submittedByName ?? null;
+    const cleanReceivedBy =
+      input.receivedByName !== undefined
+        ? input.receivedByName.trim() || null
+        : existing?.receivedByName ?? null;
+    const cleanRemarks = (() => {
+      const base = input.internalRemarks?.trim() || '';
+      if (!exceptionReason) return base || null;
+      const tag = `[Photo Policy Exception: ${exceptionReason}]`;
+      return base.includes(tag) ? base : base ? `${base}\n${tag}` : tag;
+    })();
 
     const custodyPayload = {
-      applicantName: input.applicantName,
-      passportNumber: input.passportNumber,
-      passportReceived: input.passportReceived,
-      docsReceivedInOffice: input.docsReceivedInOffice,
-      officeHoldsPassport: input.officeHoldsPassport,
-      officeHoldsDocs: input.officeHoldsDocs,
+      applicantId: targetApplicantId ?? existing?.applicantId ?? null,
+      applicantName: input.applicantName.trim(),
+      passportNumber: cleanPassportNumber,
+      passportReceived: resolvedPassportReceived,
+      docsReceivedInOffice: resolvedDocsReceived,
+      officeHoldsPassport: resolvedHoldsPassport,
+      officeHoldsDocs: resolvedHoldsDocs,
+      heldCategories: resolvedHeldCategories,
+      submittedByName: cleanSubmittedBy,
+      receivedByName: cleanReceivedBy,
       deliveryRequired: input.deliveryRequired,
       receivedDate:
-        input.passportReceived || input.docsReceivedInOffice
+        resolvedPassportReceived || resolvedDocsReceived
           ? existing?.receivedDate ?? new Date()
           : existing?.receivedDate ?? null,
       receivedById:
-        input.passportReceived || input.docsReceivedInOffice
+        resolvedPassportReceived || resolvedDocsReceived
           ? existing?.receivedById ?? actorId
           : existing?.receivedById ?? null,
+      receivedPhotoUrl,
       deliveredDate: input.markDelivered
         ? existing?.deliveredDate ?? new Date()
         : null,
       deliveredById: input.markDelivered
         ? existing?.deliveredById ?? actorId
         : null,
-      deliveryMethod: input.deliveryMethod,
-      deliveryAddress: input.deliveryAddress,
+      deliveryMethod: input.deliveryMethod?.trim() || null,
+      deliveryAddress: input.deliveryAddress?.trim() || null,
       deliveryPhotoUrl,
-      receiverName: input.receiverName,
-      receiverPhone: input.receiverPhone,
+      receiverName: input.receiverName?.trim() || null,
+      receiverPhone: input.receiverPhone?.trim() || null,
       barcodeCode,
-      internalRemarks: input.internalRemarks,
+      internalRemarks: cleanRemarks,
     };
 
     const custody = existing
@@ -2535,7 +3452,70 @@ export class OperationsService {
           },
         });
 
+    // Two-way sync passportNumber back to Applicant / Customer when empty
+    if (cleanPassportNumber) {
+      if (targetApplicantId) {
+        const linked = serviceCase.applicants.find(
+          (a) => a.applicantId === targetApplicantId,
+        )?.applicant;
+        if (!linked?.passportNumber?.trim()) {
+          await this.prisma.applicant.updateMany({
+            where: {
+              id: targetApplicantId,
+              tenantId,
+              OR: [{ passportNumber: null }, { passportNumber: '' }],
+            },
+            data: { passportNumber: cleanPassportNumber },
+          });
+        }
+        const isPrimaryApplicant =
+          serviceCase.applicants[0]?.applicantId === targetApplicantId ||
+          (linked?.fullName ?? '').trim().toLowerCase() ===
+            (serviceCase.customer?.fullName ?? '').trim().toLowerCase();
+        if (isPrimaryApplicant && !serviceCase.customer?.passportNumber?.trim()) {
+          await this.prisma.customer.updateMany({
+            where: {
+              id: serviceCase.customerId,
+              tenantId,
+              OR: [{ passportNumber: null }, { passportNumber: '' }],
+            },
+            data: { passportNumber: cleanPassportNumber },
+          });
+        }
+      } else {
+        if (!serviceCase.customer?.passportNumber?.trim()) {
+          await this.prisma.customer.updateMany({
+            where: {
+              id: serviceCase.customerId,
+              tenantId,
+              OR: [{ passportNumber: null }, { passportNumber: '' }],
+            },
+            data: { passportNumber: cleanPassportNumber },
+          });
+        }
+        const primaryApplicant = serviceCase.applicants[0]?.applicant;
+        if (primaryApplicant && !primaryApplicant.passportNumber?.trim()) {
+          await this.prisma.applicant.updateMany({
+            where: {
+              id: primaryApplicant.id,
+              tenantId,
+              OR: [{ passportNumber: null }, { passportNumber: '' }],
+            },
+            data: { passportNumber: cleanPassportNumber },
+          });
+        }
+      }
+    }
+
     // Synchronize ServiceCase status with Passport Custody delivery state
+    const allCustodyRecords = await this.prisma.physicalDocumentCustody.findMany({
+      where: { tenantId, serviceCaseId: serviceCase.id },
+      select: { id: true, deliveredDate: true },
+    });
+    const allDelivered =
+      allCustodyRecords.length > 0 &&
+      allCustodyRecords.every((r) => Boolean(r.deliveredDate));
+
     const currentStatusNorm = (serviceCase.status ?? '')
       .trim()
       .toUpperCase()
@@ -2544,7 +3524,12 @@ export class OperationsService {
       currentStatusNorm,
     );
 
-    if (input.markDelivered && currentStatusNorm !== 'DELIVERED' && !isTerminalExcluded) {
+    if (
+      input.markDelivered &&
+      allDelivered &&
+      currentStatusNorm !== 'DELIVERED' &&
+      !isTerminalExcluded
+    ) {
       await this.prisma.$transaction([
         this.prisma.serviceCase.update({
           where: { id: serviceCase.id },
@@ -2589,22 +3574,105 @@ export class OperationsService {
       entityType: 'PhysicalDocumentCustody',
       entityId: custody.id,
       afterJson: {
+        serviceCaseId: serviceCase.id,
+        applicantId: custody.applicantId,
         barcodeCode,
-        passportReceived: input.passportReceived,
-        markDelivered: input.markDelivered,
+        passportNumber: cleanPassportNumber,
+        passportReceived: resolvedPassportReceived,
+        officeHoldsPassport: resolvedHoldsPassport,
+        officeHoldsDocs: resolvedHoldsDocs,
+        heldCategories: resolvedHeldCategories,
+        submittedByName: cleanSubmittedBy,
+        receivedByName: cleanReceivedBy,
+        deliveryMethod: custody.deliveryMethod,
+        markDelivered: Boolean(input.markDelivered),
+        ...(exceptionReason ? { photoPolicyExceptionReason: exceptionReason } : {}),
       },
     });
 
     return { ...custody, receivedPhotoUrl };
   }
 
-  async getCustodyPhotoFile(tenantId: string, fileName: string) {
+  async getCustodyPhotoFile(
+    tenantId: string,
+    caseId: string,
+    fileName: string,
+    user?: AuthenticatedUser,
+  ): Promise<{ buffer?: Buffer; filePath?: string; mimeType: string }> {
+    const serviceCase = await this.prisma.serviceCase.findFirst({
+      where: { id: caseId, tenantId },
+      select: {
+        id: true,
+        branchId: true,
+        assignedStaffId: true,
+        assignedAgentId: true,
+      },
+    });
+    if (!serviceCase) {
+      throw new NotFoundException('Application not found');
+    }
+
+    await this.assertCustodyPermissionAndScope(
+      tenantId,
+      user,
+      serviceCase,
+      'view',
+    );
+
     const clean = path.basename(fileName);
+    const custodyRecords = await this.prisma.physicalDocumentCustody.findMany({
+      where: { tenantId, serviceCaseId: serviceCase.id },
+      select: {
+        barcodeCode: true,
+        receivedPhotoUrl: true,
+        deliveryPhotoUrl: true,
+      },
+    });
+
+    const matchesCase = custodyRecords.some(
+      (pc) =>
+        clean.startsWith(`${pc.barcodeCode}-received.`) ||
+        clean.startsWith(`${pc.barcodeCode}-delivered.`) ||
+        pc.receivedPhotoUrl?.endsWith(`/${clean}`) ||
+        pc.deliveryPhotoUrl?.endsWith(`/${clean}`),
+    );
+    if (!matchesCase) {
+      throw new NotFoundException('Custody picture not found for this case');
+    }
+
+    // Check inline data URL fallback (Vercel/cloud)
+    for (const pc of custodyRecords) {
+      const candidate = clean.includes('-received.')
+        ? pc.receivedPhotoUrl
+        : pc.deliveryPhotoUrl;
+      if (candidate?.startsWith('data:image/')) {
+        const m = /^data:(image\/(?:jpeg|jpg|png|webp));base64,(.+)$/i.exec(
+          candidate,
+        );
+        if (m) {
+          return {
+            buffer: Buffer.from(m[2], 'base64'),
+            mimeType:
+              m[1].toLowerCase() === 'image/jpg'
+                ? 'image/jpeg'
+                : m[1].toLowerCase(),
+          };
+        }
+      }
+    }
+
     const resolved = path.resolve(CUSTOMER_PHOTOS_ROOT, tenantId, 'custody', clean);
     if (!resolved.startsWith(CUSTOMER_PHOTOS_ROOT) || !fs.existsSync(resolved)) {
-      throw new NotFoundException('Delivery picture not found');
+      throw new NotFoundException('Custody picture not found');
     }
-    return resolved;
+    const ext = path.extname(clean).toLowerCase();
+    const mimeType =
+      ext === '.png'
+        ? 'image/png'
+        : ext === '.webp'
+          ? 'image/webp'
+          : 'image/jpeg';
+    return { filePath: resolved, mimeType };
   }
 
   async uploadCaseDocument(
@@ -2785,17 +3853,94 @@ export class OperationsService {
       assignedEmployeeId?: string;
       assignedBranchId?: string;
     },
+    user?: AuthenticatedUser,
   ) {
     if (!input.customerIds || input.customerIds.length === 0) {
       throw new BadRequestException('Select at least one customer to assign.');
     }
-    const data: Prisma.CustomerUpdateManyMutationInput = {};
-    if (input.assignedEmployeeId) data.assignedEmployeeId = input.assignedEmployeeId;
-    if (input.assignedBranchId) data.assignedBranchId = input.assignedBranchId;
+    if (!input.assignedEmployeeId && !input.assignedBranchId) {
+      throw new BadRequestException('Select an employee or a branch to assign.');
+    }
 
-    const updated = await this.prisma.customer.updateMany({
-      where: { tenantId, id: { in: input.customerIds } },
-      data,
+    const scope = resolveResourceScope(user, 'crm', input.assignedBranchId);
+    let resolvedEmpId: string | undefined;
+    if (input.assignedEmployeeId) {
+      resolvedEmpId = await this.resolveEmployeeProfileId(
+        tenantId,
+        input.assignedEmployeeId,
+      );
+      if (!resolvedEmpId) {
+        throw new BadRequestException('Selected employee was not found.');
+      }
+    }
+
+    let resolvedBranchId: string | undefined;
+    if (input.assignedBranchId) {
+      const br = await this.prisma.branch.findFirst({
+        where: { id: input.assignedBranchId, tenantId, deletedAt: null, isActive: true },
+        select: { id: true },
+      });
+      if (!br) {
+        throw new BadRequestException('Selected branch does not exist or is inactive.');
+      }
+      resolvedBranchId = br.id;
+    }
+
+    const targetWhere: Prisma.CustomerWhereInput = {
+      tenantId,
+      id: { in: input.customerIds },
+      status: { not: 'MERGED_ARCHIVED' },
+      ...(scope.enforcedBranchId ? { assignedBranchId: scope.enforcedBranchId } : {}),
+    };
+
+    const data: Prisma.CustomerUpdateManyMutationInput = {};
+    if (resolvedEmpId) data.assignedEmployeeId = resolvedEmpId;
+    if (resolvedBranchId) data.assignedBranchId = resolvedBranchId;
+
+    const updatedCount = await this.prisma.$transaction(async (tx) => {
+      const matching = await tx.customer.findMany({
+        where: targetWhere,
+        select: { id: true },
+      });
+      const validIds = matching.map((c) => c.id);
+      if (validIds.length === 0) return 0;
+
+      const updated = await tx.customer.updateMany({
+        where: { tenantId, id: { in: validIds } },
+        data,
+      });
+
+      // Keep open ServiceCases (and their active invoices on branch change) synchronized
+      if (resolvedEmpId || resolvedBranchId) {
+        const cases = await tx.serviceCase.findMany({
+          where: {
+            tenantId,
+            customerId: { in: validIds },
+          },
+          select: { id: true },
+        });
+        const caseIds = cases.map((sc) => sc.id);
+        if (caseIds.length > 0) {
+          await tx.serviceCase.updateMany({
+            where: { tenantId, id: { in: caseIds } },
+            data: {
+              ...(resolvedEmpId ? { assignedStaffId: resolvedEmpId } : {}),
+              ...(resolvedBranchId ? { branchId: resolvedBranchId } : {}),
+            },
+          });
+          if (resolvedBranchId) {
+            await tx.invoice.updateMany({
+              where: {
+                tenantId,
+                serviceCaseId: { in: caseIds },
+                isCancelled: false,
+              },
+              data: { branchId: resolvedBranchId },
+            });
+          }
+        }
+      }
+      return updated.count;
     });
 
     await this.auditService.log({
@@ -2804,13 +3949,13 @@ export class OperationsService {
       action: 'CUSTOMERS_BULK_ASSIGNED',
       entityType: 'Customer',
       afterJson: {
-        count: updated.count,
-        assignedEmployeeId: input.assignedEmployeeId,
-        assignedBranchId: input.assignedBranchId,
+        count: updatedCount,
+        assignedEmployeeId: resolvedEmpId,
+        assignedBranchId: resolvedBranchId,
       },
     });
 
-    return { updatedCount: updated.count };
+    return { updatedCount };
   }
 
   async mergeDuplicateCustomers(
@@ -2832,40 +3977,104 @@ export class OperationsService {
     if (!target || !source) {
       throw new NotFoundException('Target or source customer record not found.');
     }
+    if (target.status === 'MERGED_ARCHIVED' || source.status === 'MERGED_ARCHIVED') {
+      throw new BadRequestException(
+        'Cannot merge a customer record that has already been merged and archived.',
+      );
+    }
 
-    await this.prisma.$transaction([
-      this.prisma.serviceCase.updateMany({
+    await this.prisma.$transaction(async (tx) => {
+      const [targetSelf, sourceSelf] = await Promise.all([
+        tx.applicant.findFirst({
+          where: {
+            tenantId,
+            customerId: target.id,
+            relationship: { equals: 'Self', mode: 'insensitive' },
+          },
+          select: { id: true },
+        }),
+        tx.applicant.findFirst({
+          where: {
+            tenantId,
+            customerId: source.id,
+            relationship: { equals: 'Self', mode: 'insensitive' },
+          },
+          select: { id: true },
+        }),
+      ]);
+
+      // Remap ApplicationApplicant and PhysicalDocumentCustody from source Self -> target Self
+      if (sourceSelf && targetSelf && sourceSelf.id !== targetSelf.id) {
+        const sourceLinks = await tx.applicationApplicant.findMany({
+          where: { applicantId: sourceSelf.id },
+          select: { id: true, serviceCaseId: true },
+        });
+        for (const link of sourceLinks) {
+          const alreadyLinked = await tx.applicationApplicant.findFirst({
+            where: { serviceCaseId: link.serviceCaseId, applicantId: targetSelf.id },
+            select: { id: true },
+          });
+          if (alreadyLinked) {
+            await tx.applicationApplicant.delete({ where: { id: link.id } });
+          } else {
+            await tx.applicationApplicant.update({
+              where: { id: link.id },
+              data: { applicantId: targetSelf.id },
+            });
+          }
+        }
+        await tx.physicalDocumentCustody.updateMany({
+          where: { tenantId, applicantId: sourceSelf.id },
+          data: { applicantId: targetSelf.id },
+        });
+      }
+
+      await tx.serviceCase.updateMany({
         where: { tenantId, customerId: source.id },
         data: { customerId: target.id },
-      }),
-      this.prisma.applicant.updateMany({
-        where: { tenantId, customerId: source.id, relationship: { not: 'Self' } },
+      });
+      await tx.applicant.updateMany({
+        where: {
+          tenantId,
+          customerId: source.id,
+          NOT: { relationship: { equals: 'Self', mode: 'insensitive' } },
+        },
         data: { customerId: target.id },
-      }),
-      this.prisma.lead.updateMany({
+      });
+      await tx.lead.updateMany({
         where: { tenantId, customerId: source.id },
         data: { customerId: target.id },
-      }),
-      this.prisma.supportTicket.updateMany({
+      });
+      await tx.supportTicket.updateMany({
         where: { tenantId, customerId: source.id },
         data: { customerId: target.id },
-      }),
-      this.prisma.communicationLog.updateMany({
+      });
+      await tx.communicationLog.updateMany({
         where: { tenantId, customerId: source.id },
         data: { customerId: target.id },
-      }),
-      this.prisma.documentRecord.updateMany({
+      });
+      await tx.documentRecord.updateMany({
         where: { tenantId, ownerType: 'CUSTOMER', ownerId: source.id },
         data: { ownerId: target.id },
-      }),
-      this.prisma.customer.update({
+      });
+      await tx.customer.update({
         where: { id: source.id },
         data: {
           status: 'MERGED_ARCHIVED',
           internalNotes: `${source.internalNotes ?? ''}\n[MERGED INTO ${target.customerCode} on ${new Date().toISOString()}] ${reason ?? ''}`.trim(),
         },
-      }),
-    ]);
+      });
+
+      const mergedCasesCount = await tx.serviceCase.count({
+        where: { tenantId, customerId: target.id },
+      });
+      if (mergedCasesCount > 1 && target.customerType === 'NEW') {
+        await tx.customer.update({
+          where: { id: target.id },
+          data: { customerType: 'EXISTING' },
+        });
+      }
+    });
 
     await this.auditService.log({
       tenantId,
@@ -2977,9 +4186,26 @@ export class OperationsService {
     });
     if (!doc) throw new NotFoundException('Document not found');
 
-    await this.prisma.documentRecord.update({
-      where: { id: doc.id },
-      data: { isTrashed: true },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.documentRecord.update({
+        where: { id: doc.id },
+        data: {
+          isTrashed: true,
+          isCurrentVersion: false,
+          trashedAt: new Date(),
+          trashedById: actorId,
+        },
+      });
+      if (doc.isCurrentVersion && doc.previousVersionId) {
+        await tx.documentRecord.updateMany({
+          where: {
+            id: doc.previousVersionId,
+            tenantId,
+            isTrashed: false,
+          },
+          data: { isCurrentVersion: true },
+        });
+      }
     });
 
     await this.auditService.log({
@@ -2994,12 +4220,18 @@ export class OperationsService {
     return { ok: true, id: doc.id };
   }
 
-  async deleteCase(tenantId: string, actorId: string, caseId: string) {
+  async deleteCase(
+    tenantId: string,
+    actorId: string,
+    caseId: string,
+    user?: AuthenticatedUser,
+  ) {
     const existing = await this.prisma.serviceCase.findFirst({
       where: { id: caseId, tenantId },
       include: { _count: { select: { invoices: true, commissions: true } } },
     });
     if (!existing) throw new NotFoundException('Service file not found');
+    await this.assertCaseScope(tenantId, user, existing, 'travel_ops');
 
     if (existing._count.invoices > 0 || existing._count.commissions > 0) {
       throw new BadRequestException(

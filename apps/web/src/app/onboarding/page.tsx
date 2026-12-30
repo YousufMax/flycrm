@@ -206,6 +206,7 @@ export default function OnboardingPage() {
   const [showPassword, setShowPassword] = useState(false);
   const [legalConsent, setLegalConsent] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [uploadWarning, setUploadWarning] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Completion State + Generated ID + Direct PDF Download
@@ -300,12 +301,14 @@ export default function OnboardingPage() {
         if (d.selectedDegree !== undefined) setSelectedDegree(d.selectedDegree);
         if (d.customDegreeName !== undefined) setCustomDegreeName(d.customDegreeName);
         if (Array.isArray(d.eduFiles)) {
-          setEduFiles(
-            d.eduFiles.map((item: EducationUploadItem) => ({
-              ...item,
-              file: item.file instanceof File ? item.file : undefined,
-            })),
+          // Browser File objects cannot be serialized into localStorage; only restore entries with real File handles
+          // so users are never misled into thinking certificates are attached when they must be re-selected.
+          const validEdu = d.eduFiles.filter(
+            (item: EducationUploadItem) => item && item.file instanceof File,
           );
+          if (validEdu.length > 0) {
+            setEduFiles(validEdu);
+          }
         }
       }
     } catch {
@@ -734,19 +737,35 @@ export default function OnboardingPage() {
             ef.file,
           ]),
         ];
-        await Promise.all(
-          mediaEntries
-            .filter(([, file]) => Boolean(file))
-            .map(([documentType, file]) => {
+        const uploadTargets = mediaEntries.filter(([, file]) => Boolean(file));
+        const uploadResults = await Promise.all(
+          uploadTargets.map(async ([documentType, file]) => {
+            try {
               const fd = new FormData();
               fd.append('documentType', documentType);
               fd.append('file', file!);
-              return fetch(`${apiBase}/onboarding/${created.id}/documents`, {
+              const upRes = await fetch(`${apiBase}/onboarding/${created.id}/documents`, {
                 method: 'POST',
                 body: fd,
-              }).catch(() => {});
-            }),
+              });
+              if (!upRes.ok) {
+                const errD = await upRes.json().catch(() => null);
+                return { ok: false, doc: documentType, reason: errD?.message ?? `HTTP ${upRes.status}` };
+              }
+              return { ok: true, doc: documentType };
+            } catch {
+              return { ok: false, doc: documentType, reason: 'Network error' };
+            }
+          }),
         );
+        const failedUploads = uploadResults.filter((r) => !r.ok);
+        if (failedUploads.length > 0) {
+          setUploadWarning(
+            `Application submitted (${created.generatedEmployeeId}), but ${failedUploads.length} document(s) could not be uploaded (${failedUploads.map((f) => f.doc).join(', ')}). Please provide them to HR.`,
+          );
+        } else {
+          setUploadWarning(null);
+        }
         setProvisionalId(created.generatedEmployeeId ?? 'FF-EMP-2026-0001');
         setPersistedToDb(true);
         try { localStorage.removeItem(DRAFT_KEY); } catch {}
@@ -964,6 +983,11 @@ export default function OnboardingPage() {
               <p className="mt-2 max-w-xl text-sm text-slate-600">
                 {t.congratsSub}
               </p>
+              {uploadWarning && (
+                <div className="mt-4 max-w-2xl rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-left text-xs font-medium text-amber-800">
+                  {uploadWarning}
+                </div>
+              )}
 
               <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
                 <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-2 text-xs">

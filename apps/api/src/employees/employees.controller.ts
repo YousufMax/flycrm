@@ -93,6 +93,7 @@ export class EmployeesController {
           tenantId,
           isActive: true,
           ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
+          ...(scope.ownUserIdOnly ? { userId: scope.ownUserIdOnly } : {}),
         },
         orderBy: { fullName: 'asc' },
         take: 500,
@@ -106,16 +107,32 @@ export class EmployeesController {
         orderBy: { workDate: 'desc' },
       }),
       this.prisma.commissionSnapshot.findMany({
-        where: { tenantId },
+        where: {
+          tenantId,
+          status: { notIn: ['VOIDED', 'REVERSED'] },
+        },
         include: { serviceCase: { select: { status: true } } },
       }),
     ]);
 
     const branchMap = new Map(branches.map((b) => [b.id, `${b.name} (${b.code})`]));
-    const calcMins = (a: { checkInAt?: Date | null; checkOutAt?: Date | null; breakMinutes?: number | null }) => {
+    const calcMins = (a: {
+      workDate?: Date;
+      checkInAt?: Date | null;
+      checkOutAt?: Date | null;
+      breakMinutes?: number | null;
+    }) => {
       if (!a.checkInAt) return 0;
-      const end = a.checkOutAt ? a.checkOutAt.getTime() : Date.now();
-      return Math.max(0, Math.floor((end - a.checkInAt.getTime()) / 60000) - Number(a.breakMinutes ?? 0));
+      const isToday = a.workDate ? a.workDate >= todayDate : false;
+      // Cap forgotten past-day check-ins at 8h so open legacy rows don't inflate monthly hours
+      const fallbackEnd = isToday
+        ? Math.min(Date.now(), a.checkInAt.getTime() + 12 * 3600_000)
+        : a.checkInAt.getTime() + 8 * 3600_000;
+      const end = a.checkOutAt ? a.checkOutAt.getTime() : fallbackEnd;
+      return Math.max(
+        0,
+        Math.floor((end - a.checkInAt.getTime()) / 60000) - Number(a.breakMinutes ?? 0),
+      );
     };
 
     const rows = employees.map((emp) => {
@@ -237,14 +254,22 @@ export class EmployeesController {
           })
         : [],
       emp?.branchId
-        ? this.prisma.attendancePolicy.findFirst({
-            where: {
-              tenantId,
-              isActive: true,
-              OR: [{ branchId: emp.branchId }, { branchId: null }],
-            },
-            orderBy: [{ branchId: 'desc' }, { createdAt: 'desc' }],
-          })
+        ? this.prisma.attendancePolicy
+            .findMany({
+              where: {
+                tenantId,
+                isActive: true,
+                OR: [{ branchId: emp.branchId }, { branchId: null }],
+              },
+              orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+            })
+            .then(
+              (rows) =>
+                rows.find((p) => p.branchId === emp.branchId) ??
+                rows.find((p) => p.branchId === null) ??
+                rows[0] ??
+                null,
+            )
         : null,
       this.prisma.commissionSnapshot.findMany({
         where: {
@@ -268,10 +293,28 @@ export class EmployeesController {
         by: ['status'],
         where: {
           tenantId,
-          status: { not: 'VOIDED' },
+          status: { notIn: ['VOIDED', 'REVERSED'] },
           OR: [
             ...(emp ? [{ beneficiaryId: emp.id }] : []),
             { beneficiaryId: userId },
+          ],
+          AND: [
+            {
+              OR: [
+                { status: 'SETTLED' },
+                {
+                  serviceCase: {
+                    status: { notIn: ['CANCELLED', 'REFUNDED'] },
+                    NOT: {
+                      invoices: {
+                        some: { status: 'REFUNDED' },
+                        none: { status: { not: 'REFUNDED' }, isCancelled: false },
+                      },
+                    },
+                  },
+                },
+              ],
+            },
           ],
         },
         _sum: { commissionAmt: true },
@@ -628,10 +671,22 @@ export class EmployeesController {
   updateStatus(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
-    @Body() body: { action: 'ACTIVATE' | 'DEACTIVATE' | 'RESIGN' | 'TERMINATE'; notes?: string },
+    @Body()
+    body: {
+      action: 'ACTIVATE' | 'DEACTIVATE' | 'RESIGN' | 'TERMINATE';
+      notes?: string;
+      renewMonths?: number;
+      renewStartDate?: string;
+    },
   ) {
     if (!body?.action) throw new BadRequestException('action is required');
-    return this.employeesService.updateEmployeeStatus(req.user.tenantId, req.user.userId, id, body);
+    return this.employeesService.updateEmployeeStatus(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body,
+      req.user,
+    );
   }
 
   @Delete(':id')
@@ -640,7 +695,12 @@ export class EmployeesController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
-    return this.employeesService.deleteEmployee(req.user.tenantId, req.user.userId, id);
+    return this.employeesService.deleteEmployee(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      req.user,
+    );
   }
 
   @Patch(':id/branch')

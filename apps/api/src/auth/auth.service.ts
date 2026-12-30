@@ -16,6 +16,8 @@ import {
   sendPasswordResetOtpEmail,
 } from './password-reset-mailer';
 import { AuditService } from '../audit/audit.service';
+import { enforceContractExpiryForUser } from '../employees/contract-expiry.util';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthenticatedUser, EffectivePermission } from './auth.types';
 
@@ -81,9 +83,24 @@ export class AuthService {
       throw new ForbiddenException('Account is suspended. Contact administrator.');
     }
 
+    const contractCheck = await enforceContractExpiryForUser(
+      this.prisma,
+      user.id,
+      user.category,
+    );
+    if (contractCheck.expired) {
+      await this.recordLoginAttempt(user.id, user.tenantId, dto.identifier, false, 'CONTRACT_EXPIRED', meta);
+      const endLabel = contractCheck.contractEndDate
+        ? ` (ended ${contractCheck.contractEndDate.toISOString().slice(0, 10)})`
+        : '';
+      throw new ForbiddenException(
+        `Your employment contract has expired${endLabel}. Your account is now inactive. Please contact HR or Super Admin to renew and reactivate your account.`,
+      );
+    }
+
     if (!user.isActive) {
       await this.recordLoginAttempt(user.id, user.tenantId, dto.identifier, false, 'ACCOUNT_INACTIVE', meta);
-      throw new ForbiddenException('Account is pending management approval.');
+      throw new ForbiddenException('Account is inactive or pending management approval.');
     }
 
     if (this.lockoutEnabled && user.lockedUntil && user.lockedUntil > new Date()) {
@@ -135,7 +152,7 @@ export class AuthService {
     );
 
     const sessionId = randomUUID();
-    const refreshToken = randomUUID() + '.' + randomUUID();
+    const refreshToken = `${sessionId}.${randomUUID()}.${randomUUID()}`;
     const refreshTokenHash = await hashSecret(refreshToken);
 
     await this.prisma.$transaction([
@@ -204,23 +221,39 @@ export class AuthService {
     }
 
     const now = new Date();
-    const sessions = await this.prisma.userSession.findMany({
-      where: {
-        revokedAt: null,
-        expiresAt: { gt: now },
-      },
-      include: {
-        user: true,
-      },
-      orderBy: { lastActiveAt: 'desc' },
-      take: 200,
-    });
+    const tokenParts = refreshToken.split('.');
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    let matchedSession: Prisma.UserSessionGetPayload<{ include: { user: true } }> | null = null;
 
-    let matchedSession: (typeof sessions)[number] | null = null;
-    for (const s of sessions) {
-      if (await verifySecret(s.refreshTokenHash, refreshToken)) {
-        matchedSession = s;
-        break;
+    if (tokenParts.length === 3 && uuidRe.test(tokenParts[0])) {
+      // O(1) direct session lookup by embedded sessionId prefix
+      const candidate = await this.prisma.userSession.findFirst({
+        where: {
+          id: tokenParts[0],
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        include: { user: true },
+      });
+      if (candidate && (await verifySecret(candidate.refreshTokenHash, refreshToken))) {
+        matchedSession = candidate;
+      }
+    } else if (tokenParts.length === 2) {
+      // Bounded backward-compatible fallback for pre-upgrade 2-part tokens (rotated below)
+      const sessions = await this.prisma.userSession.findMany({
+        where: {
+          revokedAt: null,
+          expiresAt: { gt: now },
+        },
+        include: { user: true },
+        orderBy: { lastActiveAt: 'desc' },
+        take: 10,
+      });
+      for (const s of sessions) {
+        if (await verifySecret(s.refreshTokenHash, refreshToken)) {
+          matchedSession = s;
+          break;
+        }
       }
     }
 
@@ -233,9 +266,25 @@ export class AuthService {
       throw new UnauthorizedException('User account is suspended or inactive');
     }
 
+    const refreshContractCheck = await enforceContractExpiryForUser(
+      this.prisma,
+      user.id,
+      user.category,
+    );
+    if (refreshContractCheck.expired) {
+      throw new UnauthorizedException(
+        'Employment contract has expired. Please contact HR or Super Admin to renew your account.',
+      );
+    }
+
+    // Rotate refresh token on every successful refresh (upgrades legacy tokens to 3-part O(1) format)
+    const rotatedRefreshToken = `${matchedSession.id}.${randomUUID()}.${randomUUID()}`;
+    const rotatedRefreshHash = await hashSecret(rotatedRefreshToken);
+
     await this.prisma.userSession.update({
       where: { id: matchedSession.id },
       data: {
+        refreshTokenHash: rotatedRefreshHash,
         lastActiveAt: now,
         ...(meta.ipAddress ? { ipAddress: meta.ipAddress } : {}),
         ...(meta.userAgent ? { userAgent: meta.userAgent } : {}),
@@ -262,6 +311,7 @@ export class AuthService {
 
     return {
       accessToken,
+      refreshToken: rotatedRefreshToken,
       user: {
         id: user.id,
         tenantId: user.tenantId,
@@ -280,6 +330,11 @@ export class AuthService {
     });
     if (!user) {
       throw new BadRequestException('User not found');
+    }
+    if (user.mfaEnabled) {
+      throw new BadRequestException(
+        'MFA is already enabled. Disable existing MFA before configuring a new authenticator.',
+      );
     }
     const secret = authenticator.generateSecret();
     const issuer = this.configService.get<string>('MFA_ISSUER', 'FlyForeignERP');

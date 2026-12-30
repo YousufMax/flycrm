@@ -335,10 +335,23 @@ export function CorporatePayslipModal({
             </div>
           </div>
 
-          {/* Corporate Authority Signature */}
-          <div className="mt-10 flex justify-end">
-            <div className="w-52 border-t border-slate-400 pt-2 text-center text-[11px] font-bold text-slate-800">
-              Authorized Corporate Signatory
+          {/* Employee & Corporate Authority Signatures */}
+          <div className="mt-10 flex flex-wrap items-end justify-between gap-6">
+            <div className="w-52 border-t border-slate-400 pt-2 text-center">
+              <div className="text-[11px] font-bold text-slate-800">
+                Employee Signature
+              </div>
+              <div className="mt-0.5 truncate text-[10px] text-slate-500">
+                {slip.employeeName}
+              </div>
+            </div>
+            <div className="w-52 border-t border-slate-400 pt-2 text-center">
+              <div className="text-[11px] font-bold text-slate-800">
+                Authorized Corporate Signatory
+              </div>
+              <div className="mt-0.5 truncate text-[10px] text-slate-500">
+                {company.companyName || 'Fly Foreign'}
+              </div>
             </div>
           </div>
 

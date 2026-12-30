@@ -8,6 +8,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
 import { resolveResourceScope } from '../rbac/scope.util';
+import { resolveOwnStaffIds } from '../finance/finance-accounting.util';
 
 @ApiTags('Business Intelligence & Reports')
 @ApiBearerAuth()
@@ -26,6 +27,9 @@ export class ReportsController {
     @Query('dateTo') dateTo?: string,
   ) {
     const scope = resolveResourceScope(req.user, 'reports', branchId);
+    const ownIds = scope.ownUserIdOnly
+      ? await resolveOwnStaffIds(this.prisma, req.user.tenantId, scope.ownUserIdOnly)
+      : undefined;
     const dateFilter =
       dateFrom || dateTo
         ? {
@@ -33,6 +37,8 @@ export class ReportsController {
             ...(dateTo ? { lte: new Date(`${dateTo}T23:59:59.999Z`) } : {}),
           }
         : undefined;
+    const monthFrom = dateFrom ? dateFrom.slice(0, 7) : undefined;
+    const monthTo = dateTo ? dateTo.slice(0, 7) : undefined;
 
     const whereCase = {
       tenantId: req.user.tenantId,
@@ -41,7 +47,7 @@ export class ReportsController {
       status: { notIn: ['CANCELLED'] },
       ...(companyId ? { companyId } : {}),
       ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-      ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
+      ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
       ...(dateFilter ? { createdAt: dateFilter } : {}),
     };
 
@@ -51,9 +57,7 @@ export class ReportsController {
       status: { not: 'REFUNDED' },
       ...(companyId ? { companyId } : {}),
       ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-      ...(scope.ownUserIdOnly
-        ? { serviceCase: { assignedStaffId: scope.ownUserIdOnly } }
-        : {}),
+      ...(ownIds ? { serviceCase: { assignedStaffId: { in: ownIds } } } : {}),
       ...(dateFilter ? { createdAt: dateFilter } : {}),
     };
 
@@ -66,11 +70,11 @@ export class ReportsController {
     });
     const cancelledInvoiceIds = cancelledInvoices.map((i) => i.id);
 
-    const ownInvoices = scope.ownUserIdOnly
+    const ownInvoices = ownIds
       ? await this.prisma.invoice.findMany({
           where: {
             tenantId: req.user.tenantId,
-            serviceCase: { assignedStaffId: scope.ownUserIdOnly },
+            serviceCase: { assignedStaffId: { in: ownIds } },
           },
           select: { id: true },
         })
@@ -138,6 +142,14 @@ export class ReportsController {
               payrollRun: {
                 tenantId: req.user.tenantId,
                 ...(companyId ? { companyId } : {}),
+                ...(monthFrom || monthTo
+                  ? {
+                      periodMonth: {
+                        ...(monthFrom ? { gte: monthFrom } : {}),
+                        ...(monthTo ? { lte: monthTo } : {}),
+                      },
+                    }
+                  : {}),
               },
               ...(scopedEmployeeIds !== null
                 ? { employeeId: { in: scopedEmployeeIds } }
@@ -153,14 +165,15 @@ export class ReportsController {
         where: {
           tenantId: req.user.tenantId,
           ...(companyId ? { companyId } : {}),
+          ...(dateFilter ? { createdAt: dateFilter } : {}),
           OR: [
             {
               status: 'SETTLED',
-              ...(scope.enforcedBranchId || scope.ownUserIdOnly
+              ...(scope.enforcedBranchId || ownIds
                 ? {
                     serviceCase: {
                       ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-                      ...(scope.ownUserIdOnly ? { assignedStaffId: scope.ownUserIdOnly } : {}),
+                      ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
                     },
                   }
                 : {}),
@@ -178,9 +191,7 @@ export class ReportsController {
                 ...(scope.enforcedBranchId
                   ? { branchId: scope.enforcedBranchId }
                   : {}),
-                ...(scope.ownUserIdOnly
-                  ? { assignedStaffId: scope.ownUserIdOnly }
-                  : {}),
+                ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
               },
             },
           ],
@@ -196,12 +207,17 @@ export class ReportsController {
       this.prisma.branch.findMany({
         where: {
           tenantId: req.user.tenantId,
-          deletedAt: null,
-          isActive: true,
           ...(scope.enforcedBranchId ? { id: scope.enforcedBranchId } : {}),
         },
-        orderBy: { createdAt: 'asc' },
-        select: { id: true, code: true, name: true, city: true, isActive: true },
+        orderBy: [{ isActive: 'desc' }, { createdAt: 'asc' }],
+        select: {
+          id: true,
+          code: true,
+          name: true,
+          city: true,
+          isActive: true,
+          deletedAt: true,
+        },
       }),
       this.prisma.employeeProfile.findFirst({
         where: { tenantId: req.user.tenantId, userId: req.user.userId },
@@ -209,13 +225,46 @@ export class ReportsController {
       }),
     ]);
 
+    const branchCaseCounts = await this.prisma.serviceCase.groupBy({
+      by: ['branchId'],
+      where: { tenantId: req.user.tenantId },
+      _count: { id: true },
+    });
+    const branchHasCases = new Set(
+      branchCaseCounts.filter((r) => r._count.id > 0).map((r) => r.branchId),
+    );
+    const visibleBranches = branches
+      .filter((b) => (b.isActive && !b.deletedAt) || branchHasCases.has(b.id))
+      .map((b) => ({
+        id: b.id,
+        code: b.code,
+        name: b.name,
+        city: b.city,
+        isActive: b.isActive,
+        isArchived: !b.isActive || Boolean(b.deletedAt),
+      }));
+
     let personalCommission = 0;
     if (ownEmp) {
       const pAgg = await this.prisma.commissionSnapshot.aggregate({
         where: {
           tenantId: req.user.tenantId,
           beneficiaryId: ownEmp.id,
-          status: { not: 'VOIDED' },
+          OR: [
+            { status: 'SETTLED' },
+            {
+              status: 'APPROVED',
+              serviceCase: {
+                status: { notIn: ['CANCELLED', 'REFUNDED'] },
+                NOT: {
+                  invoices: {
+                    some: { status: 'REFUNDED' },
+                    none: { status: { not: 'REFUNDED' }, isCancelled: false },
+                  },
+                },
+              },
+            },
+          ],
         },
         _sum: { commissionAmt: true },
       });
@@ -287,7 +336,7 @@ export class ReportsController {
       personalCommission,
       viewerCategory: req.user.category,
       enforcedBranchId: scope.enforcedBranchId ?? null,
-      branches,
+      branches: visibleBranches,
       countryServiceBase: netCountryServiceBase,
     };
   }

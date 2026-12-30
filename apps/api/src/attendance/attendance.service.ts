@@ -117,6 +117,27 @@ export function evaluateAttendance(
 export class AttendanceService {
   constructor(private readonly prisma: PrismaService) {}
 
+  private async findEffectivePolicy(
+    tenantId: string,
+    companyId: string,
+    branchId?: string | null,
+  ) {
+    const policies = await this.prisma.attendancePolicy.findMany({
+      where: {
+        tenantId,
+        companyId,
+        isActive: true,
+        OR: [...(branchId ? [{ branchId }] : []), { branchId: null }],
+      },
+      orderBy: [{ effectiveFrom: 'desc' }, { createdAt: 'desc' }],
+    });
+    if (branchId) {
+      const branchSpecific = policies.find((p) => p.branchId === branchId);
+      if (branchSpecific) return branchSpecific;
+    }
+    return policies.find((p) => p.branchId === null) ?? policies[0] ?? null;
+  }
+
   async recordCheckIn(
     tenantId: string,
     companyId: string,
@@ -132,15 +153,7 @@ export class AttendanceService {
             select: { timezone: true },
           })
         : null,
-      this.prisma.attendancePolicy.findFirst({
-        where: {
-          tenantId,
-          companyId,
-          isActive: true,
-          OR: [{ branchId }, { branchId: null }],
-        },
-        orderBy: [{ branchId: 'desc' }, { effectiveFrom: 'desc' }],
-      }),
+      this.findEffectivePolicy(tenantId, companyId, branchId),
     ]);
 
     const tzOffsetMinutes = getTimezoneOffsetMinutes(branch?.timezone ?? 'Asia/Dhaka', checkInAt);
@@ -217,9 +230,25 @@ export class AttendanceService {
     const workDate = new Date(
       new Date(checkOutAt.getTime() + tzOffsetMinutes * 60000).toISOString().slice(0, 10),
     );
-    const existing = await this.prisma.attendanceRecord.findUnique({
+    let existing = await this.prisma.attendanceRecord.findUnique({
       where: { employeeId_workDate: { employeeId, workDate } },
     });
+    // Support overnight / post-midnight shifts: if today has no open check-in,
+    // look for an open check-in within the last 24 hours.
+    if (!existing || !existing.checkInAt || existing.checkOutAt) {
+      const openRecent = await this.prisma.attendanceRecord.findFirst({
+        where: {
+          tenantId,
+          employeeId,
+          checkInAt: { gte: new Date(checkOutAt.getTime() - 24 * 60 * 60 * 1000) },
+          checkOutAt: null,
+        },
+        orderBy: { checkInAt: 'desc' },
+      });
+      if (openRecent) {
+        existing = openRecent;
+      }
+    }
     if (!existing || existing.tenantId !== tenantId || !existing.checkInAt) {
       throw new BadRequestException(
         'No active check-in found for today. Please record check-in first.',
@@ -229,15 +258,11 @@ export class AttendanceService {
       throw new ConflictException('Employee is already checked out for today.');
     }
 
-    const policy = await this.prisma.attendancePolicy.findFirst({
-      where: {
-        tenantId,
-        companyId: existing.companyId,
-        isActive: true,
-        OR: [{ branchId: existing.branchId }, { branchId: null }],
-      },
-      orderBy: [{ branchId: 'desc' }, { effectiveFrom: 'desc' }],
-    });
+    const policy = await this.findEffectivePolicy(
+      tenantId,
+      existing.companyId,
+      existing.branchId,
+    );
 
     const evalResult = evaluateAttendance(
       existing.checkInAt ?? checkOutAt,
