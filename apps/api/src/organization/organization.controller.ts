@@ -28,6 +28,7 @@ import { JwtAuthGuard } from '../auth/auth.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
+import { resolveResourceScope } from '../rbac/scope.util';
 import { BranchCustomizationConfig, OrganizationService } from './organization.service';
 
 class CreateCompanyDto {
@@ -305,6 +306,7 @@ export class OrganizationController {
     @Param('id') id: string,
     @Body() rawBody: Record<string, unknown>,
   ) {
+    resolveResourceScope(req.user, 'organization', id);
     const { code, ...rest } = rawBody ?? {};
     const parsed = updateBranchSchema.safeParse(rest);
     if (!parsed.success) {
@@ -325,6 +327,7 @@ export class OrganizationController {
     @Param('id') id: string,
     @Body() body: SetBranchStatusDto,
   ) {
+    resolveResourceScope(req.user, 'organization', id);
     return this.orgService.setBranchStatus(
       req.user.tenantId,
       req.user.userId,
@@ -342,6 +345,7 @@ export class OrganizationController {
     @Param('id') id: string,
     @Body() body: UpdateBranchCustomizationDto,
   ) {
+    resolveResourceScope(req.user, 'organization', id);
     return this.orgService.updateBranchCustomization(
       req.user.tenantId,
       req.user.userId,
@@ -359,6 +363,7 @@ export class OrganizationController {
     @Param('id') id: string,
     @Query('reassignToBranchId') reassignToBranchId?: string,
   ) {
+    resolveResourceScope(req.user, 'organization', id);
     return this.orgService.deleteBranch(
       req.user.tenantId,
       req.user.userId,

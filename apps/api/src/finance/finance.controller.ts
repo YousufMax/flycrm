@@ -480,6 +480,7 @@ export class FinanceController {
     @Param('id') id: string,
     @Res() res: Response,
   ) {
+    const scope = resolveResourceScope(req.user, 'income_expenses');
     const canSeePayroll =
       Boolean(req.user.isOwnership) ||
       (req.user.permissions ?? []).some(
@@ -492,6 +493,23 @@ export class FinanceController {
       include: { lines: { include: { account: true } } },
     });
     if (!entry) throw new NotFoundException('Entry not found.');
+    if (scope.enforcedBranchId) {
+      const branches = await this.prisma.branch.findMany({
+        where: { tenantId: req.user.tenantId },
+        select: { id: true, code: true },
+      });
+      const known = new Set(branches.map((b) => b.code.trim().toUpperCase()).filter(Boolean));
+      const targetCode = branches.find((b) => b.id === scope.enforcedBranchId)?.code;
+      if (!targetCode || !matchesJournalBranch(entry.description, targetCode, known)) {
+        throw new ForbiddenException(
+          'Access denied: you cannot view receipts from another branch journal entry.',
+        );
+      }
+    } else if (scope.ownUserIdOnly && entry.createdById !== scope.ownUserIdOnly) {
+      throw new ForbiddenException(
+        'Access denied: you can only view receipts for your own journal entries.',
+      );
+    }
     if (
       !canSeePayroll &&
       (String(entry.description || '').toLowerCase().includes('staff salary payout') ||
@@ -521,6 +539,10 @@ export class FinanceController {
       lines: JournalLineInput[];
     },
   ) {
+    const scope = resolveResourceScope(req.user, 'accounting');
+    if (scope.ownUserIdOnly) {
+      throw new ForbiddenException('Company-wide or branch-level accounting scope is required to post general ledger journals.');
+    }
     return this.financeService.postJournalEntry(
       req.user.tenantId,
       req.user.userId,
@@ -530,11 +552,32 @@ export class FinanceController {
 
   @Post('journals/:id/reverse')
   @RequirePermission('accounting', PermissionAction.APPROVE)
-  reverseJournal(
+  async reverseJournal(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
     @Body() body: { reason: string },
   ) {
+    const scope = resolveResourceScope(req.user, 'accounting');
+    if (!scope.isGlobal) {
+      const entry = await this.prisma.journalEntry.findFirst({
+        where: { id, tenantId: req.user.tenantId },
+        select: { description: true, createdById: true },
+      });
+      if (!entry) throw new NotFoundException('Journal entry not found');
+      if (scope.enforcedBranchId) {
+        const branches = await this.prisma.branch.findMany({
+          where: { tenantId: req.user.tenantId },
+          select: { id: true, code: true },
+        });
+        const known = new Set(branches.map((b) => b.code.trim().toUpperCase()).filter(Boolean));
+        const targetCode = branches.find((b) => b.id === scope.enforcedBranchId)?.code;
+        if (!targetCode || !matchesJournalBranch(entry.description, targetCode, known)) {
+          throw new ForbiddenException('Access denied: cannot reverse a journal entry from another branch.');
+        }
+      } else {
+        throw new ForbiddenException('Company or branch-level accounting scope is required to reverse journal entries.');
+      }
+    }
     return this.financeService.reverseJournalEntry(
       req.user.tenantId,
       req.user.userId,
@@ -959,6 +1002,11 @@ export class FinanceController {
       };
     }
     const cancelled = body.isCancelled ?? existing.isCancelled;
+    if (cancelled && !existing.isCancelled && paid.gt(0)) {
+      throw new BadRequestException(
+        `Cannot cancel invoice ${existing.invoiceNumber} because it has confirmed payments (${paid.toFixed(2)}). Please process a refund first.`,
+      );
+    }
     const nextStatus = cancelled
       ? 'CANCELLED'
       : paid.gte(total) && total.gt(0)
@@ -1124,6 +1172,9 @@ export class FinanceController {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${existing.invoiceId}::uuid FOR UPDATE`;
+      }
       const payment = await tx.payment.update({
         where: { id: existing.id },
         data: {
@@ -1136,15 +1187,34 @@ export class FinanceController {
         },
       });
 
-      const allPayments = await tx.payment.findMany({
-        where: { invoiceId: existing.invoiceId },
-        select: { amount: true },
-      });
+      const [allPayments, refundAgg] = await Promise.all([
+        tx.payment.findMany({
+          where: { invoiceId: existing.invoiceId },
+          select: { amount: true },
+        }),
+        tx.creditNote.aggregate({
+          where: {
+            tenantId: req.user.tenantId,
+            invoiceId: existing.invoiceId,
+            kind: 'REFUND',
+          },
+          _sum: { amount: true },
+        }),
+      ]);
       const rawPaid = allPayments.reduce(
         (sum, p) => sum.add(p.amount),
         new Prisma.Decimal(0),
       );
-      const totalPaid = rawPaid.lt(0) ? new Prisma.Decimal(0) : rawPaid;
+      const totalRefunded = refundAgg._sum.amount ?? new Prisma.Decimal(0);
+      if (rawPaid.lt(totalRefunded)) {
+        throw new BadRequestException(
+          `Total payments (${rawPaid.toFixed(2)}) cannot be less than already-refunded cash (${totalRefunded.toFixed(2)}).`,
+        );
+      }
+      const totalPaid = Prisma.Decimal.max(
+        new Prisma.Decimal(0),
+        rawPaid.sub(totalRefunded),
+      );
       const total = existing.invoice.totalAmount;
       if (totalPaid.gt(total)) {
         throw new BadRequestException(
@@ -1229,16 +1299,38 @@ export class FinanceController {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${existing.invoiceId}::uuid FOR UPDATE`;
+      }
       await tx.payment.delete({ where: { id: existing.id } });
-      const remainingPayments = await tx.payment.findMany({
-        where: { invoiceId: existing.invoiceId },
-        select: { amount: true },
-      });
+      const [remainingPayments, refundAgg] = await Promise.all([
+        tx.payment.findMany({
+          where: { invoiceId: existing.invoiceId },
+          select: { amount: true },
+        }),
+        tx.creditNote.aggregate({
+          where: {
+            tenantId: req.user.tenantId,
+            invoiceId: existing.invoiceId,
+            kind: 'REFUND',
+          },
+          _sum: { amount: true },
+        }),
+      ]);
       const rawPaid = remainingPayments.reduce(
         (sum, p) => sum.add(p.amount),
         new Prisma.Decimal(0),
       );
-      const totalPaid = rawPaid.lt(0) ? new Prisma.Decimal(0) : rawPaid;
+      const totalRefunded = refundAgg._sum.amount ?? new Prisma.Decimal(0);
+      if (rawPaid.lt(totalRefunded)) {
+        throw new BadRequestException(
+          `Cannot delete payment: remaining payments (${rawPaid.toFixed(2)}) would be less than already-refunded cash (${totalRefunded.toFixed(2)}).`,
+        );
+      }
+      const totalPaid = Prisma.Decimal.max(
+        new Prisma.Decimal(0),
+        rawPaid.sub(totalRefunded),
+      );
       const total = existing.invoice.totalAmount;
       const nextStatus = existing.invoice.isCancelled
         ? 'CANCELLED'
@@ -1352,6 +1444,10 @@ export class FinanceController {
       customNote?: string;
     },
   ) {
+    const scope = resolveResourceScope(req.user, 'payroll');
+    if (!scope.isGlobal) {
+      throw new ForbiddenException('Company-wide payroll scope is required to update payroll schedule.');
+    }
     const payTiming: 'NEXT_MONTH' | 'SAME_MONTH' =
       body.payTiming === 'SAME_MONTH' ? 'SAME_MONTH' : 'NEXT_MONTH';
     const valueJson = {
@@ -1467,8 +1563,13 @@ export class FinanceController {
         const scopedItems = scope.isGlobal
           ? r.items
           : r.items.filter((it) => empMap.has(it.employeeId));
+        const liveTotalNetPay = scopedItems.reduce(
+          (sum, it) => sum.add(it.netPayable ?? new Prisma.Decimal(0)),
+          new Prisma.Decimal(0),
+        );
         return {
           ...r,
+          totalNetPay: liveTotalNetPay,
           scheduledPayDate: this.computeScheduledPayDate(r.periodMonth, scheduleCfg),
           items: scopedItems.map((it) => ({
             ...it,
@@ -1525,10 +1626,14 @@ export class FinanceController {
     const claim = await this.prisma.benefitClaim.findFirst({
       where: { id: claimId, tenantId: req.user.tenantId },
       include: {
-        employee: { select: { id: true, fullName: true, companyId: true } },
+        employee: { select: { id: true, userId: true, fullName: true, companyId: true, branchId: true } },
       },
     });
     if (!claim) throw new NotFoundException('Benefit claim not found');
+    this.assertBranchScope(req.user, 'payroll', claim.employee?.branchId);
+    if (!req.user.isOwnership && claim.employee?.userId === req.user.userId) {
+      throw new ForbiddenException('Segregation of duties violation: you cannot approve or pay your own benefit claim.');
+    }
     const nextStatus = body.status;
     if (!['APPROVED', 'PAID', 'REJECTED'].includes(nextStatus)) {
       throw new BadRequestException('Invalid benefit claim status.');
@@ -1612,6 +1717,23 @@ export class FinanceController {
       autoApprove?: boolean;
     },
   ) {
+    const scope = resolveResourceScope(req.user, 'payroll');
+    if (!scope.isGlobal) {
+      throw new ForbiddenException('Company-wide payroll scope is required to generate company payroll runs.');
+    }
+    if (body.autoApprove) {
+      const canApprovePayroll =
+        Boolean(req.user.isOwnership) ||
+        req.user.category === 'SUPER_ADMIN' ||
+        (req.user.permissions ?? []).some(
+          (p) =>
+            ['payroll', 'salary', 'finance', '*'].includes(p.resource) &&
+            p.action === PermissionAction.APPROVE,
+        );
+      if (!canApprovePayroll) {
+        throw new ForbiddenException('Insufficient permission: APPROVE on payroll is required to auto-approve payroll runs.');
+      }
+    }
     const month = (body.periodMonth || new Date().toISOString().slice(0, 7)).slice(0, 7);
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
       throw new BadRequestException('Invalid payroll month format. Use YYYY-MM.');
@@ -1786,11 +1908,15 @@ export class FinanceController {
   }
 
   @Patch('payroll/:id/approve')
-  @RequirePermission('payroll', PermissionAction.EDIT)
+  @RequirePermission('payroll', PermissionAction.APPROVE)
   async approvePayrollRun(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
+    const scope = resolveResourceScope(req.user, 'payroll');
+    if (!scope.isGlobal) {
+      throw new ForbiddenException('Company-wide payroll scope is required to approve company payroll runs.');
+    }
     const run = await this.prisma.payrollRun.findFirst({
       where: { id, tenantId: req.user.tenantId },
     });
@@ -2192,6 +2318,10 @@ export class FinanceController {
     );
     return list
       .filter((c) => {
+        const scStatus = String(c.serviceCase?.status ?? '').toUpperCase();
+        if ((scStatus === 'CANCELLED' || scStatus === 'REFUNDED') && c.status !== 'SETTLED') {
+          return false;
+        }
         const invs = c.serviceCase?.invoices ?? [];
         const allRefunded =
           invs.length > 0 && invs.every((i) => i.status === 'REFUNDED');
@@ -2222,6 +2352,7 @@ export class FinanceController {
         serviceCase: {
           select: {
             caseCode: true,
+            status: true,
             companyId: true,
             branchId: true,
             assignedStaffId: true,
@@ -2234,6 +2365,12 @@ export class FinanceController {
     await this.assertCaseScope(req.user, 'commissions', snap.serviceCase);
     if (snap.status === 'VOIDED' || snap.status === 'REVERSED') {
       throw new BadRequestException('Cannot settle a voided or reversed commission.');
+    }
+    const scStatus = String(snap.serviceCase?.status ?? '').toUpperCase();
+    if (scStatus === 'CANCELLED' || scStatus === 'REFUNDED') {
+      throw new BadRequestException(
+        'Cannot settle commission for a cancelled or refunded service case.',
+      );
     }
     const scInvs = snap.serviceCase?.invoices ?? [];
     if (scInvs.length > 0 && scInvs.every((i) => i.status === 'REFUNDED')) {
@@ -2249,8 +2386,16 @@ export class FinanceController {
         tenantId: req.user.tenantId,
         OR: [{ id: snap.beneficiaryId }, { userId: snap.beneficiaryId }],
       },
-      select: { fullName: true, employeeCode: true, branchId: true },
+      select: { fullName: true, employeeCode: true, branchId: true, userId: true },
     });
+    if (
+      !req.user.isOwnership &&
+      (snap.beneficiaryId === req.user.userId || emp?.userId === req.user.userId)
+    ) {
+      throw new ForbiddenException(
+        'Segregation of duties violation: you cannot settle your own commission payout.',
+      );
+    }
     const resolvedBranchId = snap.serviceCase?.branchId ?? emp?.branchId ?? null;
     const branchRow = resolvedBranchId
       ? await this.prisma.branch.findUnique({
@@ -2524,6 +2669,9 @@ export class FinanceController {
           });
 
     const result = await this.prisma.$transaction(async (tx) => {
+      if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${id}::uuid FOR UPDATE`;
+      }
       const freshInvoice = await tx.invoice.findFirst({
         where: { id, tenantId: req.user.tenantId },
       });
@@ -2539,6 +2687,15 @@ export class FinanceController {
       if (kind !== 'REFUND' && amt.gt(freshInvoice.totalAmount)) {
         throw new BadRequestException(
           `Credit note amount (${amt.toFixed(2)}) cannot exceed invoice total (${freshInvoice.totalAmount.toFixed(2)}).`,
+        );
+      }
+      if (kind !== 'REFUND' && freshInvoice.totalAmount.sub(amt).lt(freshInvoice.paidAmount)) {
+        const maxAdjustable = Prisma.Decimal.max(
+          new Prisma.Decimal(0),
+          freshInvoice.totalAmount.sub(freshInvoice.paidAmount),
+        );
+        throw new BadRequestException(
+          `Credit note / adjustment (${amt.toFixed(2)}) cannot reduce invoice total below confirmed paid amount (${freshInvoice.paidAmount.toFixed(2)}). Max credit note is ${maxAdjustable.toFixed(2)}; use Cash Refund to return paid funds.`,
         );
       }
 
@@ -2721,9 +2878,12 @@ export class FinanceController {
           where: {
             tenantId: req.user.tenantId,
             isCancelled: false,
-            status: { not: 'REFUNDED' },
+            status: { notIn: ['REFUNDED', 'CANCELLED'] },
+            serviceCase: {
+              status: { notIn: ['CANCELLED'] },
+              ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
+            },
             ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-            ...(ownIds ? { serviceCase: { assignedStaffId: { in: ownIds } } } : {}),
             ...(dateFilter ? { createdAt: dateFilter } : {}),
           },
         }),
@@ -2735,7 +2895,10 @@ export class FinanceController {
               // Keep payments from REFUNDED invoices so cash refunds subtract once
               // below (avoiding negative method totals and fake unlogged collections).
               ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-              ...(ownIds ? { serviceCase: { assignedStaffId: { in: ownIds } } } : {}),
+              serviceCase: {
+                status: { notIn: ['CANCELLED'] },
+                ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
+              },
             },
             ...(dateFilter ? { receivedAt: dateFilter } : {}),
           },
@@ -2780,7 +2943,9 @@ export class FinanceController {
           : this.prisma.journalEntry.findMany({
               where: {
                 tenantId: req.user.tenantId,
-                status: 'POSTED',
+                // Include both POSTED and REVERSED entries because reversals post a contra-entry
+                // (status = POSTED); summing both ensures reversed journals net cleanly to 0.00.
+                status: { in: ['POSTED', 'REVERSED'] },
                 ...(dateFilter ? { entryDate: dateFilter } : {}),
               },
               include: { lines: { include: { account: true } } },
@@ -2910,6 +3075,10 @@ export class FinanceController {
       (s, i) => s + Number(i.paidAmount || 0),
       0,
     );
+    const totalOutstandingReceivables = invoices.reduce(
+      (s, i) => s + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)),
+      0,
+    );
 
     const paymentTableTotal =
       methodTotals.CASH +
@@ -3025,7 +3194,7 @@ export class FinanceController {
         dailyCollections,
         totalInvoiced,
         totalCollected,
-        outstandingReceivables: Math.max(0, totalInvoiced - totalCollected),
+        outstandingReceivables: totalOutstandingReceivables,
       },
       branchReports,
     };
@@ -3062,8 +3231,13 @@ export class FinanceController {
   @Get('print-log')
   @RequirePermission('invoices', PermissionAction.VIEW)
   listPrintHistory(@Req() req: Request & { user: AuthenticatedUser }) {
+    const scope = resolveResourceScope(req.user, 'invoices');
     return this.prisma.auditLog.findMany({
-      where: { tenantId: req.user.tenantId, action: 'DOCUMENT_PRINTED' },
+      where: {
+        tenantId: req.user.tenantId,
+        action: 'DOCUMENT_PRINTED',
+        ...(!scope.isGlobal ? { actorId: req.user.userId } : {}),
+      },
       orderBy: { createdAt: 'desc' },
       take: 60,
     });

@@ -4,10 +4,6 @@ import { AuthenticatedUser } from '../auth/auth.types';
 
 const GLOBAL_ADMIN_CATEGORIES = new Set<string>([
   UserCategory.SUPER_ADMIN,
-  UserCategory.CEO,
-  UserCategory.MANAGEMENT,
-  UserCategory.FINANCE_ADMIN,
-  UserCategory.HR_ADMIN,
 ]);
 
 export interface ResolvedDataScope {
@@ -67,14 +63,16 @@ export function resolveResourceScope(
     };
   }
 
-  const branchPerm = matching.find(
-    (p) => p.scope === DataScope.BRANCH && p.branchId,
+  const branchScopedPerm = matching.find(
+    (p) =>
+      [DataScope.BRANCH, DataScope.DEPARTMENT, DataScope.TEAM].includes(p.scope) &&
+      p.branchId,
   );
-  if (branchPerm?.branchId) {
+  if (branchScopedPerm?.branchId) {
     if (
       requestedBranchId &&
       requestedBranchId !== 'ALL' &&
-      requestedBranchId !== branchPerm.branchId
+      requestedBranchId !== branchScopedPerm.branchId
     ) {
       throw new ForbiddenException(
         'Access denied: you are not authorized to access records from another branch.',
@@ -82,7 +80,7 @@ export function resolveResourceScope(
     }
     return {
       isGlobal: false,
-      enforcedBranchId: branchPerm.branchId,
+      enforcedBranchId: branchScopedPerm.branchId,
     };
   }
 

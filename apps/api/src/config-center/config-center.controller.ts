@@ -37,7 +37,7 @@ export class ConfigCenterController {
   }
 
   @Post('categories')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   createCategory(
     @Req() req: Request & { user: AuthenticatedUser },
     @Body() body: { code: string; name: string; description?: string; sortOrder?: number },
@@ -46,7 +46,7 @@ export class ConfigCenterController {
   }
 
   @Patch('categories/:id/toggle')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   toggleCategory(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
@@ -61,7 +61,7 @@ export class ConfigCenterController {
   }
 
   @Patch('categories/:id/payment-upload')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   toggleCategoryPaymentUpload(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
@@ -76,7 +76,7 @@ export class ConfigCenterController {
   }
 
   @Post('categories/:id/fields')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   addCustomField(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
@@ -178,7 +178,7 @@ export class ConfigCenterController {
   }
 
   @Patch('categories/:id')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   updateCategoryDetails(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
@@ -199,7 +199,7 @@ export class ConfigCenterController {
   }
 
   @Patch('fields/:fieldId')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   updateCustomField(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('fieldId') fieldId: string,
@@ -222,7 +222,7 @@ export class ConfigCenterController {
   }
 
   @Delete('fields/:fieldId')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   deleteCustomField(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('fieldId') fieldId: string,
@@ -309,7 +309,7 @@ export class ConfigCenterController {
   }
 
   @Put('company-settings')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   updateCompanySettings(
     @Req() req: Request & { user: AuthenticatedUser },
     @Body()
@@ -333,7 +333,7 @@ export class ConfigCenterController {
   }
 
   @Post('company-settings/logo')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   @UseInterceptors(
     FileInterceptor('file', {
       limits: { fileSize: 500 * 1024 },
@@ -355,7 +355,7 @@ export class ConfigCenterController {
   }
 
   @Delete('company-settings/logo')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   removeCompanyLogo(@Req() req: Request & { user: AuthenticatedUser }) {
     return this.configService.removeCompanyLogo(
       req.user.tenantId,
@@ -439,7 +439,7 @@ export class ConfigCenterController {
   }
 
   @Post('air-ticket-routes')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   createAirTicketRoute(
     @Req() req: Request & { user: AuthenticatedUser },
     @Body()
@@ -458,7 +458,7 @@ export class ConfigCenterController {
   }
 
   @Patch('air-ticket-routes/:id')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   updateAirTicketRoute(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
@@ -478,7 +478,7 @@ export class ConfigCenterController {
   }
 
   @Patch('air-ticket-routes/:id/toggle')
-  @RequirePermission('organization', PermissionAction.MANAGE)
+  @RequirePermission('settings', PermissionAction.MANAGE)
   toggleAirTicketRoute(
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,

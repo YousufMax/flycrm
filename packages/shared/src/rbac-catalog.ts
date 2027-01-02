@@ -6,45 +6,53 @@ export interface RbacModuleDef {
   group: string;
   isSensitive?: boolean;
   isOwnershipProtected?: boolean;
+  supportedActions?: readonly PermissionAction[];
 }
 
+const A = PermissionAction;
+
 export const RBAC_MODULES: RbacModuleDef[] = [
-  { code: 'dashboard', name: 'Main Dashboard', group: 'Core' },
-  { code: 'employees', name: 'Employee Management', group: 'HRM' },
-  { code: 'onboarding', name: 'Employee Registration & Onboarding', group: 'HRM' },
-  { code: 'users', name: 'User Management', group: 'Security', isSensitive: true },
-  { code: 'branches', name: 'Branch Management', group: 'Organization' },
-  { code: 'departments', name: 'Department Management', group: 'Organization' },
-  { code: 'organization', name: 'Organization & Structure', group: 'Organization' },
-  { code: 'crm', name: 'CRM', group: 'CRM & Sales' },
-  { code: 'travel_ops', name: 'Travel Operations & Service Files', group: 'CRM & Sales' },
-  { code: 'leads', name: 'Leads', group: 'CRM & Sales' },
-  { code: 'customers', name: 'Customers', group: 'CRM & Sales' },
-  { code: 'sales', name: 'Sales', group: 'CRM & Sales' },
-  { code: 'support', name: 'Support Tickets', group: 'CRM & Sales' },
-  { code: 'marketing', name: 'Marketing', group: 'CRM & Sales' },
-  { code: 'hr', name: 'HR', group: 'HRM' },
-  { code: 'attendance', name: 'Attendance', group: 'HRM' },
-  { code: 'leave_management', name: 'Leave Management', group: 'HRM' },
-  { code: 'payroll', name: 'Payroll', group: 'Finance & Payroll', isSensitive: true },
-  { code: 'salary', name: 'Salary', group: 'Finance & Payroll', isSensitive: true },
-  { code: 'commission', name: 'Commission', group: 'Finance & Payroll', isSensitive: true },
-  { code: 'commissions', name: 'Staff Commissions', group: 'Finance & Payroll', isSensitive: true },
-  { code: 'invoices', name: 'Invoices & Billing', group: 'Finance & Payroll', isSensitive: true },
-  { code: 'accounting', name: 'Accounting & Financial Statements', group: 'Finance & Payroll', isSensitive: true },
-  { code: 'finance', name: 'Finance', group: 'Finance & Payroll', isSensitive: true },
-  { code: 'accounts', name: 'Accounts', group: 'Finance & Payroll', isSensitive: true },
-  { code: 'income_expenses', name: 'Income & Expenses', group: 'Finance & Payroll', isSensitive: true },
-  { code: 'reports', name: 'Reports & Analytics', group: 'BI & Reporting' },
-  { code: 'documents', name: 'Document Management', group: 'Documents', isSensitive: true },
-  { code: 'notifications', name: 'Notifications', group: 'Core' },
-  { code: 'workflows', name: 'Approval Workflows', group: 'Administration' },
-  { code: 'settings', name: 'Settings', group: 'Administration' },
-  { code: 'roles_permissions', name: 'Roles & Permissions', group: 'Security', isSensitive: true, isOwnershipProtected: true },
-  { code: 'ownership', name: 'Ownership & Protected Admin Controls', group: 'Security', isSensitive: true, isOwnershipProtected: true },
-  { code: 'audit', name: 'Audit Logs', group: 'Security', isSensitive: true },
-  { code: 'system_config', name: 'System Configuration', group: 'Security', isSensitive: true, isOwnershipProtected: true },
+  { code: 'dashboard', name: 'Main Dashboard', group: 'Core', supportedActions: [A.VIEW] },
+  { code: 'employees', name: 'Employee Management', group: 'HRM', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.APPROVE, A.EXPORT, A.ASSIGN, A.MANAGE] },
+  { code: 'onboarding', name: 'Employee Registration & Onboarding', group: 'HRM', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.APPROVE, A.REJECT, A.MANAGE] },
+  { code: 'users', name: 'User Management', group: 'Security', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.MANAGE] },
+  { code: 'branches', name: 'Branch Management', group: 'Organization', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.MANAGE] },
+  { code: 'departments', name: 'Department Management', group: 'Organization', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE] },
+  { code: 'organization', name: 'Organization & Structure', group: 'Organization', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.MANAGE] },
+  { code: 'crm', name: 'CRM', group: 'CRM & Sales', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.EXPORT, A.ASSIGN, A.MANAGE] },
+  { code: 'travel_ops', name: 'Travel Operations & Service Files', group: 'CRM & Sales', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.APPROVE, A.PRINT, A.ASSIGN, A.MANAGE] },
+  { code: 'leads', name: 'Leads', group: 'CRM & Sales', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.EXPORT, A.ASSIGN] },
+  { code: 'customers', name: 'Customers', group: 'CRM & Sales', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.EXPORT, A.PRINT, A.ASSIGN, A.MANAGE] },
+  { code: 'sales', name: 'Sales', group: 'CRM & Sales', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.APPROVE, A.EXPORT] },
+  { code: 'support', name: 'Support Tickets', group: 'CRM & Sales', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.ASSIGN] },
+  { code: 'marketing', name: 'Marketing', group: 'CRM & Sales', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.EXPORT] },
+  { code: 'hr', name: 'HR', group: 'HRM', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.APPROVE, A.REJECT, A.EXPORT, A.MANAGE] },
+  { code: 'attendance', name: 'Attendance', group: 'HRM', supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.APPROVE, A.EXPORT] },
+  { code: 'leave_management', name: 'Leave Management', group: 'HRM', supportedActions: [A.VIEW, A.CREATE, A.APPROVE, A.REJECT, A.EXPORT] },
+  { code: 'payroll', name: 'Payroll', group: 'Finance & Payroll', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.APPROVE, A.EXPORT, A.PRINT, A.MANAGE] },
+  { code: 'salary', name: 'Salary', group: 'Finance & Payroll', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.APPROVE, A.PRINT, A.MANAGE] },
+  { code: 'commission', name: 'Commission', group: 'Finance & Payroll', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.APPROVE, A.PRINT] },
+  { code: 'commissions', name: 'Staff Commissions', group: 'Finance & Payroll', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.APPROVE, A.PRINT] },
+  { code: 'invoices', name: 'Invoices & Billing', group: 'Finance & Payroll', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.APPROVE, A.EXPORT, A.PRINT] },
+  { code: 'accounting', name: 'Accounting & Financial Statements', group: 'Finance & Payroll', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.APPROVE, A.EXPORT, A.PRINT] },
+  { code: 'finance', name: 'Finance', group: 'Finance & Payroll', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.APPROVE, A.EXPORT, A.PRINT, A.MANAGE] },
+  { code: 'accounts', name: 'Accounts', group: 'Finance & Payroll', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.APPROVE, A.EXPORT] },
+  { code: 'income_expenses', name: 'Income & Expenses', group: 'Finance & Payroll', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.APPROVE, A.EXPORT] },
+  { code: 'reports', name: 'Reports & Analytics', group: 'BI & Reporting', supportedActions: [A.VIEW, A.EXPORT, A.PRINT] },
+  { code: 'documents', name: 'Document Management', group: 'Documents', isSensitive: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.DOWNLOAD, A.PRINT, A.MANAGE] },
+  { code: 'notifications', name: 'Notifications', group: 'Core', supportedActions: [A.VIEW] },
+  { code: 'workflows', name: 'Approval Workflows', group: 'Administration', supportedActions: [A.VIEW, A.CREATE, A.APPROVE, A.REJECT, A.MANAGE] },
+  { code: 'settings', name: 'Settings', group: 'Administration', supportedActions: [A.VIEW, A.EDIT, A.MANAGE, A.CONFIGURE] },
+  { code: 'roles_permissions', name: 'Roles & Permissions', group: 'Security', isSensitive: true, isOwnershipProtected: true, supportedActions: [A.VIEW, A.CREATE, A.EDIT, A.DELETE, A.APPROVE, A.REJECT, A.ASSIGN, A.MANAGE, A.CONFIGURE] },
+  { code: 'ownership', name: 'Ownership & Protected Admin Controls', group: 'Security', isSensitive: true, isOwnershipProtected: true, supportedActions: [A.VIEW, A.EDIT, A.APPROVE, A.MANAGE, A.CONFIGURE] },
+  { code: 'audit', name: 'Audit Logs', group: 'Security', isSensitive: true, supportedActions: [A.VIEW, A.EXPORT] },
+  { code: 'system_config', name: 'System Configuration', group: 'Security', isSensitive: true, isOwnershipProtected: true, supportedActions: [A.VIEW, A.EDIT, A.MANAGE, A.CONFIGURE] },
 ];
+
+export function getSupportedActionsForResource(resource: string): readonly PermissionAction[] {
+  const mod = RBAC_MODULES.find((m) => m.code === resource);
+  return mod?.supportedActions ?? ALL_PERMISSION_ACTIONS;
+}
 
 export interface DefaultRoleDef {
   code: string;
@@ -149,9 +157,9 @@ export const RBAC_RESOURCE_ALIASES: Record<string, readonly string[]> = {
   organization: ['organization', 'branches', 'departments'],
   branches: ['branches', 'organization'],
   departments: ['departments', 'organization'],
-  support: ['support', 'crm'],
-  workflows: ['workflows', 'organization', 'settings'],
-  settings: ['settings', 'organization'],
+  support: ['support'],
+  workflows: ['workflows'],
+  settings: ['settings', 'system_config'],
 };
 
 export function expandResourceAliases(resource: string): readonly string[] {

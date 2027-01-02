@@ -35,7 +35,7 @@ export function CompanySettingsPanel() {
   const { settings, setLocalSettings } = useCompanySettings();
   const { ctx, can } = usePermissions();
   const canManage =
-    Boolean(ctx?.isOwnership) || can('organization', PermissionAction.MANAGE);
+    Boolean(ctx?.isOwnership) || can('settings', PermissionAction.MANAGE);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 

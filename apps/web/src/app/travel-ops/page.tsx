@@ -3,8 +3,10 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
+import { PermissionAction } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
 import { useCompanySettings } from '@/lib/company-settings';
+import { usePermissions } from '@/lib/permissions';
 import {
   CustomerRegistrationModal,
   type RelationshipOptionItem,
@@ -71,6 +73,40 @@ import {
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
+
+interface CaseDeletePreview {
+  id: string;
+  caseCode: string;
+  orderCode: string | null;
+  category: string;
+  status: string;
+  currency: string;
+  customerId: string;
+  customerCode: string | null;
+  customerName: string | null;
+  remainingCustomerCaseCount: number;
+  sellingPrice: number;
+  supplierCost: number;
+  profitAmount: number;
+  invoiceCount: number;
+  activeInvoiceTotal: number;
+  activePaidTotal: number;
+  paymentCount: number;
+  paymentTotal: number;
+  creditNoteCount: number;
+  refundTotal: number;
+  commissionCount: number;
+  totalCommissionRecords: number;
+  commissionTotal: number;
+  settledCommissionCount: number;
+  settledCommissionTotal: number;
+  unsettledCommissionTotal: number;
+  passportHeld: boolean;
+  docsHeld: boolean;
+  custodyCount: number;
+  requiresSuperAdmin: boolean;
+  canDelete: boolean;
+}
 
 const APPLICATION_STAGES = [
   'NEW',
@@ -293,6 +329,11 @@ function TravelOpsInner() {
   const { settings: company } = useCompanySettings();
   const searchParams = useSearchParams();
   const urlCat = searchParams?.get('category') ?? '';
+  const { ctx, can, canAny } = usePermissions();
+  const canCreateClient = Boolean(ctx?.isOwnership) || canAny(['crm', 'customers'], PermissionAction.CREATE);
+  const canCreateCase = Boolean(ctx?.isOwnership) || can('travel_ops', PermissionAction.CREATE);
+  const canEditCase = Boolean(ctx?.isOwnership) || can('travel_ops', PermissionAction.EDIT);
+  const canDeleteCase = Boolean(ctx?.isOwnership) || can('travel_ops', PermissionAction.DELETE);
 
   const [categories, setCategories] = useState<BusinessCategory[]>(FALLBACK_CATEGORIES);
   const [customers, setCustomers] = useState<CustomerOption[]>([]);
@@ -313,6 +354,11 @@ function TravelOpsInner() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openRowMenuId, setOpenRowMenuId] = useState<string | null>(null);
+  const [deleteTargetCase, setDeleteTargetCase] = useState<ServiceCaseRow | null>(null);
+  const [deletePreview, setDeletePreview] = useState<CaseDeletePreview | null>(null);
+  const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
+  const [deleteModalError, setDeleteModalError] = useState<string | null>(null);
+  const [deletingCase, setDeletingCase] = useState(false);
 
   // Create Case Form
   const [customerId, setCustomerId] = useState('');
@@ -732,24 +778,68 @@ function TravelOpsInner() {
   };
 
   const handleDeleteCase = async (c: ServiceCaseRow) => {
-    if (
-      !window.confirm(
-        `Delete service file ${c.caseCode} (${c.customer?.fullName ?? ''})? This cannot be undone.`,
-      )
-    ) {
-      return;
-    }
     setError(null);
-    const res = await fetch(`${API_BASE}/operations/cases/${c.id}`, {
-      method: 'DELETE',
-      credentials: 'include',
-    });
-    if (res.ok) {
-      setNotice(`Service file ${c.caseCode} deleted.`);
-      await loadAll();
-    } else {
+    setDeleteTargetCase(c);
+    setDeletePreview(null);
+    setDeleteModalError(null);
+    setDeletePreviewLoading(true);
+    try {
+      const res = await fetch(`${API_BASE}/operations/cases/${c.id}/delete-preview`, {
+        credentials: 'include',
+      });
       const data = await res.json().catch(() => null);
-      setError(data?.message ?? 'Could not delete service file.');
+      if (res.ok && data) {
+        setDeletePreview(data as CaseDeletePreview);
+      } else {
+        setDeleteModalError(data?.message ?? 'Could not load delete impact preview.');
+      }
+    } catch {
+      setDeleteModalError('Network error while loading delete impact preview.');
+    } finally {
+      setDeletePreviewLoading(false);
+    }
+  };
+
+  const closeDeleteModal = () => {
+    if (deletingCase) return;
+    setDeleteTargetCase(null);
+    setDeletePreview(null);
+    setDeleteModalError(null);
+  };
+
+  const confirmDeleteCase = async () => {
+    if (!deleteTargetCase || deletingCase) return;
+    setDeletingCase(true);
+    setDeleteModalError(null);
+    setError(null);
+    try {
+      const res = await fetch(`${API_BASE}/operations/cases/${deleteTargetCase.id}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok) {
+        const parts: string[] = [`Service file ${deleteTargetCase.caseCode} deleted.`];
+        if (data?.deletedInvoiceCount > 0) {
+          parts.push(`Invoices removed: ${data.deletedInvoiceCount}`);
+        }
+        if (data?.deletedCommissionCount > 0) {
+          parts.push(`Commissions removed: ${Number(data.deletedCommissionTotal || 0).toLocaleString()}`);
+        }
+        if (data?.reversedJournalCount > 0) {
+          parts.push(`Ledger entries auto-reversed: ${data.reversedJournalCount}`);
+        }
+        setNotice(parts.join(' • '));
+        setDeleteTargetCase(null);
+        setDeletePreview(null);
+        await loadAll();
+      } else {
+        setDeleteModalError(data?.message ?? 'Could not delete service file.');
+      }
+    } catch {
+      setDeleteModalError('Network error while deleting service file.');
+    } finally {
+      setDeletingCase(false);
     }
   };
 
@@ -1438,21 +1528,25 @@ function TravelOpsInner() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            href="/crm/new"
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-[#E2136E]/40 hover:text-[#E2136E]"
-          >
-            <UserPlus className="h-3.5 w-3.5" />
-            Add Client
-          </Link>
-          <button
-            type="button"
-            onClick={() => setShowCreate(true)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-[#c8105f]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            New File
-          </button>
+          {canCreateClient && (
+            <Link
+              href="/crm/new"
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 text-xs font-semibold text-slate-700 shadow-sm transition hover:border-[#E2136E]/40 hover:text-[#E2136E]"
+            >
+              <UserPlus className="h-3.5 w-3.5" />
+              Add Client
+            </Link>
+          )}
+          {canCreateCase && (
+            <button
+              type="button"
+              onClick={() => setShowCreate(true)}
+              className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white shadow-sm transition hover:bg-[#c8105f]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              New File
+            </button>
+          )}
         </div>
       </div>
 
@@ -2331,26 +2425,30 @@ function TravelOpsInner() {
                             >
                               <Coins className="h-3.5 w-3.5 text-slate-500" /> Price &amp; Commission
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenRowMenuId(null);
-                                openCustodyModal(c);
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
-                            >
-                              <PackageCheck className="h-3.5 w-3.5 text-slate-500" /> Passport
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOpenRowMenuId(null);
-                                handleDeleteCase(c);
-                              }}
-                              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-semibold text-rose-600 hover:bg-rose-50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" /> Delete
-                            </button>
+                            {canEditCase && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenRowMenuId(null);
+                                  openCustodyModal(c);
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
+                              >
+                                <PackageCheck className="h-3.5 w-3.5 text-slate-500" /> Passport
+                              </button>
+                            )}
+                            {canDeleteCase && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOpenRowMenuId(null);
+                                  handleDeleteCase(c);
+                                }}
+                                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 font-semibold text-rose-600 hover:bg-rose-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" /> Delete
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -3698,6 +3796,164 @@ function TravelOpsInner() {
           </div>
         );
       })()}
+      {deleteTargetCase && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 print:hidden">
+          <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl">
+            <div className="flex items-start justify-between border-b border-slate-100 px-5 py-4">
+              <div className="flex items-center gap-2.5">
+                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-rose-50 text-rose-600">
+                  <Trash2 className="h-4.5 w-4.5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Delete Service File — {deleteTargetCase.caseCode}
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    {deleteTargetCase.customer?.fullName ?? 'Client'} •{' '}
+                    {formatEnumLabel(deleteTargetCase.category)}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                disabled={deletingCase}
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 disabled:opacity-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-3.5 px-5 py-4 text-xs">
+              {deletePreviewLoading ? (
+                <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-6 text-center text-slate-500">
+                  Calculating exact financial, commission &amp; passport impact...
+                </div>
+              ) : deletePreview ? (
+                <>
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-3.5">
+                    <div className="mb-2 flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wide text-rose-700">
+                      <AlertTriangle className="h-3.5 w-3.5" />
+                      Will be permanently removed from accounts
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 text-slate-700">
+                      <div className="rounded-lg bg-white/90 px-2.5 py-2">
+                        <div className="text-[10px] text-slate-500">Selling / Invoice Total</div>
+                        <div className="font-bold tabular-nums text-slate-900">
+                          {deletePreview.sellingPrice.toLocaleString()} {deletePreview.currency}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white/90 px-2.5 py-2">
+                        <div className="text-[10px] text-slate-500">
+                          Collected Payments ({deletePreview.paymentCount})
+                        </div>
+                        <div className="font-bold tabular-nums text-emerald-700">
+                          {deletePreview.paymentTotal.toLocaleString()} {deletePreview.currency}
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white/90 px-2.5 py-2">
+                        <div className="text-[10px] text-slate-500">Supplier Cost / Profit</div>
+                        <div className="font-bold tabular-nums text-slate-900">
+                          {deletePreview.supplierCost.toLocaleString()} /{' '}
+                          <span className="text-indigo-700">
+                            {deletePreview.profitAmount.toLocaleString()}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="rounded-lg bg-white/90 px-2.5 py-2">
+                        <div className="text-[10px] text-slate-500">
+                          Commission ({deletePreview.commissionCount})
+                        </div>
+                        <div className="font-bold tabular-nums text-rose-700">
+                          {deletePreview.commissionTotal.toLocaleString()} {deletePreview.currency}
+                        </div>
+                      </div>
+                    </div>
+                    {deletePreview.settledCommissionCount > 0 && (
+                      <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                        <strong>Note:</strong> {deletePreview.settledCommissionCount} settled
+                        commission payout ({deletePreview.settledCommissionTotal.toLocaleString()}{' '}
+                        {deletePreview.currency}) will be auto-reversed in the General Ledger so
+                        Cash &amp; Expenses stay 100% balanced.
+                      </p>
+                    )}
+                    {deletePreview.creditNoteCount > 0 && (
+                      <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800">
+                        <strong>Note:</strong> {deletePreview.creditNoteCount} linked refund/credit
+                        note ({deletePreview.refundTotal.toLocaleString()} {deletePreview.currency})
+                        and its ledger entry will also be cleaned/reversed.
+                      </p>
+                    )}
+                  </div>
+
+                  {deletePreview.passportHeld && (
+                    <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-[11px] text-amber-900">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                      <div>
+                        <strong>Passport Held Warning:</strong> This service file currently has{' '}
+                        <strong>Passport Held</strong> in office custody. Deleting it will also
+                        remove its passport custody record.
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-start gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-[11px] text-emerald-900">
+                    <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                    <div>
+                      Client <strong>{deletePreview.customerName}</strong>
+                      {deletePreview.customerCode ? ` (${deletePreview.customerCode})` : ''} and{' '}
+                      <strong>
+                        {deletePreview.remainingCustomerCaseCount} other service file(s)
+                      </strong>{' '}
+                      will remain completely untouched. CRM, P&amp;L, Commission, and Branch totals
+                      will recalculate automatically.
+                    </div>
+                  </div>
+
+                  {!deletePreview.canDelete && (
+                    <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-[11px] font-semibold text-rose-700">
+                      Only Super Admin can delete a service file that has linked invoices, payments,
+                      or commissions.
+                    </div>
+                  )}
+                </>
+              ) : null}
+
+              {deleteModalError && (
+                <div className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 text-[11px] font-medium text-rose-700">
+                  {deleteModalError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-100 px-5 py-3.5">
+              <button
+                type="button"
+                onClick={closeDeleteModal}
+                disabled={deletingCase}
+                className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteCase}
+                disabled={
+                  deletingCase ||
+                  deletePreviewLoading ||
+                  !deletePreview ||
+                  !deletePreview.canDelete
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-sm hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {deletingCase ? 'Deleting...' : 'Confirm Permanent Delete'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <CustomerRegistrationModal
         open={showAddClient}
         onClose={() => setShowAddClient(false)}

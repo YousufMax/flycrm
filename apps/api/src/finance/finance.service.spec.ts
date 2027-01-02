@@ -205,4 +205,51 @@ describe('computeProfitAndLossSummary (Refund Accounting Scenarios A-E)', () => 
     expect(res.totalCost).toBe(29000);
     expect(res.netProfit).toBe(15000);
   });
+
+  it('Scenario F: deleting 1 of 2 client service files with settled commission reversal keeps P&L 100% exact', () => {
+    const before = computeProfitAndLossSummary({
+      cases: [
+        { sellingPrice: 20000, supplierCost: 10000 }, // FF-APP-AF557D
+        { sellingPrice: 10000, supplierCost: 1000 },  // FF-APP-71AC8F
+      ],
+      creditNotes: [],
+      journals: [
+        {
+          lines: [
+            { debit: 2000, credit: 0, account: { code: '5000-COMMISSION', type: 'EXPENSE' } },
+            { debit: 0, credit: 2000, account: { code: '1010-CASH', type: 'ASSET' } },
+          ],
+        },
+      ],
+      commissions: [{ commissionAmt: 2000 }, { commissionAmt: 1000 }],
+    });
+
+    expect(before.totalSalesRevenue).toBe(30000);
+    expect(before.totalSupplierCost).toBe(11000);
+    expect(before.grossProfit).toBe(19000);
+    expect(before.totalCommissions).toBe(3000);
+    expect(before.netProfit).toBe(16000);
+
+    // After deleting FF-APP-AF557D (20k selling, 10k cost, 2k settled commission reversed in GL)
+    const after = computeProfitAndLossSummary({
+      cases: [{ sellingPrice: 10000, supplierCost: 1000 }],
+      creditNotes: [],
+      journals: [
+        {
+          lines: [
+            { debit: 0, credit: 2000, account: { code: '5000-COMMISSION', type: 'EXPENSE' } },
+            { debit: 2000, credit: 0, account: { code: '1010-CASH', type: 'ASSET' } },
+          ],
+        },
+      ],
+      commissions: [{ commissionAmt: 1000 }],
+    });
+
+    expect(after.totalSalesRevenue).toBe(10000);
+    expect(after.totalSupplierCost).toBe(1000);
+    expect(after.grossProfit).toBe(9000);
+    expect(after.glOperatingExpenses).toBe(0);
+    expect(after.totalCommissions).toBe(1000);
+    expect(after.netProfit).toBe(8000);
+  });
 });

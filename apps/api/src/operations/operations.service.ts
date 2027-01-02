@@ -648,12 +648,13 @@ export class OperationsService {
       const categoriesSet = new Set<string>();
       for (const sc of c.serviceCases) {
         categoriesSet.add(sc.category);
+        if (sc.status === 'CANCELLED') continue;
         if (sc.invoices && sc.invoices.length > 0) {
           for (const inv of sc.invoices) {
             if (inv.status === 'REFUNDED') {
               hasRefundedInvoice = true;
             }
-            if (!inv.isCancelled && inv.status !== 'REFUNDED') {
+            if (!inv.isCancelled && inv.status !== 'REFUNDED' && inv.status !== 'CANCELLED') {
               totalInvoiced += Number(inv.totalAmount || 0);
               totalPaid += Number(inv.paidAmount || 0);
             }
@@ -1911,10 +1912,15 @@ export class OperationsService {
 
     let totalInvoiced = 0;
     let totalPaid = 0;
+    const customerInvIds: string[] = [];
     for (const sc of customer.serviceCases) {
+      for (const inv of sc.invoices) {
+        customerInvIds.push(inv.id);
+      }
+      if (sc.status === 'CANCELLED') continue;
       if (sc.invoices.length > 0) {
         for (const inv of sc.invoices) {
-          if (!inv.isCancelled && inv.status !== 'REFUNDED') {
+          if (!inv.isCancelled && inv.status !== 'REFUNDED' && inv.status !== 'CANCELLED') {
             totalInvoiced += Number(inv.totalAmount || 0);
             totalPaid += Number(inv.paidAmount || 0);
           }
@@ -1924,6 +1930,19 @@ export class OperationsService {
         totalPaid += Number(sc.advancePayment || 0);
       }
     }
+
+    const refundAgg =
+      customerInvIds.length > 0 && this.prisma.creditNote?.aggregate
+        ? await this.prisma.creditNote.aggregate({
+            where: {
+              tenantId,
+              invoiceId: { in: customerInvIds },
+              kind: 'REFUND',
+            },
+            _sum: { amount: true },
+          })
+        : { _sum: { amount: null } };
+    const totalRefunded = Number(refundAgg._sum.amount ?? 0);
 
     return {
       ...customer,
@@ -1945,6 +1964,7 @@ export class OperationsService {
       financialSummary: {
         totalInvoiced,
         totalPaid,
+        totalRefunded,
         outstandingDue: Math.max(0, totalInvoiced - totalPaid),
       },
     };
@@ -1969,11 +1989,13 @@ export class OperationsService {
       phone?: string;
       email?: string;
     },
+    user?: AuthenticatedUser,
   ) {
     const customer = await this.prisma.customer.findFirst({
       where: { id: customerId, tenantId },
     });
     if (!customer) throw new NotFoundException('Customer not found');
+    await this.assertCustomerScope(tenantId, user, customer, 'crm');
 
     const applicantCode = `FF-APL-${randomBytes(3).toString('hex').toUpperCase()}`;
     const applicant = await this.prisma.applicant.create({
@@ -2029,11 +2051,20 @@ export class OperationsService {
       phone?: string;
       email?: string;
     },
+    user?: AuthenticatedUser,
   ) {
     const existing = await this.prisma.applicant.findFirst({
       where: { id: applicantId, customerId, tenantId },
+      include: {
+        customer: {
+          select: { id: true, assignedBranchId: true, assignedEmployeeId: true },
+        },
+      },
     });
     if (!existing) throw new NotFoundException('Applicant not found');
+    if (existing.customer) {
+      await this.assertCustomerScope(tenantId, user, existing.customer, 'crm');
+    }
 
     const updated = await this.prisma.applicant.update({
       where: { id: existing.id },
@@ -2087,12 +2118,21 @@ export class OperationsService {
     actorId: string,
     customerId: string,
     applicantId: string,
+    user?: AuthenticatedUser,
   ) {
     const existing = await this.prisma.applicant.findFirst({
       where: { id: applicantId, customerId, tenantId },
-      include: { _count: { select: { applications: true } } },
+      include: {
+        _count: { select: { applications: true } },
+        customer: {
+          select: { id: true, assignedBranchId: true, assignedEmployeeId: true },
+        },
+      },
     });
     if (!existing) throw new NotFoundException('Applicant not found');
+    if (existing.customer) {
+      await this.assertCustomerScope(tenantId, user, existing.customer, 'crm');
+    }
 
     if (existing.relationship.trim().toLowerCase() === 'self') {
       throw new BadRequestException(
@@ -2823,6 +2863,63 @@ export class OperationsService {
       : undefined;
 
     const updated = await this.prisma.$transaction(async (tx) => {
+      const linkedInvs = await tx.invoice.findMany({
+        where: {
+          serviceCaseId: existing.id,
+          tenantId,
+          isCancelled: false,
+          status: { notIn: ['CANCELLED', 'REFUNDED'] },
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+      const mainInv =
+        linkedInvs.find((i) => i.invoiceType === 'MAIN') ??
+        (linkedInvs.length === 1 ? linkedInvs[0] : null);
+      const otherActiveInvs = mainInv
+        ? linkedInvs.filter((i) => i.id !== mainInv.id)
+        : linkedInvs;
+      const otherActivePreTax = otherActiveInvs.reduce(
+        (sum, i) => sum.add(Prisma.Decimal.max(new Prisma.Decimal(0), i.totalAmount.sub(i.taxAmount))),
+        new Prisma.Decimal(0),
+      );
+      const totalActivePaid = linkedInvs.reduce(
+        (sum, i) => sum.add(i.paidAmount),
+        new Prisma.Decimal(0),
+      );
+
+      if (mainInv) {
+        const mainPreTax = price.sub(otherActivePreTax);
+        if (mainPreTax.lt(0)) {
+          throw new BadRequestException(
+            `Service price (${price.toFixed(2)}) cannot be less than other active invoices (${otherActivePreTax.toFixed(2)}).`,
+          );
+        }
+        const totalWithTax = mainPreTax.add(mainInv.taxAmount);
+        if (totalWithTax.lt(mainInv.paidAmount)) {
+          throw new BadRequestException(
+            `Cannot reduce service price below confirmed paid amount (${mainInv.paidAmount.toFixed(2)}). Please process a refund first.`,
+          );
+        }
+        const nextInvPaid = mainInv.paidAmount;
+        const nextInvStatus =
+          nextInvPaid.gte(totalWithTax) && totalWithTax.gt(0)
+            ? 'PAID'
+            : nextInvPaid.gt(0)
+              ? 'PARTIALLY_PAID'
+              : 'ISSUED';
+        const mainReg = Prisma.Decimal.max(mainPreTax, regPrice.sub(otherActivePreTax));
+        const mainDisc = Prisma.Decimal.max(new Prisma.Decimal(0), mainReg.sub(mainPreTax));
+        await tx.invoice.update({
+          where: { id: mainInv.id },
+          data: {
+            subtotal: mainReg,
+            discount: mainDisc,
+            totalAmount: totalWithTax,
+            status: nextInvStatus,
+          },
+        });
+      }
+
       const sc = await tx.serviceCase.update({
         where: { id: existing.id },
         data: {
@@ -2830,7 +2927,8 @@ export class OperationsService {
           regularPrice: regPrice,
           discount: disc,
           sellingPrice: price,
-          advancePayment: advance,
+          // Preserve authoritative paid amount from active invoices when invoices exist
+          advancePayment: linkedInvs.length > 0 ? totalActivePaid : advance,
           profitAmount: profit,
           ...(resolvedEmpId ? { assignedStaffId: resolvedEmpId } : {}),
         },
@@ -2856,36 +2954,6 @@ export class OperationsService {
             id: { not: createdCommission.id },
           },
           data: { status: 'VOIDED' },
-        });
-      }
-
-      const linkedInvs = await tx.invoice.findMany({
-        where: { serviceCaseId: existing.id, tenantId, isCancelled: false },
-        orderBy: { createdAt: 'asc' },
-      });
-      const mainInv =
-        linkedInvs.find((i) => i.invoiceType === 'MAIN' && i.status !== 'REFUNDED') ??
-        (linkedInvs.length === 1 && linkedInvs[0].status !== 'REFUNDED'
-          ? linkedInvs[0]
-          : null);
-      if (mainInv) {
-        // Preserve authoritative paidAmount from recorded Payment ledger (never blindly overwrite paidAmount)
-        const nextInvPaid = mainInv.paidAmount;
-        const totalWithTax = price.add(mainInv.taxAmount);
-        const nextInvStatus =
-          nextInvPaid.gte(totalWithTax) && totalWithTax.gt(0)
-            ? 'PAID'
-            : nextInvPaid.gt(0)
-              ? 'PARTIALLY_PAID'
-              : 'ISSUED';
-        await tx.invoice.update({
-          where: { id: mainInv.id },
-          data: {
-            subtotal: regPrice,
-            discount: disc,
-            totalAmount: totalWithTax,
-            status: nextInvStatus,
-          },
         });
       }
 
@@ -2938,8 +3006,49 @@ export class OperationsService {
     const parsedFollowUp = this.parseOptionalDate(input.nextFollowUpAt, 'nextFollowUpAt');
     const isDeliveredStatus =
       cleanStatus.toUpperCase().replace(/\s+/g, '_') === 'DELIVERED';
+    const isCancelledStatus =
+      cleanStatus.toUpperCase().replace(/\s+/g, '_') === 'CANCELLED';
 
     const { updated, history } = await this.prisma.$transaction(async (tx) => {
+      if (isCancelledStatus) {
+        const activeInvs = tx.invoice?.findMany
+          ? await tx.invoice.findMany({
+              where: {
+                tenantId,
+                serviceCaseId: existing.id,
+                isCancelled: false,
+                status: { notIn: ['CANCELLED', 'REFUNDED'] },
+              },
+              select: { id: true, invoiceNumber: true, paidAmount: true },
+            })
+          : [];
+        const totalConfirmedPaid = activeInvs.reduce(
+          (sum, inv) => sum.add(inv.paidAmount),
+          new Prisma.Decimal(0),
+        );
+        if (totalConfirmedPaid.gt(0)) {
+          throw new BadRequestException(
+            `Cannot cancel application ${existing.caseCode} because it has confirmed payments (${totalConfirmedPaid.toFixed(2)}). Please process a refund first.`,
+          );
+        }
+        if (activeInvs.length > 0 && tx.invoice?.updateMany) {
+          await tx.invoice.updateMany({
+            where: { id: { in: activeInvs.map((i) => i.id) } },
+            data: { isCancelled: true, status: 'CANCELLED' },
+          });
+        }
+        if (tx.commissionSnapshot?.updateMany) {
+          await tx.commissionSnapshot.updateMany({
+            where: {
+              tenantId,
+              serviceCaseId: existing.id,
+              status: { not: 'SETTLED' },
+            },
+            data: { status: 'VOIDED' },
+          });
+        }
+      }
+
       const saved = await tx.serviceCase.update({
         where: { id: existing.id },
         data: {
@@ -3886,11 +3995,16 @@ export class OperationsService {
       resolvedBranchId = br.id;
     }
 
+    const ownIds = scope.ownUserIdOnly
+      ? await this.resolveOwnIdentityIds(tenantId, scope.ownUserIdOnly)
+      : undefined;
+
     const targetWhere: Prisma.CustomerWhereInput = {
       tenantId,
       id: { in: input.customerIds },
       status: { not: 'MERGED_ARCHIVED' },
       ...(scope.enforcedBranchId ? { assignedBranchId: scope.enforcedBranchId } : {}),
+      ...(ownIds ? { assignedEmployeeId: { in: ownIds } } : {}),
     };
 
     const data: Prisma.CustomerUpdateManyMutationInput = {};
@@ -3964,6 +4078,7 @@ export class OperationsService {
     targetCustomerId: string,
     sourceDuplicateCustomerId: string,
     reason?: string,
+    user?: AuthenticatedUser,
   ) {
     if (targetCustomerId === sourceDuplicateCustomerId) {
       throw new BadRequestException('Cannot merge a customer record into itself.');
@@ -3977,6 +4092,8 @@ export class OperationsService {
     if (!target || !source) {
       throw new NotFoundException('Target or source customer record not found.');
     }
+    await this.assertCustomerScope(tenantId, user, target, 'crm');
+    await this.assertCustomerScope(tenantId, user, source, 'crm');
     if (target.status === 'MERGED_ARCHIVED' || source.status === 'MERGED_ARCHIVED') {
       throw new BadRequestException(
         'Cannot merge a customer record that has already been merged and archived.',
@@ -4098,6 +4215,7 @@ export class OperationsService {
     actorId: string,
     customerId: string,
     input: { channel: string; summary: string },
+    user?: AuthenticatedUser,
   ) {
     if (!input.summary || !input.summary.trim()) {
       throw new BadRequestException('Communication summary cannot be empty.');
@@ -4106,6 +4224,7 @@ export class OperationsService {
       where: { id: customerId, tenantId },
     });
     if (!customer) throw new NotFoundException('Customer not found');
+    await this.assertCustomerScope(tenantId, user, customer, 'crm');
 
     const log = await this.prisma.communicationLog.create({
       data: {
@@ -4220,6 +4339,170 @@ export class OperationsService {
     return { ok: true, id: doc.id };
   }
 
+  private isSuperAdminUser(user?: AuthenticatedUser): boolean {
+    if (!user) return false;
+    return (
+      Boolean(user.isOwnership) ||
+      user.category === UserCategory.SUPER_ADMIN ||
+      Boolean(user.roleCodes?.includes('SUPER_ADMIN'))
+    );
+  }
+
+  private buildCaseDeleteReversalDescription(
+    originalDescription: string,
+    originalEntryNumber: string,
+    caseCode: string,
+  ): string {
+    const leadingTagsMatch = /^(?:\[[^\]]+\]\s*)+/.exec(originalDescription || '');
+    const leadingTags = leadingTagsMatch ? leadingTagsMatch[0] : '';
+    return `${leadingTags}Reversal of ${originalEntryNumber} — Service file ${caseCode} deleted`;
+  }
+
+  async getCaseDeletePreview(
+    tenantId: string,
+    caseId: string,
+    user?: AuthenticatedUser,
+  ) {
+    const existing = await this.prisma.serviceCase.findFirst({
+      where: { id: caseId, tenantId },
+      include: {
+        customer: {
+          select: {
+            id: true,
+            customerCode: true,
+            fullName: true,
+            _count: { select: { serviceCases: true } },
+          },
+        },
+        invoices: {
+          select: {
+            id: true,
+            invoiceNumber: true,
+            totalAmount: true,
+            paidAmount: true,
+            status: true,
+            isCancelled: true,
+          },
+        },
+        commissions: {
+          select: {
+            id: true,
+            commissionAmt: true,
+            status: true,
+          },
+        },
+        passportCustody: {
+          select: {
+            id: true,
+            officeHoldsPassport: true,
+            officeHoldsDocs: true,
+            deliveredDate: true,
+          },
+        },
+      },
+    });
+    if (!existing) throw new NotFoundException('Service file not found');
+    await this.assertCaseScope(tenantId, user, existing, 'travel_ops');
+
+    const invoiceIds = existing.invoices.map((i) => i.id);
+    const [payments, creditNotes] = await Promise.all([
+      invoiceIds.length > 0
+        ? this.prisma.payment.findMany({
+            where: { tenantId, invoiceId: { in: invoiceIds } },
+            select: { id: true, amount: true },
+          })
+        : Promise.resolve([]),
+      invoiceIds.length > 0
+        ? this.prisma.creditNote.findMany({
+            where: { tenantId, invoiceId: { in: invoiceIds } },
+            select: { id: true, kind: true, amount: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const activeInvoices = existing.invoices.filter(
+      (i) => !i.isCancelled && i.status !== 'CANCELLED' && i.status !== 'REFUNDED',
+    );
+    const activeInvoiceTotal = activeInvoices.reduce(
+      (sum, i) => sum + Number(i.totalAmount || 0),
+      0,
+    );
+    const activePaidTotal = activeInvoices.reduce(
+      (sum, i) => sum + Number(i.paidAmount || 0),
+      0,
+    );
+    const paymentTotal = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const refundTotal = creditNotes
+      .filter((cn) => cn.kind === 'REFUND')
+      .reduce((sum, cn) => sum + Number(cn.amount || 0), 0);
+
+    const activeCommissions = existing.commissions.filter(
+      (c) => c.status !== 'VOIDED' && c.status !== 'REVERSED',
+    );
+    const settledCommissions = activeCommissions.filter((c) => c.status === 'SETTLED');
+    const unsettledCommissions = activeCommissions.filter((c) => c.status !== 'SETTLED');
+    const commissionTotal = activeCommissions.reduce(
+      (sum, c) => sum + Number(c.commissionAmt || 0),
+      0,
+    );
+    const settledCommissionTotal = settledCommissions.reduce(
+      (sum, c) => sum + Number(c.commissionAmt || 0),
+      0,
+    );
+    const unsettledCommissionTotal = unsettledCommissions.reduce(
+      (sum, c) => sum + Number(c.commissionAmt || 0),
+      0,
+    );
+
+    const passportHeld = existing.passportCustody.some(
+      (pc) => pc.officeHoldsPassport && !pc.deliveredDate,
+    );
+    const docsHeld = existing.passportCustody.some(
+      (pc) => pc.officeHoldsDocs && !pc.deliveredDate,
+    );
+
+    const hasLinkedFinancials =
+      existing.invoices.length > 0 || existing.commissions.length > 0;
+    const isSuperAdmin = this.isSuperAdminUser(user);
+
+    return {
+      id: existing.id,
+      caseCode: existing.caseCode,
+      orderCode: existing.orderCode,
+      category: existing.category,
+      status: existing.status,
+      currency: existing.currency,
+      customerId: existing.customer?.id ?? existing.customerId,
+      customerCode: existing.customer?.customerCode ?? null,
+      customerName: existing.customer?.fullName ?? null,
+      remainingCustomerCaseCount: Math.max(
+        0,
+        (existing.customer?._count?.serviceCases ?? 1) - 1,
+      ),
+      sellingPrice: Number(existing.sellingPrice || 0),
+      supplierCost: Number(existing.supplierCost || 0),
+      profitAmount: Number(existing.profitAmount || 0),
+      invoiceCount: existing.invoices.length,
+      activeInvoiceTotal,
+      activePaidTotal,
+      paymentCount: payments.length,
+      paymentTotal,
+      creditNoteCount: creditNotes.length,
+      refundTotal,
+      commissionCount: activeCommissions.length,
+      totalCommissionRecords: existing.commissions.length,
+      commissionTotal,
+      settledCommissionCount: settledCommissions.length,
+      settledCommissionTotal,
+      unsettledCommissionTotal,
+      passportHeld,
+      docsHeld,
+      custodyCount: existing.passportCustody.length,
+      requiresSuperAdmin: hasLinkedFinancials,
+      canDelete: !hasLinkedFinancials || isSuperAdmin,
+    };
+  }
+
   async deleteCase(
     tenantId: string,
     actorId: string,
@@ -4228,38 +4511,225 @@ export class OperationsService {
   ) {
     const existing = await this.prisma.serviceCase.findFirst({
       where: { id: caseId, tenantId },
-      include: { _count: { select: { invoices: true, commissions: true } } },
+      include: {
+        invoices: {
+          select: {
+            id: true,
+            invoiceNumber: true,
+            totalAmount: true,
+            paidAmount: true,
+            status: true,
+            isCancelled: true,
+          },
+        },
+        commissions: {
+          select: {
+            id: true,
+            beneficiaryId: true,
+            commissionAmt: true,
+            status: true,
+          },
+        },
+        passportCustody: {
+          select: {
+            id: true,
+            officeHoldsPassport: true,
+            officeHoldsDocs: true,
+            deliveredDate: true,
+          },
+        },
+      },
     });
     if (!existing) throw new NotFoundException('Service file not found');
     await this.assertCaseScope(tenantId, user, existing, 'travel_ops');
 
-    if (existing._count.invoices > 0 || existing._count.commissions > 0) {
-      throw new BadRequestException(
-        'Cannot delete a service file with linked invoices or commissions.',
+    const hasLinkedFinancials =
+      existing.invoices.length > 0 || existing.commissions.length > 0;
+    const isSuperAdmin = this.isSuperAdminUser(user);
+
+    if (hasLinkedFinancials && !isSuperAdmin) {
+      throw new ForbiddenException(
+        'Only Super Admin can delete a service file with linked invoices, payments, or commissions.',
       );
     }
 
-    await this.prisma.$transaction([
-      this.prisma.applicationTask.deleteMany({
+    const summary = await this.prisma.$transaction(async (tx) => {
+      const invoices = await tx.invoice.findMany({
         where: { tenantId, serviceCaseId: existing.id },
-      }),
-      this.prisma.applicationApplicant.deleteMany({
+        select: {
+          id: true,
+          invoiceNumber: true,
+          totalAmount: true,
+          paidAmount: true,
+          status: true,
+          isCancelled: true,
+        },
+      });
+      const invoiceIds = invoices.map((i) => i.id);
+      const invoiceNumbers = invoices.map((i) => i.invoiceNumber).filter(Boolean);
+
+      const [payments, creditNotes, commissions] = await Promise.all([
+        invoiceIds.length > 0
+          ? tx.payment.findMany({
+              where: { tenantId, invoiceId: { in: invoiceIds } },
+              select: { id: true, amount: true },
+            })
+          : Promise.resolve([]),
+        invoiceIds.length > 0
+          ? tx.creditNote.findMany({
+              where: { tenantId, invoiceId: { in: invoiceIds } },
+              select: { id: true, creditNoteNumber: true, kind: true, amount: true },
+            })
+          : Promise.resolve([]),
+        tx.commissionSnapshot.findMany({
+          where: { tenantId, serviceCaseId: existing.id },
+          select: { id: true, commissionAmt: true, status: true },
+        }),
+      ]);
+
+      // Reverse any POSTED General Ledger journal entries tied to settled commissions
+      // or refunds/credit notes on this service file so Cash, Expense, and Ledger stay 100% balanced.
+      const reversedJournalNumbers: string[] = [];
+      if (tx.journalEntry?.findMany) {
+        const journalOrFilters: Prisma.JournalEntryWhereInput[] = [
+          {
+            description: { contains: `(${existing.caseCode})` },
+            lines: { some: { account: { code: '5000-COMMISSION' } } },
+          },
+        ];
+        for (const invNum of invoiceNumbers) {
+          journalOrFilters.push({
+            description: { contains: `on ${invNum}` },
+            lines: { some: { account: { code: '4900-REFUNDS' } } },
+          });
+        }
+        for (const cn of creditNotes) {
+          if (cn.creditNoteNumber) {
+            journalOrFilters.push({
+              description: { contains: cn.creditNoteNumber },
+              lines: { some: { account: { code: '4900-REFUNDS' } } },
+            });
+          }
+        }
+
+        const linkedJournals = await tx.journalEntry.findMany({
+          where: {
+            tenantId,
+            companyId: existing.companyId,
+            status: 'POSTED',
+            reversalOfId: null,
+            OR: journalOrFilters,
+          },
+          include: { lines: true },
+        });
+
+        for (const orig of linkedJournals) {
+          await tx.journalEntry.update({
+            where: { id: orig.id },
+            data: { status: 'REVERSED' },
+          });
+          const revEntryNumber = `REV-${orig.entryNumber.slice(0, 38)}-${randomBytes(2)
+            .toString('hex')
+            .toUpperCase()}`;
+          await tx.journalEntry.create({
+            data: {
+              tenantId,
+              companyId: orig.companyId,
+              entryNumber: revEntryNumber,
+              entryDate: orig.entryDate,
+              description: this.buildCaseDeleteReversalDescription(
+                orig.description,
+                orig.entryNumber,
+                existing.caseCode,
+              ),
+              status: 'POSTED',
+              reversalOfId: orig.id,
+              createdById: actorId,
+              lines: {
+                create: orig.lines.map((l) => ({
+                  accountId: l.accountId,
+                  debit: l.credit,
+                  credit: l.debit,
+                  currency: l.currency,
+                  exchangeRate: l.exchangeRate,
+                })),
+              },
+            },
+          });
+          reversedJournalNumbers.push(orig.entryNumber);
+        }
+      }
+
+      if (invoiceIds.length > 0) {
+        await tx.payment.deleteMany({
+          where: { invoiceId: { in: invoiceIds } },
+        });
+        await tx.creditNote.deleteMany({
+          where: { tenantId, invoiceId: { in: invoiceIds } },
+        });
+      }
+
+      await tx.invoice.deleteMany({
+        where: { tenantId, serviceCaseId: existing.id },
+      });
+      await tx.commissionSnapshot.deleteMany({
+        where: { tenantId, serviceCaseId: existing.id },
+      });
+      await tx.applicationTask.deleteMany({
+        where: { tenantId, serviceCaseId: existing.id },
+      });
+      await tx.applicationApplicant.deleteMany({
         where: { serviceCaseId: existing.id },
-      }),
-      this.prisma.applicationStatusHistory.deleteMany({
+      });
+      await tx.applicationStatusHistory.deleteMany({
         where: { serviceCaseId: existing.id },
-      }),
-      this.prisma.physicalDocumentCustody.deleteMany({
+      });
+      await tx.physicalDocumentCustody.deleteMany({
         where: { serviceCaseId: existing.id },
-      }),
-      this.prisma.documentRecord.updateMany({
-        where: { tenantId, ownerType: 'SERVICE_CASE', ownerId: existing.id },
-        data: { isTrashed: true },
-      }),
-      this.prisma.serviceCase.delete({
+      });
+      await tx.documentRecord.updateMany({
+        where: {
+          tenantId,
+          ownerType: { in: ['CASE', 'SERVICE_CASE'] },
+          ownerId: existing.id,
+        },
+        data: {
+          isTrashed: true,
+          trashedAt: new Date(),
+          trashedById: actorId,
+        },
+      });
+      await tx.serviceCase.delete({
         where: { id: existing.id },
-      }),
-    ]);
+      });
+
+      const activeCommissions = commissions.filter(
+        (c) => c.status !== 'VOIDED' && c.status !== 'REVERSED',
+      );
+      return {
+        deletedInvoiceCount: invoices.length,
+        deletedInvoiceTotal: invoices
+          .filter((i) => !i.isCancelled && i.status !== 'CANCELLED' && i.status !== 'REFUNDED')
+          .reduce((s, i) => s + Number(i.totalAmount || 0), 0),
+        deletedPaymentCount: payments.length,
+        deletedPaymentTotal: payments.reduce((s, p) => s + Number(p.amount || 0), 0),
+        deletedCreditNoteCount: creditNotes.length,
+        deletedRefundTotal: creditNotes
+          .filter((cn) => cn.kind === 'REFUND')
+          .reduce((s, cn) => s + Number(cn.amount || 0), 0),
+        deletedCommissionCount: commissions.length,
+        deletedCommissionTotal: activeCommissions.reduce(
+          (s, c) => s + Number(c.commissionAmt || 0),
+          0,
+        ),
+        settledCommissionCount: activeCommissions.filter((c) => c.status === 'SETTLED').length,
+        reversedJournalCount: reversedJournalNumbers.length,
+        reversedJournalNumbers,
+        hadPassportHeld: existing.passportCustody.some(
+          (pc) => pc.officeHoldsPassport && !pc.deliveredDate,
+        ),
+      };
+    });
 
     await this.auditService.log({
       tenantId,
@@ -4267,13 +4737,30 @@ export class OperationsService {
       action: 'SERVICE_CASE_DELETED',
       entityType: 'ServiceCase',
       entityId: existing.id,
+      beforeJson: {
+        caseCode: existing.caseCode,
+        orderCode: existing.orderCode,
+        customerId: existing.customerId,
+        category: existing.category,
+        sellingPrice: Number(existing.sellingPrice || 0),
+        supplierCost: Number(existing.supplierCost || 0),
+        profitAmount: Number(existing.profitAmount || 0),
+        ...summary,
+      },
       afterJson: {
+        deleted: true,
         caseCode: existing.caseCode,
         orderCode: existing.orderCode,
         category: existing.category,
+        ...summary,
       },
     });
 
-    return { ok: true, id: existing.id };
+    return {
+      ok: true,
+      id: existing.id,
+      caseCode: existing.caseCode,
+      ...summary,
+    };
   }
 }

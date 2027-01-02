@@ -158,13 +158,13 @@ export default function FinancePage() {
   const { ctx, loading: permsLoading, canAny } = usePermissions();
   const [tab, setTab] = useState<'invoices' | 'accounting' | 'statements' | 'payroll' | 'commissions'>('invoices');
 
-  const canViewInvoices = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['invoices'], PermissionAction.VIEW));
-  const canViewExpenses = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['income_expenses'], PermissionAction.VIEW));
-  const canViewStatements = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['accounting'], PermissionAction.VIEW));
-  const canViewPayroll = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['payroll'], PermissionAction.VIEW));
-  const canViewCommissions = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['commissions'], PermissionAction.VIEW));
-  const canCreateInvoice = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['invoices'], PermissionAction.CREATE));
-  const canPostLedger = permsLoading || !ctx ? true : (ctx.isOwnership || canAny(['accounting'], PermissionAction.CREATE));
+  const canViewInvoices = permsLoading || !ctx ? false : (ctx.isOwnership || canAny(['invoices'], PermissionAction.VIEW));
+  const canViewExpenses = permsLoading || !ctx ? false : (ctx.isOwnership || canAny(['income_expenses'], PermissionAction.VIEW));
+  const canViewStatements = permsLoading || !ctx ? false : (ctx.isOwnership || canAny(['accounting'], PermissionAction.VIEW));
+  const canViewPayroll = permsLoading || !ctx ? false : (ctx.isOwnership || canAny(['payroll'], PermissionAction.VIEW));
+  const canViewCommissions = permsLoading || !ctx ? false : (ctx.isOwnership || canAny(['commissions'], PermissionAction.VIEW));
+  const canCreateInvoice = permsLoading || !ctx ? false : (ctx.isOwnership || canAny(['invoices'], PermissionAction.CREATE));
+  const canPostLedger = permsLoading || !ctx ? false : (ctx.isOwnership || canAny(['accounting'], PermissionAction.CREATE));
 
   const visibleFinanceTabs = [
     ...(canViewInvoices ? [{ id: 'invoices' as const, label: t.financeTabs.invoices }] : []),
@@ -617,10 +617,10 @@ export default function FinancePage() {
             key={item.id}
             type="button"
             onClick={() => setTab(item.id)}
-            className={`shrink-0 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+            className={`shrink-0 rounded-xl px-4 py-2 text-xs font-semibold ${
               tab === item.id
                 ? 'bg-[#E2136E] text-white shadow-sm'
-                : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
+                : 'border border-slate-200 bg-white text-slate-700 hover:border-[#E2136E]/40 hover:text-slate-900'
             }`}
           >
             {item.id === 'invoices' ? `${item.label} (${invoices.length})` : item.label}

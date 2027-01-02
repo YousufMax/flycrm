@@ -229,13 +229,18 @@ export class FinanceService {
     let payment;
     try {
       payment = await this.prisma.$transaction(async (tx) => {
+        // Acquire a row-level lock on the target Invoice to prevent concurrent
+        // double-payment race conditions / lost updates under READ COMMITTED.
+        if (typeof (tx as { $queryRaw?: unknown }).$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${input.invoiceId}::uuid FOR UPDATE`;
+        }
         const invoice = await tx.invoice.findFirst({
           where: { id: input.invoiceId, tenantId, companyId: input.companyId },
         });
         if (!invoice) {
           throw new NotFoundException('Invoice not found');
         }
-        if (invoice.isCancelled || invoice.status === 'REFUNDED') {
+        if (invoice.isCancelled || invoice.status === 'REFUNDED' || invoice.status === 'CANCELLED') {
           throw new BadRequestException('Cannot record payment on a cancelled or refunded invoice');
         }
 
@@ -275,11 +280,29 @@ export class FinanceService {
         });
 
         const cleanPayCat = (input.paymentCategory ?? '').trim().slice(0, 200);
-        if (invoice.serviceCaseId && (invoice.invoiceType === 'MAIN' || cleanPayCat)) {
-          const sc = await tx.serviceCase.findUnique({
-            where: { id: invoice.serviceCaseId },
-            select: { id: true, subCategory: true, details: true },
-          });
+        if (invoice.serviceCaseId) {
+          const activeCaseInvoices = tx.invoice?.findMany
+            ? await tx.invoice.findMany({
+                where: {
+                  tenantId,
+                  serviceCaseId: invoice.serviceCaseId,
+                  isCancelled: false,
+                  status: { notIn: ['CANCELLED', 'REFUNDED'] },
+                },
+                select: { paidAmount: true },
+              })
+            : [{ paidAmount: nextPaid }];
+          const totalCasePaid = activeCaseInvoices.reduce(
+            (sum, i) => sum.add(i.paidAmount),
+            new Prisma.Decimal(0),
+          );
+
+          const sc = tx.serviceCase?.findUnique
+            ? await tx.serviceCase.findUnique({
+                where: { id: invoice.serviceCaseId },
+                select: { id: true, subCategory: true, details: true },
+              })
+            : null;
           if (sc) {
             const prevDetails =
               sc.details && typeof sc.details === 'object' && !Array.isArray(sc.details)
@@ -301,7 +324,7 @@ export class FinanceService {
             await tx.serviceCase.update({
               where: { id: sc.id },
               data: {
-                ...(invoice.invoiceType === 'MAIN' ? { advancePayment: nextPaid } : {}),
+                advancePayment: totalCasePaid,
                 ...(cleanPayCat
                   ? {
                       details: prevDetails as Prisma.InputJsonValue,

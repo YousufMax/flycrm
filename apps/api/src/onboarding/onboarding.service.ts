@@ -23,7 +23,7 @@ import { RESTRICTED_PUBLIC_ROLE_CODES } from '../rbac/rbac-management.service';
 import { hashSecret } from '../auth/password.util';
 import { DOCUMENTS_UPLOAD_ROOT } from '../documents/documents.service';
 import { PrismaService } from '../prisma/prisma.service';
-import { validateBinaryFileSignature } from '../rbac/scope.util';
+import { ResolvedDataScope, validateBinaryFileSignature } from '../rbac/scope.util';
 import {
   buildPayrollItemPayload,
   parsePayrollSchedule,
@@ -252,6 +252,7 @@ export class OnboardingService {
     onboardingId: string,
     nextStatus: OnboardingStatus,
     notes?: string,
+    scope?: ResolvedDataScope,
   ) {
     const existing = await this.prisma.employeeOnboarding.findFirst({
       where: { id: onboardingId, tenantId },
@@ -259,6 +260,16 @@ export class OnboardingService {
 
     if (!existing) {
       throw new NotFoundException('Onboarding record not found');
+    }
+    if (scope && !scope.isGlobal) {
+      if (scope.enforcedBranchId && existing.branchId !== scope.enforcedBranchId) {
+        throw new ForbiddenException(
+          'Access denied: you cannot review onboarding applications from another branch.',
+        );
+      }
+      if (!scope.enforcedBranchId && scope.ownUserIdOnly && existing.userId !== scope.ownUserIdOnly) {
+        throw new ForbiddenException('Access denied: you cannot review another employee onboarding application.');
+      }
     }
 
     const allowedTransitions: Record<string, OnboardingStatus[]> = {
@@ -629,12 +640,23 @@ export class OnboardingService {
     onboardingId: string,
     status: NomineeVerificationStatus,
     notes?: string,
+    scope?: ResolvedDataScope,
   ) {
     const existing = await this.prisma.employeeOnboarding.findFirst({
       where: { id: onboardingId, tenantId },
     });
     if (!existing) {
       throw new NotFoundException('Onboarding record not found');
+    }
+    if (scope && !scope.isGlobal) {
+      if (scope.enforcedBranchId && existing.branchId !== scope.enforcedBranchId) {
+        throw new ForbiddenException(
+          'Access denied: you cannot verify nominees from another branch.',
+        );
+      }
+      if (!scope.enforcedBranchId && scope.ownUserIdOnly && existing.userId !== scope.ownUserIdOnly) {
+        throw new ForbiddenException('Access denied: you cannot verify another employee nominee.');
+      }
     }
 
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -745,11 +767,17 @@ export class OnboardingService {
     });
   }
 
-  async listApplications(tenantId: string, companyId?: string) {
+  async listApplications(tenantId: string, companyId?: string, scope?: ResolvedDataScope) {
     const apps = await this.prisma.employeeOnboarding.findMany({
       where: {
         tenantId,
         ...(companyId ? { companyId } : {}),
+        ...(scope && !scope.isGlobal && scope.enforcedBranchId
+          ? { branchId: scope.enforcedBranchId }
+          : {}),
+        ...(scope && !scope.isGlobal && !scope.enforcedBranchId && scope.ownUserIdOnly
+          ? { userId: scope.ownUserIdOnly }
+          : {}),
       },
       include: {
         branch: { select: { id: true, code: true, name: true, city: true } },
@@ -792,7 +820,7 @@ export class OnboardingService {
     });
   }
 
-  async getApplicationById(tenantId: string, id: string) {
+  async getApplicationById(tenantId: string, id: string, scope?: ResolvedDataScope) {
     const app = await this.prisma.employeeOnboarding.findFirst({
       where: { id, tenantId },
       include: {
@@ -802,6 +830,16 @@ export class OnboardingService {
 
     if (!app) {
       throw new NotFoundException('Onboarding application not found');
+    }
+    if (scope && !scope.isGlobal) {
+      if (scope.enforcedBranchId && app.branchId !== scope.enforcedBranchId) {
+        throw new ForbiddenException(
+          'Access denied: you cannot view onboarding applications from another branch.',
+        );
+      }
+      if (!scope.enforcedBranchId && scope.ownUserIdOnly && app.userId !== scope.ownUserIdOnly) {
+        throw new ForbiddenException('Access denied: you can only view your own onboarding application.');
+      }
     }
 
     const [documents, contractType] = await Promise.all([

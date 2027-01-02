@@ -6,6 +6,7 @@ import {
   ALL_DATA_SCOPES,
   ALL_PERMISSION_ACTIONS,
   DataScope,
+  getSupportedActionsForResource,
   PermissionAction,
   RBAC_MODULES,
   RoleCategory,
@@ -29,7 +30,7 @@ import {
 } from 'lucide-react';
 import { AppShell } from '@/components/AppShell';
 import { Input } from '@/components/ui/input';
-import { PermissionGate, clearPermissionsCache, usePermissions } from '@/lib/permissions';
+import { PermissionGate, broadcastPermissionsChanged, clearPermissionsCache, usePermissions } from '@/lib/permissions';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000/api/v1';
 
@@ -254,11 +255,18 @@ function extractApiError(json: unknown, fallback = 'Operation failed'): string {
 }
 
 export default function RolesPermissionsPage() {
-  const { ctx, loading: permsLoading, canAny, refresh: refreshMyPermissions } = usePermissions();
+  const { ctx, loading: permsLoading, can, canAny, refresh: refreshMyPermissions } = usePermissions();
   const canViewRolesPage =
     !permsLoading &&
     Boolean(ctx) &&
     (ctx!.isOwnership || canAny(['roles_permissions'], PermissionAction.VIEW));
+  const canEditRoles = Boolean(ctx?.isOwnership) || can('roles_permissions', PermissionAction.EDIT);
+  const canDeleteRoles = Boolean(ctx?.isOwnership) || can('roles_permissions', PermissionAction.DELETE);
+  const canAssignRoles = Boolean(ctx?.isOwnership) || can('roles_permissions', PermissionAction.ASSIGN);
+  const isSuperOrOwner =
+    Boolean(ctx?.isOwnership) ||
+    ctx?.category === 'SUPER_ADMIN' ||
+    Boolean(ctx?.roleCodes?.includes('SUPER_ADMIN'));
   const [tab, setTab] = useState<'roles' | 'users'>('roles');
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -384,15 +392,18 @@ export default function RolesPermissionsPage() {
   };
 
   const toggleAllForModule = (resource: string, scope: DataScope) => {
+    const supported = getSupportedActionsForResource(resource);
     setDraftPerms((prev) => {
-      const existingCount = prev.filter((p) => p.resource === resource && p.isEnabled).length;
+      const existingCount = prev.filter(
+        (p) => p.resource === resource && p.isEnabled && supported.includes(p.action),
+      ).length;
       const others = prev.filter((p) => p.resource !== resource);
-      if (existingCount === ALL_PERMISSION_ACTIONS.length) {
+      if (existingCount === supported.length) {
         return others;
       }
       return [
         ...others,
-        ...ALL_PERMISSION_ACTIONS.map((action) => ({
+        ...supported.map((action) => ({
           resource,
           action,
           scope,
@@ -431,6 +442,7 @@ export default function RolesPermissionsPage() {
       }
       if (okMsg) setBanner({ type: 'ok', text: okMsg });
       clearPermissionsCache();
+      broadcastPermissionsChanged();
       await Promise.all([loadAll(), refreshMyPermissions()]);
       return true;
     } catch {
@@ -603,7 +615,7 @@ export default function RolesPermissionsPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {!selectedRole.isOwnership && (
+                      {canEditRoles && !selectedRole.isOwnership && (isSuperOrOwner || !['OWNERSHIP', 'EXECUTIVE_MANAGEMENT', 'SYSTEM_ADMINISTRATION'].includes(selectedRole.category)) && (
                         <button
                           type="button"
                           disabled={saving}
@@ -618,7 +630,7 @@ export default function RolesPermissionsPage() {
                           Edit
                         </button>
                       )}
-                      {!selectedRole.isSystem && (
+                      {canDeleteRoles && !selectedRole.isSystem && (
                         <button
                           type="button"
                           disabled={saving}
@@ -632,35 +644,40 @@ export default function RolesPermissionsPage() {
                           Delete
                         </button>
                       )}
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={() =>
-                          apiCall(
-                            `/rbac/roles/${selectedRole.id}`,
-                            'PATCH',
-                            {
-                              permissions: draftPerms.map((p) => ({
-                                resource: p.resource,
-                                action: p.action,
-                                scope: p.scope,
-                                isEnabled: p.isEnabled,
-                              })),
-                            },
-                            'Saved.',
-                          )
-                        }
-                        className={primaryBtnCls}
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                        {saving ? 'Saving...' : 'Save'}
-                      </button>
+                      {canEditRoles && (!selectedRole.isOwnership || Boolean(ctx?.isOwnership)) && (isSuperOrOwner || !['OWNERSHIP', 'EXECUTIVE_MANAGEMENT', 'SYSTEM_ADMINISTRATION'].includes(selectedRole.category)) && (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            apiCall(
+                              `/rbac/roles/${selectedRole.id}`,
+                              'PATCH',
+                              {
+                                permissions: draftPerms
+                                  .filter((p) => getSupportedActionsForResource(p.resource).includes(p.action))
+                                  .map((p) => ({
+                                    resource: p.resource,
+                                    action: p.action,
+                                    scope: p.scope,
+                                    isEnabled: p.isEnabled,
+                                  })),
+                              },
+                              'Saved.',
+                            )
+                          }
+                          className={primaryBtnCls}
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                          {saving ? 'Saving...' : 'Save'}
+                        </button>
+                      )}
                     </div>
                   </div>
 
                   {/* Compact Templates + Visible Pages */}
                   {!selectedRole.isOwnership && (
                     <div className="space-y-3 border-b border-slate-100 bg-slate-50/60 px-5 py-3.5">
+                      {canEditRoles && (isSuperOrOwner || !['OWNERSHIP', 'EXECUTIVE_MANAGEMENT', 'SYSTEM_ADMINISTRATION'].includes(selectedRole.category)) && (
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="mr-1 text-[11px] font-bold text-slate-600">
                           Templates:
@@ -693,6 +710,7 @@ export default function RolesPermissionsPage() {
                           </button>
                         ))}
                       </div>
+                      )}
 
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="mr-1 text-[11px] font-bold text-slate-600">
@@ -757,11 +775,20 @@ export default function RolesPermissionsPage() {
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {filteredModules.map((mod) => {
+                          const supportedActions = getSupportedActionsForResource(mod.code);
                           const modPerms = draftPerms.filter(
-                            (p) => p.resource === mod.code && p.isEnabled,
+                            (p) => p.resource === mod.code && p.isEnabled && supportedActions.includes(p.action),
                           );
                           const currentScope = (modPerms[0]?.scope ?? DataScope.OWN) as DataScope;
-                          const allChecked = modPerms.length === ALL_PERMISSION_ACTIONS.length;
+                          const allChecked =
+                            supportedActions.length > 0 && modPerms.length === supportedActions.length;
+                          const roleLocked =
+                            !canEditRoles ||
+                            (selectedRole.isOwnership && !ctx?.isOwnership) ||
+                            (!isSuperOrOwner &&
+                              ['OWNERSHIP', 'EXECUTIVE_MANAGEMENT', 'SYSTEM_ADMINISTRATION'].includes(
+                                selectedRole.category,
+                              ));
                           return (
                             <tr key={mod.code} className="group hover:bg-slate-50/80">
                               <td className="sticky left-0 z-10 max-w-[148px] truncate bg-white px-3 py-2 font-medium text-slate-800 shadow-[1px_0_0_0_#f1f5f9] group-hover:bg-slate-50" title={mod.name}>
@@ -770,8 +797,9 @@ export default function RolesPermissionsPage() {
                               <td className="px-1.5 py-1.5">
                                 <select
                                   value={currentScope}
+                                  disabled={roleLocked}
                                   onChange={(e) => setModuleScope(mod.code, e.target.value as DataScope)}
-                                  className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10.5px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#E2136E]"
+                                  className="rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10.5px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-[#E2136E] disabled:opacity-50"
                                 >
                                   {ALL_DATA_SCOPES.map((sc) => (
                                     <option key={sc} value={sc}>
@@ -783,20 +811,30 @@ export default function RolesPermissionsPage() {
                               <td className="px-1 py-1.5 text-center">
                                 <input
                                   type="checkbox"
+                                  disabled={roleLocked}
                                   checked={allChecked}
                                   onChange={() => toggleAllForModule(mod.code, currentScope)}
-                                  className="h-3.5 w-3.5 cursor-pointer accent-slate-800"
+                                  className="h-3.5 w-3.5 cursor-pointer accent-slate-800 disabled:cursor-not-allowed disabled:opacity-40"
                                 />
                               </td>
                               {ALL_PERMISSION_ACTIONS.map((act) => {
+                                const isSupported = supportedActions.includes(act);
+                                if (!isSupported) {
+                                  return (
+                                    <td key={act} className="px-1 py-1.5 text-center text-slate-300 select-none" title="Not applicable to this module">
+                                      —
+                                    </td>
+                                  );
+                                }
                                 const active = modPerms.some((p) => p.action === act);
                                 return (
                                   <td key={act} className="px-1 py-1.5 text-center">
                                     <input
                                       type="checkbox"
+                                      disabled={roleLocked}
                                       checked={active}
                                       onChange={() => togglePermission(mod.code, act, currentScope)}
-                                      className="h-3.5 w-3.5 cursor-pointer accent-[#E2136E]"
+                                      className="h-3.5 w-3.5 cursor-pointer accent-[#E2136E] disabled:cursor-not-allowed disabled:opacity-40"
                                     />
                                   </td>
                                 );
@@ -817,6 +855,7 @@ export default function RolesPermissionsPage() {
         {tab === 'users' && (
           <div className="space-y-4">
             {/* Clean 1-Line Assign Bar */}
+            {canAssignRoles && (
             <div className="flex flex-wrap items-center gap-2.5 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
               <select
                 value={assignUserId}
@@ -869,6 +908,7 @@ export default function RolesPermissionsPage() {
                 {saving ? 'Assigning...' : 'Assign Role'}
               </button>
             </div>
+            )}
 
             {/* Search + User List */}
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-2 shadow-sm">

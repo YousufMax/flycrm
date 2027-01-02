@@ -19,8 +19,9 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { COUNTRIES, findCountryByNameOrCode } from '@fly-foreign/shared';
+import { COUNTRIES, PermissionAction, findCountryByNameOrCode } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
+import { usePermissions } from '@/lib/permissions';
 import { formatDisplayPhone } from '@/lib/whatsapp';
 import { Button } from '@/components/ui/button';
 import {
@@ -109,6 +110,10 @@ function formatTime12h(hhmm?: string): string {
 
 export default function BranchesPage() {
   const { locale } = useI18n();
+  const { ctx, canAny } = usePermissions();
+  const canCreateBranch = Boolean(ctx?.isOwnership) || canAny(['organization', 'branches'], PermissionAction.CREATE);
+  const canEditBranch = Boolean(ctx?.isOwnership) || canAny(['organization', 'branches'], PermissionAction.EDIT);
+  const canDeleteBranch = Boolean(ctx?.isOwnership) || canAny(['organization', 'branches'], PermissionAction.DELETE);
   const isBn = locale === 'bn';
 
   const [loading, setLoading] = useState(true);
@@ -509,15 +514,17 @@ export default function BranchesPage() {
               <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
               {isBn ? 'রিফ্রেশ' : 'Refresh'}
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              onClick={openCreateModal}
-              className="h-9 rounded-xl bg-[#E2136E] px-4 text-xs font-bold text-white shadow-sm hover:bg-[#c81061]"
-            >
-              <Plus className="mr-1.5 h-3.5 w-3.5" />
-              {isBn ? 'নতুন শাখা' : 'Add Branch'}
-            </Button>
+            {canCreateBranch && (
+              <Button
+                type="button"
+                size="sm"
+                onClick={openCreateModal}
+                className="h-9 rounded-xl bg-[#E2136E] px-4 text-xs font-bold text-white shadow-sm hover:bg-[#c81061]"
+              >
+                <Plus className="mr-1.5 h-3.5 w-3.5" />
+                {isBn ? 'নতুন শাখা' : 'Add Branch'}
+              </Button>
+            )}
           </div>
         </div>
 
@@ -629,14 +636,14 @@ export default function BranchesPage() {
                       {/* 1-Click Active/Off Toggle */}
                       <button
                         type="button"
-                        disabled={isToggling}
-                        onClick={() => handleToggleBranchActive(b)}
-                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[10.5px] font-bold transition ${
+                        disabled={isToggling || !canEditBranch}
+                        onClick={() => canEditBranch && handleToggleBranchActive(b)}
+                        className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[10.5px] font-bold transition disabled:cursor-default ${
                           b.isActive
                             ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                             : 'bg-slate-200/80 text-slate-600 hover:bg-slate-200'
                         }`}
-                        title="Click to turn branch ON or OFF"
+                        title={canEditBranch ? 'Click to turn branch ON or OFF' : undefined}
                       >
                         <span
                           className={`h-1.5 w-1.5 rounded-full ${
@@ -704,15 +711,17 @@ export default function BranchesPage() {
                     </div>
 
                     <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(b)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:border-[#E2136E] hover:text-[#E2136E]"
-                      >
-                        <Edit3 className="h-3.5 w-3.5" />
-                        Edit
-                      </button>
-                      {branches.length > 1 && (
+                      {canEditBranch && (
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(b)}
+                          className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-semibold text-slate-700 transition hover:border-[#E2136E] hover:text-[#E2136E]"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                      )}
+                      {canDeleteBranch && branches.length > 1 && (
                         <button
                           type="button"
                           onClick={() => openDeleteModal(b)}

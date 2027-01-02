@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Delete,
+  ForbiddenException,
   Get,
   Param,
   Patch,
@@ -58,8 +59,38 @@ export class EmployeesController {
 
   @Get('assignable')
   async listAssignableStaff(@Req() req: Request & { user: AuthenticatedUser }) {
+    const user = req.user;
+    const isPrivileged = Boolean(user.isOwnership) || user.category === 'SUPER_ADMIN';
+    const hasAccess =
+      isPrivileged ||
+      (user.permissions ?? []).some(
+        (p) =>
+          ['crm', 'customers', 'leads', 'travel_ops', 'sales', 'employees', 'onboarding', 'hr', 'organization', 'branches', '*'].includes(
+            p.resource,
+          ) && p.action === PermissionAction.VIEW,
+      );
+    if (!hasAccess) {
+      throw new ForbiddenException('Insufficient permission: VIEW on employees or crm');
+    }
+
+    const crmScope = resolveResourceScope(user, 'crm');
+    const empScope = resolveResourceScope(user, 'onboarding');
+    const isGlobal = crmScope.isGlobal || empScope.isGlobal;
+    const enforcedBranchId = isGlobal
+      ? undefined
+      : (crmScope.enforcedBranchId ?? empScope.enforcedBranchId);
+    const ownUserIdOnly =
+      !isGlobal && !enforcedBranchId
+        ? (crmScope.ownUserIdOnly ?? empScope.ownUserIdOnly)
+        : undefined;
+
     return this.prisma.employeeProfile.findMany({
-      where: { tenantId: req.user.tenantId, isActive: true },
+      where: {
+        tenantId: user.tenantId,
+        isActive: true,
+        ...(enforcedBranchId ? { branchId: enforcedBranchId } : {}),
+        ...(ownUserIdOnly ? { userId: ownUserIdOnly } : {}),
+      },
       select: {
         id: true,
         userId: true,
@@ -596,7 +627,8 @@ export class EmployeesController {
   @Get('managers')
   @RequirePermission('onboarding', PermissionAction.VIEW)
   managers(@Req() req: Request & { user: AuthenticatedUser }) {
-    return this.employeesService.listManagers(req.user.tenantId);
+    const scope = resolveResourceScope(req.user, 'onboarding');
+    return this.employeesService.listManagers(req.user.tenantId, scope);
   }
 
   @Get('contracts/expiring')
@@ -605,13 +637,16 @@ export class EmployeesController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Query('days') days?: string,
   ) {
+    const scope = resolveResourceScope(req.user, 'onboarding');
     return this.employeesService.listExpiringContracts(
       req.user.tenantId,
       days ? Number(days) : 30,
+      scope,
     );
   }
 
   @Get('contract-types')
+  @RequirePermission('onboarding', PermissionAction.VIEW)
   listContractTypes(@Req() req: Request & { user: AuthenticatedUser }) {
     return this.employeesService.listContractTypes(req.user.tenantId);
   }
@@ -663,7 +698,13 @@ export class EmployeesController {
     @Param('id') id: string,
     @Body() body: Record<string, unknown>,
   ) {
-    return this.employeesService.updateEmployeeProfile(req.user.tenantId, req.user.userId, id, body);
+    return this.employeesService.updateEmployeeProfile(
+      req.user.tenantId,
+      req.user.userId,
+      id,
+      body,
+      req.user,
+    );
   }
 
   @Patch(':id/status')
@@ -716,6 +757,7 @@ export class EmployeesController {
       req.user.userId,
       id,
       branchId,
+      req.user,
     );
   }
 
@@ -731,6 +773,7 @@ export class EmployeesController {
       req.user.userId,
       id,
       managerId ?? null,
+      req.user,
     );
   }
 
@@ -748,6 +791,7 @@ export class EmployeesController {
       req.user.userId,
       id,
       parsed.data,
+      req.user,
     );
   }
 
@@ -765,6 +809,7 @@ export class EmployeesController {
       req.user.userId,
       id,
       parsed.data,
+      req.user,
     );
   }
 
@@ -782,6 +827,7 @@ export class EmployeesController {
       req.user.userId,
       id,
       parsed.data,
+      req.user,
     );
   }
 
@@ -797,6 +843,7 @@ export class EmployeesController {
       req.user.userId,
       id,
       allowanceId,
+      req.user,
     );
   }
 
@@ -814,6 +861,7 @@ export class EmployeesController {
       req.user.userId,
       id,
       parsed.data,
+      req.user,
     );
   }
 
@@ -832,6 +880,7 @@ export class EmployeesController {
       id,
       parsed.data.status,
       parsed.data.notes,
+      req.user,
     );
   }
 
@@ -866,6 +915,7 @@ export class EmployeesController {
       claimId,
       parsed.data.status,
       parsed.data.notes,
+      req.user,
     );
   }
 }

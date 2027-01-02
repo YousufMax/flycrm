@@ -317,6 +317,7 @@ export class OperationsController {
       id,
       body.sourceDuplicateCustomerId,
       body.reason,
+      req.user,
     );
   }
 
@@ -332,6 +333,7 @@ export class OperationsController {
       req.user.userId,
       id,
       body,
+      req.user,
     );
   }
 
@@ -514,6 +516,7 @@ export class OperationsController {
       req.user.userId,
       id,
       body,
+      req.user,
     );
   }
 
@@ -546,6 +549,7 @@ export class OperationsController {
       id,
       applicantId,
       body,
+      req.user,
     );
   }
 
@@ -561,6 +565,7 @@ export class OperationsController {
       req.user.userId,
       id,
       applicantId,
+      req.user,
     );
   }
 
@@ -1772,6 +1777,66 @@ export class OperationsController {
     }
 
     return this.prisma.$transaction(async (tx) => {
+      const pricingChanged =
+        body.regularPrice !== undefined ||
+        body.discount !== undefined ||
+        body.sellingPrice !== undefined;
+
+      // Validate & sync linked primary/MAIN invoice(s) BEFORE committing ServiceCase pricing
+      // so paidAmount > totalAmount corruption can never happen.
+      if (pricingChanged) {
+        const linkedInvoices = await tx.invoice.findMany({
+          where: {
+            serviceCaseId: existing.id,
+            tenantId: req.user.tenantId,
+            isCancelled: false,
+            status: { notIn: ['CANCELLED', 'REFUNDED'] },
+          },
+          orderBy: { createdAt: 'asc' },
+        });
+        const targetInv =
+          linkedInvoices.find((i) => i.invoiceType === 'MAIN') ??
+          (linkedInvoices.length === 1 ? linkedInvoices[0] : null);
+        if (targetInv) {
+          const otherActivePreTax = linkedInvoices
+            .filter((i) => i.id !== targetInv.id)
+            .reduce(
+              (sum, i) => sum.add(Prisma.Decimal.max(new Prisma.Decimal(0), i.totalAmount.sub(i.taxAmount))),
+              new Prisma.Decimal(0),
+            );
+          const mainPreTax = selling.sub(otherActivePreTax);
+          if (mainPreTax.lt(0)) {
+            throw new BadRequestException(
+              `Service price (${selling.toFixed(2)}) cannot be less than other active invoices (${otherActivePreTax.toFixed(2)}).`,
+            );
+          }
+          const paid = targetInv.paidAmount;
+          const totalWithTax = mainPreTax.add(targetInv.taxAmount);
+          if (totalWithTax.lt(paid)) {
+            throw new BadRequestException(
+              `Cannot reduce service price below confirmed paid amount (${paid.toFixed(2)}). Please process a refund first.`,
+            );
+          }
+          const nextInvStatus =
+            paid.gte(totalWithTax) && totalWithTax.gt(0)
+              ? 'PAID'
+              : paid.gt(0)
+                ? 'PARTIALLY_PAID'
+                : 'ISSUED';
+          const mainReg = Prisma.Decimal.max(mainPreTax, regular.sub(otherActivePreTax));
+          const mainDisc = Prisma.Decimal.max(new Prisma.Decimal(0), mainReg.sub(mainPreTax));
+          await tx.invoice.update({
+            where: { id: targetInv.id },
+            data: {
+              subtotal: mainReg,
+              discount: mainDisc,
+              totalAmount: totalWithTax,
+              status: nextInvStatus,
+            },
+          });
+        }
+      }
+
       const updated = await tx.serviceCase.update({
         where: { id: existing.id },
         data: {
@@ -1807,45 +1872,6 @@ export class OperationsController {
         });
       }
 
-      // Sync linked primary/MAIN invoice(s) whenever pricing changes so Overview, Dues & Finance always match
-      if (
-        body.regularPrice !== undefined ||
-        body.discount !== undefined ||
-        body.sellingPrice !== undefined
-      ) {
-        const linkedInvoices = await tx.invoice.findMany({
-          where: {
-            serviceCaseId: existing.id,
-            tenantId: req.user.tenantId,
-            isCancelled: false,
-          },
-          orderBy: { createdAt: 'asc' },
-        });
-        const targetInv =
-          linkedInvoices.find((i) => i.invoiceType === 'MAIN' && i.status !== 'REFUNDED') ??
-          (linkedInvoices.length === 1 && linkedInvoices[0].status !== 'REFUNDED'
-            ? linkedInvoices[0]
-            : null);
-        if (targetInv) {
-          const paid = targetInv.paidAmount;
-          const totalWithTax = selling.add(targetInv.taxAmount);
-          const nextInvStatus =
-            paid.gte(totalWithTax) && totalWithTax.gt(0)
-              ? 'PAID'
-              : paid.gt(0)
-                ? 'PARTIALLY_PAID'
-                : 'ISSUED';
-          await tx.invoice.update({
-            where: { id: targetInv.id },
-            data: {
-              subtotal: regular,
-              discount: disc,
-              totalAmount: totalWithTax,
-              status: nextInvStatus,
-            },
-          });
-        }
-      }
       await tx.auditLog.create({
         data: {
           tenantId: req.user.tenantId,
@@ -2001,6 +2027,15 @@ export class OperationsController {
     });
   }
 
+  @Get('cases/:id/delete-preview')
+  @RequirePermission('travel_ops', PermissionAction.DELETE)
+  getCaseDeletePreview(
+    @Req() req: Request & { user: AuthenticatedUser },
+    @Param('id') id: string,
+  ) {
+    return this.opsService.getCaseDeletePreview(req.user.tenantId, id, req.user);
+  }
+
   @Delete('cases/:id')
   @RequirePermission('travel_ops', PermissionAction.DELETE)
   deleteCase(
@@ -2130,9 +2165,26 @@ export class OperationsController {
 
   @Get('tickets')
   @RequirePermission('support', PermissionAction.VIEW)
-  listTickets(@Req() req: Request & { user: AuthenticatedUser }) {
+  async listTickets(@Req() req: Request & { user: AuthenticatedUser }) {
+    const scope = resolveResourceScope(req.user, 'support');
+    const ownIds = scope.ownUserIdOnly
+      ? await this.resolveOwnIds(req.user.tenantId, scope.ownUserIdOnly)
+      : undefined;
     return this.prisma.supportTicket.findMany({
-      where: { tenantId: req.user.tenantId },
+      where: {
+        tenantId: req.user.tenantId,
+        ...(scope.enforcedBranchId
+          ? { customer: { assignedBranchId: scope.enforcedBranchId } }
+          : {}),
+        ...(ownIds
+          ? {
+              OR: [
+                { assignedTo: { in: ownIds } },
+                { customer: { assignedEmployeeId: { in: ownIds } } },
+              ],
+            }
+          : {}),
+      },
       include: { customer: true },
       orderBy: { createdAt: 'desc' },
       take: 100,

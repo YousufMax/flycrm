@@ -96,13 +96,13 @@ export class RbacGuard implements CanActivate {
           return !targetCompanyId || !perm.companyId || perm.companyId === targetCompanyId;
         case DataScope.BRANCH: {
           const companyOk = !targetCompanyId || !perm.companyId || perm.companyId === targetCompanyId;
-          const branchOk = !targetBranchId || !perm.branchId || perm.branchId === targetBranchId;
+          const branchOk = !targetBranchId || (Boolean(perm.branchId) && perm.branchId === targetBranchId);
           return companyOk && branchOk;
         }
         case DataScope.DEPARTMENT: {
           const companyOk = !targetCompanyId || !perm.companyId || perm.companyId === targetCompanyId;
-          const branchOk = !targetBranchId || !perm.branchId || perm.branchId === targetBranchId;
-          const deptOk = !targetDepartmentId || !perm.departmentId || perm.departmentId === targetDepartmentId;
+          const branchOk = !targetBranchId || (Boolean(perm.branchId) && perm.branchId === targetBranchId);
+          const deptOk = !targetDepartmentId || (Boolean(perm.departmentId) && perm.departmentId === targetDepartmentId);
           return companyOk && branchOk && deptOk;
         }
         case DataScope.TEAM:

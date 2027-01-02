@@ -4,7 +4,7 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { UserCategory } from '@fly-foreign/shared';
+import { PermissionAction, UserCategory } from '@fly-foreign/shared';
 import * as fs from 'fs';
 import * as path from 'path';
 import { AuditService } from '../audit/audit.service';
@@ -62,10 +62,89 @@ export class DocumentsService {
     private readonly auditService: AuditService,
   ) {}
 
+  private async resolveDocumentBranchId(
+    tenantId: string,
+    ownerType: string,
+    ownerId: string,
+  ): Promise<string | null> {
+    const kind = String(ownerType || '').toUpperCase();
+    if (kind === 'EMPLOYEE') {
+      const emp = await this.prisma.employeeProfile.findFirst({
+        where: { id: ownerId, tenantId },
+        select: { branchId: true },
+      });
+      return emp?.branchId ?? null;
+    }
+    if (kind === 'ONBOARDING' || kind === 'EMPLOYEE_ONBOARDING') {
+      const ob = await this.prisma.employeeOnboarding.findFirst({
+        where: { id: ownerId, tenantId },
+        select: { branchId: true },
+      });
+      return ob?.branchId ?? null;
+    }
+    if (kind === 'CUSTOMER') {
+      const cust = await this.prisma.customer.findFirst({
+        where: { id: ownerId, tenantId },
+        select: { assignedBranchId: true },
+      });
+      return cust?.assignedBranchId ?? null;
+    }
+    if (kind === 'CASE' || kind === 'SERVICE_CASE') {
+      const sc = await this.prisma.serviceCase.findFirst({
+        where: { id: ownerId, tenantId },
+        select: { branchId: true },
+      });
+      return sc?.branchId ?? null;
+    }
+    if (kind === 'LEAD') {
+      const lead = await this.prisma.lead.findFirst({
+        where: { id: ownerId, tenantId },
+        select: { branchId: true },
+      });
+      return lead?.branchId ?? null;
+    }
+    return null;
+  }
+
+  private async resolveBranchOwnerIds(
+    tenantId: string,
+    branchId: string,
+  ): Promise<string[]> {
+    const [emps, obs, custs, cases, leads] = await Promise.all([
+      this.prisma.employeeProfile.findMany({
+        where: { tenantId, branchId },
+        select: { id: true },
+      }),
+      this.prisma.employeeOnboarding.findMany({
+        where: { tenantId, branchId },
+        select: { id: true },
+      }),
+      this.prisma.customer.findMany({
+        where: { tenantId, assignedBranchId: branchId },
+        select: { id: true },
+      }),
+      this.prisma.serviceCase.findMany({
+        where: { tenantId, branchId },
+        select: { id: true },
+      }),
+      this.prisma.lead.findMany({
+        where: { tenantId, branchId },
+        select: { id: true },
+      }),
+    ]);
+    return [
+      ...emps.map((x) => x.id),
+      ...obs.map((x) => x.id),
+      ...custs.map((x) => x.id),
+      ...cases.map((x) => x.id),
+      ...leads.map((x) => x.id),
+    ];
+  }
+
   private async assertDocumentAccess(
     tenantId: string,
     user: AuthenticatedUser | undefined,
-    doc: { documentType: string; ownerId: string; uploadedById: string },
+    doc: { documentType: string; ownerType?: string; ownerId: string; uploadedById: string },
   ) {
     if (!user) return;
     if (
@@ -77,13 +156,6 @@ export class DocumentsService {
       );
     }
 
-    const scope = resolveResourceScope(user, 'documents');
-    const isAdmin =
-      Boolean(user.isOwnership) ||
-      scope.isGlobal ||
-      ADMIN_CATEGORIES.has(user.category);
-    if (isAdmin) return;
-
     const ownProfile = await this.prisma.employeeProfile.findFirst({
       where: { tenantId, userId: user.userId },
       select: { id: true },
@@ -91,9 +163,38 @@ export class DocumentsService {
     const isOwn =
       doc.uploadedById === user.userId ||
       (ownProfile ? doc.ownerId === ownProfile.id : false);
-    if (!isOwn) {
+    if (isOwn) return;
+
+    const isPrivileged = Boolean(user.isOwnership) || user.category === UserCategory.SUPER_ADMIN;
+    const hasDocPermission =
+      isPrivileged ||
+      (user.permissions ?? []).some(
+        (p) =>
+          (p.resource === 'documents' || p.resource === '*') &&
+          [PermissionAction.VIEW, PermissionAction.DOWNLOAD, PermissionAction.EDIT, PermissionAction.DELETE, PermissionAction.MANAGE].includes(p.action),
+      );
+    if (!hasDocPermission) {
       throw new ForbiddenException('You do not have permission to access this document');
     }
+
+    const scope = resolveResourceScope(user, 'documents');
+    if (scope.isGlobal) return;
+
+    if (scope.enforcedBranchId) {
+      const docBranchId = await this.resolveDocumentBranchId(
+        tenantId,
+        doc.ownerType ?? '',
+        doc.ownerId,
+      );
+      if (docBranchId && docBranchId === scope.enforcedBranchId) {
+        return;
+      }
+      throw new ForbiddenException(
+        'Access denied: this document belongs to a different branch.',
+      );
+    }
+
+    throw new ForbiddenException('You do not have permission to access this document');
   }
 
   async registerDocument(
@@ -110,7 +211,35 @@ export class DocumentsService {
       storageKey: string;
       expiresAt?: string;
     },
+    user?: AuthenticatedUser,
   ) {
+    if (user) {
+      const scope = resolveResourceScope(user, 'documents');
+      if (!scope.isGlobal) {
+        if (scope.enforcedBranchId) {
+          const docBranchId = await this.resolveDocumentBranchId(
+            tenantId,
+            input.ownerType,
+            input.ownerId,
+          );
+          if (docBranchId && docBranchId !== scope.enforcedBranchId) {
+            throw new ForbiddenException(
+              'Access denied: cannot register documents for records in another branch.',
+            );
+          }
+        } else if (scope.ownUserIdOnly) {
+          const ownProfile = await this.prisma.employeeProfile.findFirst({
+            where: { tenantId, userId: scope.ownUserIdOnly },
+            select: { id: true },
+          });
+          if (!ownProfile || input.ownerId !== ownProfile.id) {
+            throw new ForbiddenException(
+              'Access denied: you can only register documents for your own records.',
+            );
+          }
+        }
+      }
+    }
     const cleanKey = String(input.storageKey || '').trim().replace(/\\/g, '/');
     if (
       !cleanKey ||
@@ -209,29 +338,45 @@ export class DocumentsService {
     user: AuthenticatedUser,
     filters?: { ownerId?: string; ownerType?: string; documentType?: string },
   ) {
-    const isAdmin = ADMIN_CATEGORIES.has(user.category) || user.isOwnership;
-    let ownFilter: Record<string, unknown> = {};
-    if (!isAdmin) {
+    const scope = resolveResourceScope(user, 'documents');
+    let scopeFilter: Record<string, unknown> = {};
+    if (!scope.isGlobal) {
       const ownProfile = await this.prisma.employeeProfile.findFirst({
         where: { tenantId, userId: user.userId },
         select: { id: true },
       });
-      ownFilter = {
-        OR: [
-          { uploadedById: user.userId },
-          ...(ownProfile ? [{ ownerId: ownProfile.id }] : []),
-        ],
-      };
+      if (scope.enforcedBranchId) {
+        const branchOwnerIds = await this.resolveBranchOwnerIds(tenantId, scope.enforcedBranchId);
+        scopeFilter = {
+          OR: [
+            { uploadedById: user.userId },
+            ...(ownProfile ? [{ ownerId: ownProfile.id }] : []),
+            ...(branchOwnerIds.length > 0 ? [{ ownerId: { in: branchOwnerIds } }] : []),
+          ],
+        };
+      } else {
+        scopeFilter = {
+          OR: [
+            { uploadedById: user.userId },
+            ...(ownProfile ? [{ ownerId: ownProfile.id }] : []),
+          ],
+        };
+      }
     }
+
+    const canSeeMedical = canViewSensitiveMedical(user);
 
     return this.prisma.documentRecord.findMany({
       where: {
         tenantId,
         isTrashed: false,
-        ...(isAdmin && filters?.ownerId ? { ownerId: filters.ownerId } : {}),
+        ...(filters?.ownerId ? { ownerId: filters.ownerId } : {}),
         ...(filters?.ownerType ? { ownerType: filters.ownerType } : {}),
         ...(filters?.documentType ? { documentType: filters.documentType } : {}),
-        ...ownFilter,
+        ...(!canSeeMedical
+          ? { NOT: { documentType: { contains: 'MEDICAL', mode: 'insensitive' } } }
+          : {}),
+        ...scopeFilter,
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -279,22 +424,33 @@ export class DocumentsService {
   }
 
   async listTrash(tenantId: string, user?: AuthenticatedUser) {
-    const isAdmin = !user || ADMIN_CATEGORIES.has(user.category) || user.isOwnership;
-    let ownFilter: Record<string, unknown> = {};
-    if (!isAdmin && user) {
+    const scope = user ? resolveResourceScope(user, 'documents') : { isGlobal: true };
+    let scopeFilter: Record<string, unknown> = {};
+    if (user && !scope.isGlobal) {
       const ownProfile = await this.prisma.employeeProfile.findFirst({
         where: { tenantId, userId: user.userId },
         select: { id: true },
       });
-      ownFilter = {
-        OR: [
-          { uploadedById: user.userId },
-          ...(ownProfile ? [{ ownerId: ownProfile.id }] : []),
-        ],
-      };
+      if (scope.enforcedBranchId) {
+        const branchOwnerIds = await this.resolveBranchOwnerIds(tenantId, scope.enforcedBranchId);
+        scopeFilter = {
+          OR: [
+            { uploadedById: user.userId },
+            ...(ownProfile ? [{ ownerId: ownProfile.id }] : []),
+            ...(branchOwnerIds.length > 0 ? [{ ownerId: { in: branchOwnerIds } }] : []),
+          ],
+        };
+      } else {
+        scopeFilter = {
+          OR: [
+            { uploadedById: user.userId },
+            ...(ownProfile ? [{ ownerId: ownProfile.id }] : []),
+          ],
+        };
+      }
     }
     return this.prisma.documentRecord.findMany({
-      where: { tenantId, isTrashed: true, ...ownFilter },
+      where: { tenantId, isTrashed: true, ...scopeFilter },
       orderBy: { trashedAt: 'desc' },
     });
   }

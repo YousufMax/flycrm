@@ -73,11 +73,17 @@ describe('finance-accounting.util', () => {
   });
 
   describe('isNonCashCreditNoteJournal', () => {
-    it('identifies credit note adjustments while keeping cash refunds separate', () => {
+    it('identifies credit note adjustments (including reversals) while keeping cash refunds separate', () => {
       expect(
         isNonCashCreditNoteJournal({
           description: '[CREDIT_NOTE] FF-CN-1 on FF-INV-1 — discount',
           lines: [{ credit: 4000, account: { code: '1020-AR' } }],
+        }),
+      ).toBe(true);
+      expect(
+        isNonCashCreditNoteJournal({
+          description: '[CREDIT_NOTE] [JSR-L3] Reversal of JE-1 — Service file FF-APP-AF557D deleted',
+          lines: [{ debit: 4000, credit: 0, account: { code: '1020-AR' } }],
         }),
       ).toBe(true);
       expect(

@@ -554,4 +554,288 @@ describe('OperationsService (Part 01 Customer & Applicant Management)', () => {
       ).rejects.toThrow(BadRequestException);
     });
   });
+
+  describe('Super Admin Service File Cascade Delete & Accounting Integrity', () => {
+    const superAdminUser: any = {
+      userId: 'u-sa',
+      sessionId: 'sess-sa',
+      tenantId: 'tenant-1',
+      username: 'superadmin',
+      email: 'sa@flyforeign.com',
+      category: UserCategory.SUPER_ADMIN,
+      isOwnership: true,
+      permissions: [{ resource: '*', action: PermissionAction.DELETE, scope: DataScope.GLOBAL }],
+      roleCodes: ['SUPER_ADMIN'],
+    };
+
+    const branchManagerUser: any = {
+      userId: 'u-bm',
+      sessionId: 'sess-bm',
+      tenantId: 'tenant-1',
+      username: 'manager',
+      email: 'bm@flyforeign.com',
+      category: UserCategory.BRANCH_MANAGER,
+      isOwnership: false,
+      permissions: [
+        {
+          resource: 'travel_ops',
+          action: PermissionAction.DELETE,
+          scope: DataScope.BRANCH,
+          branchId: 'branch-1',
+        },
+      ],
+      roleCodes: ['BRANCH_MANAGER'],
+    };
+
+    it('blocks non-Super Admin from deleting a service file with linked invoices or commissions', async () => {
+      prismaRef = makePrisma({
+        serviceCase: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'sc-1',
+            tenantId: 'tenant-1',
+            companyId: 'comp-1',
+            branchId: 'branch-1',
+            caseCode: 'FF-APP-AF557D',
+            orderCode: 'FF-ORD-AF557D',
+            customerId: 'cus-1',
+            category: 'AIRPORT_PICKUPS',
+            sellingPrice: 20000,
+            supplierCost: 10000,
+            profitAmount: 10000,
+            invoices: [{ id: 'inv-1', invoiceNumber: 'FF-INV-2027-AA11', totalAmount: 20000, paidAmount: 20000, status: 'PAID', isCancelled: false }],
+            commissions: [{ id: 'com-1', beneficiaryId: 'emp-1', commissionAmt: 2000, status: 'APPROVED' }],
+            passportCustody: [],
+          }),
+        },
+      });
+      const service = new OperationsService(prismaRef, mockAudit);
+
+      await expect(
+        service.deleteCase('tenant-1', 'u-bm', 'sc-1', branchManagerUser),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('returns exact financial, commission, passport, and remaining sibling preview before delete', async () => {
+      prismaRef = makePrisma({
+        serviceCase: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'sc-1',
+            tenantId: 'tenant-1',
+            companyId: 'comp-1',
+            branchId: 'branch-1',
+            caseCode: 'FF-APP-AF557D',
+            orderCode: 'FF-ORD-AF557D',
+            customerId: 'cus-1',
+            category: 'AIRPORT_PICKUPS',
+            status: 'New Application',
+            currency: 'BDT',
+            sellingPrice: 20000,
+            supplierCost: 10000,
+            profitAmount: 10000,
+            customer: {
+              id: 'cus-1',
+              customerCode: 'FF-CUS-58A142',
+              fullName: 'Mr. yousuf ali',
+              _count: { serviceCases: 2 },
+            },
+            invoices: [
+              { id: 'inv-1', invoiceNumber: 'FF-INV-2027-AA11', totalAmount: 20000, paidAmount: 20000, status: 'PAID', isCancelled: false },
+            ],
+            commissions: [
+              { id: 'com-1', commissionAmt: 2000, status: 'SETTLED' },
+              { id: 'com-2', commissionAmt: 500, status: 'APPROVED' },
+            ],
+            passportCustody: [
+              { id: 'pc-1', officeHoldsPassport: true, officeHoldsDocs: false, deliveredDate: null },
+            ],
+          }),
+        },
+        payment: {
+          findMany: jest.fn().mockResolvedValue([{ id: 'pay-1', amount: 20000 }]),
+        },
+        creditNote: {
+          findMany: jest.fn().mockResolvedValue([]),
+        },
+      });
+      const service = new OperationsService(prismaRef, mockAudit);
+
+      const preview = await service.getCaseDeletePreview('tenant-1', 'sc-1', superAdminUser);
+      expect(preview.sellingPrice).toBe(20000);
+      expect(preview.supplierCost).toBe(10000);
+      expect(preview.profitAmount).toBe(10000);
+      expect(preview.paymentTotal).toBe(20000);
+      expect(preview.commissionCount).toBe(2);
+      expect(preview.commissionTotal).toBe(2500);
+      expect(preview.settledCommissionCount).toBe(1);
+      expect(preview.settledCommissionTotal).toBe(2000);
+      expect(preview.unsettledCommissionTotal).toBe(500);
+      expect(preview.remainingCustomerCaseCount).toBe(1);
+      expect(preview.passportHeld).toBe(true);
+      expect(preview.canDelete).toBe(true);
+
+      const nonSaPreview = await service.getCaseDeletePreview('tenant-1', 'sc-1', branchManagerUser);
+      expect(nonSaPreview.requiresSuperAdmin).toBe(true);
+      expect(nonSaPreview.canDelete).toBe(false);
+    });
+
+    it('cascades deletion of invoices, payments, credit notes, commissions, custody and reverses settled commission/refund journals cleanly for Super Admin', async () => {
+      const entryDate = new Date('2027-01-02T00:00:00.000Z');
+      const txJournalUpdate = jest.fn().mockResolvedValue({});
+      const txJournalCreate = jest.fn().mockResolvedValue({});
+      const txPaymentDeleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txCreditNoteDeleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txInvoiceDeleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txCommissionDeleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txTaskDeleteMany = jest.fn().mockResolvedValue({ count: 0 });
+      const txAppApplicantDeleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txHistoryDeleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txCustodyDeleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txDocUpdateMany = jest.fn().mockResolvedValue({ count: 1 });
+      const txCaseDelete = jest.fn().mockResolvedValue({ id: 'sc-1' });
+
+      const tx: any = {
+        invoice: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'inv-1',
+              invoiceNumber: 'FF-INV-2027-AA11',
+              totalAmount: 20000,
+              paidAmount: 20000,
+              status: 'PAID',
+              isCancelled: false,
+            },
+          ]),
+          deleteMany: txInvoiceDeleteMany,
+        },
+        payment: {
+          findMany: jest.fn().mockResolvedValue([{ id: 'pay-1', amount: 20000 }]),
+          deleteMany: txPaymentDeleteMany,
+        },
+        creditNote: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'cn-1', creditNoteNumber: 'FF-CN-2027-BB22', kind: 'REFUND', amount: 3000 },
+          ]),
+          deleteMany: txCreditNoteDeleteMany,
+        },
+        commissionSnapshot: {
+          findMany: jest.fn().mockResolvedValue([
+            { id: 'com-1', commissionAmt: 2000, status: 'SETTLED' },
+          ]),
+          deleteMany: txCommissionDeleteMany,
+        },
+        journalEntry: {
+          findMany: jest.fn().mockResolvedValue([
+            {
+              id: 'je-comm-1',
+              companyId: 'comp-1',
+              entryNumber: 'JE-1700000000001-AA11',
+              entryDate,
+              description: '[EXPENSE] [JSR-L3] Commission Payout — Arif (FF-APP-AF557D) [CASH]',
+              lines: [
+                { accountId: 'acc-comm', debit: 2000, credit: 0, currency: 'BDT', exchangeRate: 1 },
+                { accountId: 'acc-cash', debit: 0, credit: 2000, currency: 'BDT', exchangeRate: 1 },
+              ],
+            },
+            {
+              id: 'je-ref-1',
+              companyId: 'comp-1',
+              entryNumber: 'JE-1700000000002-BB22',
+              entryDate,
+              description: '[REFUND] [JSR-L3] FF-CN-2027-BB22 on FF-INV-2027-AA11 — Partial refund',
+              lines: [
+                { accountId: 'acc-ref', debit: 3000, credit: 0, currency: 'BDT', exchangeRate: 1 },
+                { accountId: 'acc-cash', debit: 0, credit: 3000, currency: 'BDT', exchangeRate: 1 },
+              ],
+            },
+          ]),
+          update: txJournalUpdate,
+          create: txJournalCreate,
+        },
+        applicationTask: { deleteMany: txTaskDeleteMany },
+        applicationApplicant: { deleteMany: txAppApplicantDeleteMany },
+        applicationStatusHistory: { deleteMany: txHistoryDeleteMany },
+        physicalDocumentCustody: { deleteMany: txCustodyDeleteMany },
+        documentRecord: { updateMany: txDocUpdateMany },
+        serviceCase: { delete: txCaseDelete },
+      };
+
+      prismaRef = makePrisma({
+        tx,
+        serviceCase: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 'sc-1',
+            tenantId: 'tenant-1',
+            companyId: 'comp-1',
+            branchId: 'branch-1',
+            caseCode: 'FF-APP-AF557D',
+            orderCode: 'FF-ORD-AF557D',
+            customerId: 'cus-1',
+            category: 'AIRPORT_PICKUPS',
+            sellingPrice: 20000,
+            supplierCost: 10000,
+            profitAmount: 10000,
+            invoices: [{ id: 'inv-1', invoiceNumber: 'FF-INV-2027-AA11', totalAmount: 20000, paidAmount: 20000, status: 'PAID', isCancelled: false }],
+            commissions: [{ id: 'com-1', beneficiaryId: 'emp-1', commissionAmt: 2000, status: 'SETTLED' }],
+            passportCustody: [{ id: 'pc-1', officeHoldsPassport: true, officeHoldsDocs: false, deliveredDate: null }],
+          }),
+        },
+      });
+      const service = new OperationsService(prismaRef, mockAudit);
+
+      const res = await service.deleteCase('tenant-1', 'u-sa', 'sc-1', superAdminUser);
+
+      expect(res.ok).toBe(true);
+      expect(res.deletedInvoiceCount).toBe(1);
+      expect(res.deletedInvoiceTotal).toBe(20000);
+      expect(res.deletedPaymentCount).toBe(1);
+      expect(res.deletedPaymentTotal).toBe(20000);
+      expect(res.deletedCreditNoteCount).toBe(1);
+      expect(res.deletedRefundTotal).toBe(3000);
+      expect(res.deletedCommissionCount).toBe(1);
+      expect(res.deletedCommissionTotal).toBe(2000);
+      expect(res.reversedJournalCount).toBe(2);
+      expect(res.hadPassportHeld).toBe(true);
+
+      // Verify exact deletion sequence and isolation (only sc-1 and its inv-1)
+      expect(txPaymentDeleteMany).toHaveBeenCalledWith({ where: { invoiceId: { in: ['inv-1'] } } });
+      expect(txCreditNoteDeleteMany).toHaveBeenCalledWith({
+        where: { tenantId: 'tenant-1', invoiceId: { in: ['inv-1'] } },
+      });
+      expect(txInvoiceDeleteMany).toHaveBeenCalledWith({
+        where: { tenantId: 'tenant-1', serviceCaseId: 'sc-1' },
+      });
+      expect(txCommissionDeleteMany).toHaveBeenCalledWith({
+        where: { tenantId: 'tenant-1', serviceCaseId: 'sc-1' },
+      });
+      expect(txCaseDelete).toHaveBeenCalledWith({ where: { id: 'sc-1' } });
+
+      // Verify both journals were marked REVERSED and mirrored with preserved branch & type tags
+      expect(txJournalUpdate).toHaveBeenCalledTimes(2);
+      expect(txJournalCreate).toHaveBeenCalledTimes(2);
+      const commRevCall = txJournalCreate.mock.calls[0][0].data;
+      expect(commRevCall.reversalOfId).toBe('je-comm-1');
+      expect(commRevCall.entryDate).toEqual(entryDate);
+      expect(commRevCall.description).toContain('[EXPENSE] [JSR-L3]');
+      expect(commRevCall.description).toContain('FF-APP-AF557D');
+      expect(commRevCall.lines.create).toEqual([
+        { accountId: 'acc-comm', debit: 0, credit: 2000, currency: 'BDT', exchangeRate: 1 },
+        { accountId: 'acc-cash', debit: 2000, credit: 0, currency: 'BDT', exchangeRate: 1 },
+      ]);
+
+      const refRevCall = txJournalCreate.mock.calls[1][0].data;
+      expect(refRevCall.reversalOfId).toBe('je-ref-1');
+      expect(refRevCall.description).toContain('[REFUND] [JSR-L3]');
+      expect(refRevCall.lines.create).toEqual([
+        { accountId: 'acc-ref', debit: 0, credit: 3000, currency: 'BDT', exchangeRate: 1 },
+        { accountId: 'acc-cash', debit: 3000, credit: 0, currency: 'BDT', exchangeRate: 1 },
+      ]);
+
+      expect(mockAudit.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'SERVICE_CASE_DELETED',
+          entityId: 'sc-1',
+        }),
+      );
+    });
+  });
 });

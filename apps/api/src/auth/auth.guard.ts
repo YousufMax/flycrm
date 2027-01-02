@@ -39,10 +39,10 @@ export class JwtAuthGuard implements CanActivate {
         secret: jwtSecret || 'dev_access_secret_change_me',
       });
 
-      const [userRecord, sessionRecord] = await Promise.all([
+      const [userRecord, sessionRecord, empRecord] = await Promise.all([
         this.prisma.user.findFirst({
           where: { id: payload.userId, deletedAt: null },
-          select: { isActive: true, isSuspended: true },
+          select: { isActive: true, isSuspended: true, category: true },
         }),
         payload.sessionId
           ? this.prisma.userSession.findFirst({
@@ -50,6 +50,10 @@ export class JwtAuthGuard implements CanActivate {
               select: { revokedAt: true, expiresAt: true },
             })
           : null,
+        this.prisma.employeeProfile.findFirst({
+          where: { tenantId: payload.tenantId, userId: payload.userId },
+          select: { branchId: true, companyId: true },
+        }),
       ]);
 
       if (!userRecord || !userRecord.isActive || userRecord.isSuspended) {
@@ -62,10 +66,12 @@ export class JwtAuthGuard implements CanActivate {
         throw new UnauthorizedException('Session has been revoked or expired');
       }
 
+      const liveCategory = userRecord.category as AuthenticatedUser['category'];
+
       const guardContractCheck = await enforceContractExpiryForUser(
         this.prisma,
         payload.userId,
-        payload.category,
+        liveCategory,
       );
       if (guardContractCheck.expired) {
         throw new UnauthorizedException(
@@ -73,49 +79,45 @@ export class JwtAuthGuard implements CanActivate {
         );
       }
 
-      let permissions = payload.permissions;
-      let isOwnership = payload.isOwnership ?? false;
-      let sensitiveFieldsVisible = payload.sensitiveFieldsVisible ?? false;
-      let roleCodes = payload.roleCodes ?? [];
-
-      if (!permissions) {
-        const now = new Date();
-        const assignments = await this.prisma.userRoleAssignment.findMany({
-          where: {
-            userId: payload.userId,
-            isActive: true,
-            OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-          },
-          include: {
-            role: {
-              include: {
-                permissions: { where: { isEnabled: true } },
-              },
+      // Always resolve live permissions & role metadata from DB on every request
+      // so role/permission revocations take effect immediately even for existing JWTs.
+      const now = new Date();
+      const assignments = await this.prisma.userRoleAssignment.findMany({
+        where: {
+          userId: payload.userId,
+          isActive: true,
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+        include: {
+          role: {
+            include: {
+              permissions: { where: { isEnabled: true } },
             },
           },
-        });
+        },
+      });
 
-        const activeAssignments = assignments.filter((a) => a.role.isActive);
-        isOwnership = activeAssignments.some((a) => a.role.isOwnership);
-        sensitiveFieldsVisible = activeAssignments.some(
-          (a) => a.role.sensitiveFieldsVisible || a.role.isOwnership,
-        );
-        roleCodes = activeAssignments.map((a) => a.role.code);
+      const activeAssignments = assignments.filter((a) => a.role.isActive);
+      const isOwnership = activeAssignments.some((a) => a.role.isOwnership);
+      const sensitiveFieldsVisible = activeAssignments.some(
+        (a) => a.role.sensitiveFieldsVisible || a.role.isOwnership,
+      );
+      const roleCodes = activeAssignments.map((a) => a.role.code);
 
-        permissions = activeAssignments.flatMap((ra) =>
-          ra.role.permissions.map((p) => ({
-            resource: p.resource,
-            action: p.action as PermissionAction,
-            scope: p.scope as DataScope,
-            companyId: ra.companyId,
-            branchId: ra.branchId,
-            departmentId: ra.departmentId,
-          })),
-        );
-      }
+      const permissions: EffectivePermission[] = activeAssignments.flatMap((ra) =>
+        ra.role.permissions.map((p) => ({
+          resource: p.resource,
+          action: p.action as PermissionAction,
+          scope: p.scope as DataScope,
+          companyId: ra.companyId ?? empRecord?.companyId ?? null,
+          branchId: ra.branchId ?? empRecord?.branchId ?? null,
+          departmentId: ra.departmentId,
+        })),
+      );
 
       request.user = {
         ...payload,
+        category: liveCategory,
         isOwnership,
         sensitiveFieldsVisible,
         roleCodes,

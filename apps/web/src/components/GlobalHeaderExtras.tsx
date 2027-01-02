@@ -29,17 +29,19 @@ interface QuickHit {
   title: string;
   sub: string;
   href: string;
+  resources?: string[];
+  action?: PermissionAction;
 }
 
 const STATIC_PAGES: QuickHit[] = [
-  { id: 'p-1', kind: 'PAGE', title: 'Dashboard', sub: 'Overview & charts', href: '/' },
-  { id: 'p-org', kind: 'PAGE', title: 'Branches', sub: 'Branches & office hours', href: '/organization' },
-  { id: 'p-2', kind: 'PAGE', title: 'Clients & Leads', sub: 'Clients, inquiries & applicants', href: '/crm' },
-  { id: 'p-3', kind: 'PAGE', title: 'New Client', sub: 'Register a new client', href: '/crm/new' },
-  { id: 'p-4', kind: 'PAGE', title: 'Service Files', sub: 'Visa, tour & ticket files', href: '/travel-ops' },
-  { id: 'p-5', kind: 'PAGE', title: 'Finance & Billing', sub: 'Invoices, expenses & salary', href: '/finance' },
-  { id: 'p-7', kind: 'PAGE', title: 'People Directory', sub: 'Employees, salaries & approvals', href: '/directory' },
-  { id: 'p-8', kind: 'PAGE', title: 'Attendance & Leave', sub: 'Daily check-in & leave requests', href: '/attendance' },
+  { id: 'p-1', kind: 'PAGE', title: 'Dashboard', sub: 'Overview & charts', href: '/', resources: ['dashboard'] },
+  { id: 'p-org', kind: 'PAGE', title: 'Branches', sub: 'Branches & office hours', href: '/organization', resources: ['organization', 'branches'] },
+  { id: 'p-2', kind: 'PAGE', title: 'Clients & Leads', sub: 'Clients, inquiries & applicants', href: '/crm', resources: ['crm', 'leads', 'customers'] },
+  { id: 'p-3', kind: 'PAGE', title: 'New Client', sub: 'Register a new client', href: '/crm/new', resources: ['crm', 'customers'], action: PermissionAction.CREATE },
+  { id: 'p-4', kind: 'PAGE', title: 'Service Files', sub: 'Visa, tour & ticket files', href: '/travel-ops', resources: ['crm', 'sales', 'customers', 'travel_ops'] },
+  { id: 'p-5', kind: 'PAGE', title: 'Finance & Billing', sub: 'Invoices, expenses & salary', href: '/finance', resources: ['invoices', 'income_expenses', 'accounting', 'payroll', 'commissions', 'commission', 'finance', 'accounts'] },
+  { id: 'p-7', kind: 'PAGE', title: 'People Directory', sub: 'Employees, salaries & approvals', href: '/directory', resources: ['employees', 'hr'] },
+  { id: 'p-8', kind: 'PAGE', title: 'Attendance & Leave', sub: 'Daily check-in & leave requests', href: '/attendance', resources: ['attendance', 'leave_management'] },
   { id: 'p-9', kind: 'PAGE', title: 'Live Tracker', sub: 'Track client applications', href: '/track' },
 ];
 
@@ -108,7 +110,7 @@ export function GlobalHeaderExtras() {
   }, [bellOpen]);
 
   const loadLiveIndex = async () => {
-    if (loaded) return;
+    if (!ctx) return;
     setLoaded(true);
     try {
       const okEmpty = Promise.resolve({ ok: false, json: async () => [] } as unknown as Response);
@@ -117,6 +119,7 @@ export function GlobalHeaderExtras() {
       const canInv = Boolean(ctx?.isOwnership) || canAny(['finance', 'invoices', 'accounts'], PermissionAction.VIEW);
       const canEmp = Boolean(ctx?.isOwnership) || canAny(['onboarding', 'employees', 'hr'], PermissionAction.VIEW);
       const canComm = Boolean(ctx?.isOwnership) || canAny(['commissions', 'finance'], PermissionAction.VIEW);
+      const canAtt = Boolean(ctx?.isOwnership) || canAny(['attendance', 'leave_management'], PermissionAction.VIEW);
 
       const [custR, caseR, invR, empR, expR, commR, myDashR, leavesR] = await Promise.all([
         canCrm ? fetch(`${API_BASE}/operations/customers`, { credentials: 'include' }) : okEmpty,
@@ -126,7 +129,7 @@ export function GlobalHeaderExtras() {
         canEmp ? fetch(`${API_BASE}/employees/contracts/expiring?days=30`, { credentials: 'include' }) : okEmpty,
         canComm ? fetch(`${API_BASE}/finance/commissions`, { credentials: 'include' }) : okEmpty,
         fetch(`${API_BASE}/employees/my-dashboard`, { credentials: 'include' }),
-        fetch(`${API_BASE}/attendance/leaves`, { credentials: 'include' }),
+        canAtt ? fetch(`${API_BASE}/attendance/leaves`, { credentials: 'include' }) : okEmpty,
       ]);
 
       const hits: QuickHit[] = [];
@@ -394,14 +397,23 @@ export function GlobalHeaderExtras() {
   };
 
   useEffect(() => {
+    if (!ctx) return;
     loadLiveIndex();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [ctx?.userId, ctx?.permissions?.length]);
+
+  const allowedStaticPages = useMemo(() => {
+    return STATIC_PAGES.filter((p) => {
+      if (!p.resources || p.resources.length === 0) return true;
+      if (!ctx) return false;
+      return canAny(p.resources, p.action ?? PermissionAction.VIEW);
+    });
+  }, [ctx, canAny]);
 
   const filteredHits = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const all = [...STATIC_PAGES, ...records];
-    if (!q) return STATIC_PAGES.slice(0, 7);
+    const all = [...allowedStaticPages, ...records];
+    if (!q) return allowedStaticPages.slice(0, 7);
     return all
       .filter(
         (h) =>
@@ -410,7 +422,7 @@ export function GlobalHeaderExtras() {
           h.kind.toLowerCase().includes(q),
       )
       .slice(0, 14);
-  }, [query, records]);
+  }, [query, records, allowedStaticPages]);
 
   const alerts = useMemo(
     () =>

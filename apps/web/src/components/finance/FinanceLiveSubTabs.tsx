@@ -409,19 +409,25 @@ export function DoubleEntryGlPanel({
     totalExpense,
     officeExpense,
     salaryExpense,
+    commissionExpense,
     refundExpense,
     expenseBreakdown,
   } = useMemo(() => {
     let inc = 0;
     let exp = 0;
     let sal = 0;
+    let comm = 0;
     let ref = 0;
     const byCat = new Map<string, number>();
     for (const j of journals) {
       const isNonCashCreditNote =
         String(j.description || '').trim().toUpperCase().startsWith('[CREDIT_NOTE]') ||
         String(j.description || '').trim().toUpperCase().startsWith('[ADJUSTMENT]') ||
-        (j.lines ?? []).some((x) => x.account?.code === '1020-AR' && Number(x.credit || 0) > 0);
+        (j.lines ?? []).some(
+          (x) =>
+            x.account?.code === '1020-AR' &&
+            (Number(x.credit || 0) > 0 || Number(x.debit || 0) > 0),
+        );
       for (const l of j.lines ?? []) {
         const code = l.account?.code || '';
         // Treat 4900-REFUNDS as contra-revenue regardless of legacy DB account type.
@@ -439,12 +445,13 @@ export function DoubleEntryGlPanel({
           const val = Number(l.debit || 0) - Number(l.credit || 0);
           exp += val;
           if (code === '5000-SALARY') sal += val;
+          if (code === '5000-COMMISSION') comm += val;
           const label = l.account?.name || 'Other Expense';
           byCat.set(label, (byCat.get(label) ?? 0) + val);
         }
       }
     }
-    const off = Math.max(0, exp - sal);
+    const off = Math.max(0, exp - sal - comm);
     const palette = ['#E2136E', '#2563eb', '#f59e0b', '#10b981', '#8b5cf6', '#06b6d4', '#64748b'];
     const breakdown = Array.from(byCat.entries())
       .filter(([, value]) => value > 0)
@@ -460,6 +467,7 @@ export function DoubleEntryGlPanel({
       totalExpense: exp,
       officeExpense: off,
       salaryExpense: sal,
+      commissionExpense: comm,
       refundExpense: ref,
       expenseBreakdown:
         breakdown.length > 0 ? breakdown : [{ label: 'No Expenses Yet', value: 0, color: '#94a3b8' }],
@@ -559,6 +567,11 @@ export function DoubleEntryGlPanel({
             <div className="mt-1 text-[11px] text-slate-500">
               Office/Custom: <strong>{officeExpense.toLocaleString()}</strong> • Payroll:{' '}
               <strong>{salaryExpense.toLocaleString()}</strong>
+              {commissionExpense > 0 ? (
+                <>
+                  {' '}• Commission: <strong>{commissionExpense.toLocaleString()}</strong>
+                </>
+              ) : null}
             </div>
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
@@ -1887,7 +1900,9 @@ export function PayrollGeneratorPanel({
               <div className="flex items-center gap-3">
                 <span className="text-xs font-bold tabular-nums text-slate-900">
                   {filteredItems.length === (run.items ?? []).length
-                    ? `Total Net Payable: ${Number(run.totalNetPay).toLocaleString()}`
+                    ? `Total Net Payable: ${(run.items ?? [])
+                        .reduce((s, it) => s + Number(it.netPayable ?? 0), 0)
+                        .toLocaleString()}`
                     : `Filtered Net Payable: ${filteredItems
                         .reduce((s, it) => s + Number(it.netPayable ?? 0), 0)
                         .toLocaleString()}`}{' '}

@@ -140,11 +140,19 @@ export default function ManagementDashboardPage() {
     !!ctx &&
     (ctx.isOwnership || canAny(['reports', 'accounting'], PermissionAction.VIEW));
   const canAddClient =
-    permsLoading || !ctx ? true : canAny(['crm', 'customers'], PermissionAction.CREATE);
+    permsLoading || !ctx ? false : canAny(['crm', 'customers'], PermissionAction.CREATE);
   const canViewExpenses =
     permsLoading || !ctx
-      ? true
+      ? false
       : canAny(['income_expenses', 'accounting'], PermissionAction.VIEW);
+  const canViewCases =
+    !permsLoading &&
+    !!ctx &&
+    (ctx.isOwnership || canAny(['travel_ops', 'crm', 'sales', 'customers'], PermissionAction.VIEW));
+  const canViewCustomers =
+    !permsLoading &&
+    !!ctx &&
+    (ctx.isOwnership || canAny(['crm', 'customers'], PermissionAction.VIEW));
   const [cases, setCases] = useState<LiveCaseRow[]>([]);
   const [kpis, setKpis] = useState<ReportsKpiData | null>(null);
   const [statements, setStatements] = useState<DashboardStatements | null>(null);
@@ -179,17 +187,21 @@ export default function ManagementDashboardPage() {
     const qs = q.toString() ? `?${q.toString()}` : '';
 
     Promise.all([
-      fetch(`${API_BASE}/operations/cases${qs}`, { credentials: 'include' }).then((r) =>
-        r.ok ? r.json() : [],
-      ),
+      canViewCases
+        ? fetch(`${API_BASE}/operations/cases${qs}`, { credentials: 'include' }).then((r) =>
+            r.ok ? r.json() : [],
+          )
+        : Promise.resolve([]),
       canViewReports
         ? fetch(`${API_BASE}/reports/kpis${qs}`, { credentials: 'include' }).then((r) =>
             r.ok ? r.json() : null,
           )
         : Promise.resolve(null),
-      fetch(`${API_BASE}/operations/customers${qs}`, { credentials: 'include' }).then((r) =>
-        r.ok ? r.json() : [],
-      ),
+      canViewCustomers
+        ? fetch(`${API_BASE}/operations/customers${qs}`, { credentials: 'include' }).then((r) =>
+            r.ok ? r.json() : [],
+          )
+        : Promise.resolve([]),
       canViewStatements
         ? fetch(`${API_BASE}/finance/statements${qs}`, { credentials: 'include' })
             .then((r) => (r.ok ? r.json() : null))

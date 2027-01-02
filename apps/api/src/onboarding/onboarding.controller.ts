@@ -28,6 +28,7 @@ import { JwtAuthGuard } from '../auth/auth.guard';
 import { AuthenticatedUser } from '../auth/auth.types';
 import { RequirePermission } from '../rbac/rbac.decorator';
 import { RbacGuard } from '../rbac/rbac.guard';
+import { resolveResourceScope } from '../rbac/scope.util';
 import { OnboardingService } from './onboarding.service';
 
 class TransitionOnboardingDto {
@@ -89,7 +90,8 @@ export class OnboardingController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Query('companyId') companyId?: string,
   ) {
-    return this.onboardingService.listApplications(req.user.tenantId, companyId);
+    const scope = resolveResourceScope(req.user, 'onboarding');
+    return this.onboardingService.listApplications(req.user.tenantId, companyId, scope);
   }
 
   @Get(':id')
@@ -100,7 +102,8 @@ export class OnboardingController {
     @Req() req: Request & { user: AuthenticatedUser },
     @Param('id') id: string,
   ) {
-    return this.onboardingService.getApplicationById(req.user.tenantId, id);
+    const scope = resolveResourceScope(req.user, 'onboarding');
+    return this.onboardingService.getApplicationById(req.user.tenantId, id, scope);
   }
 
   @Post()
@@ -131,12 +134,14 @@ export class OnboardingController {
     @Param('id') id: string,
     @Body() body: TransitionOnboardingDto,
   ) {
+    const scope = resolveResourceScope(req.user, 'onboarding');
     return this.onboardingService.transitionStatus(
       req.user.tenantId,
       req.user.userId,
       id,
       body.status,
       body.notes,
+      scope,
     );
   }
 
@@ -153,12 +158,14 @@ export class OnboardingController {
     if (!parsed.success) {
       throw new BadRequestException(parsed.error.flatten());
     }
+    const scope = resolveResourceScope(req.user, 'onboarding');
     return this.onboardingService.verifyNominee(
       req.user.tenantId,
       req.user.userId,
       id,
       parsed.data.status as NomineeVerificationStatus,
       parsed.data.notes,
+      scope,
     );
   }
 }

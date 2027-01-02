@@ -10,6 +10,7 @@ import {
   ALL_DATA_SCOPES,
   ALL_PERMISSION_ACTIONS,
   DataScope,
+  getSupportedActionsForResource,
   PermissionAction,
   RBAC_MODULES,
   RoleCategory,
@@ -44,12 +45,35 @@ export const RESTRICTED_PUBLIC_ROLE_CODES = new Set([
   'SYSTEM_ADMIN',
 ]);
 
+const PRIVILEGED_ADMIN_CATEGORIES = new Set<string>([
+  RoleCategory.OWNERSHIP,
+  RoleCategory.EXECUTIVE_MANAGEMENT,
+  RoleCategory.SYSTEM_ADMINISTRATION,
+]);
+
 @Injectable()
 export class RbacManagementService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly auditService: AuditService,
   ) {}
+
+  private isSuperAdminOrOwner(actor: AuthenticatedUser): boolean {
+    return (
+      Boolean(actor.isOwnership) ||
+      actor.category === 'SUPER_ADMIN' ||
+      Boolean(actor.roleCodes?.includes('SUPER_ADMIN'))
+    );
+  }
+
+  private filterSupportedPermissions<
+    T extends { resource: string; action: PermissionAction },
+  >(perms: T[]): T[] {
+    return perms.filter((p) => {
+      const supported = getSupportedActionsForResource(p.resource);
+      return supported.includes(p.action);
+    });
+  }
 
   getCatalog() {
     return {
@@ -184,6 +208,17 @@ export class RbacManagementService {
       );
     }
 
+    const requestsPrivilegedTier =
+      PRIVILEGED_ADMIN_CATEGORIES.has(data.category) ||
+      data.permissions.some((p) => p.resource === 'roles_permissions');
+    if (requestsPrivilegedTier && !this.isSuperAdminOrOwner(actor)) {
+      throw new ForbiddenException(
+        'Only Ownership or Super Admin can create Executive, System Administration, or RBAC-privileged roles.',
+      );
+    }
+
+    const sanitizedPermissions = this.filterSupportedPermissions(data.permissions);
+
     const code = data.code.trim().toUpperCase().replace(/\s+/g, '_');
     const existing = await this.prisma.role.findFirst({
       where: { tenantId, code },
@@ -204,7 +239,7 @@ export class RbacManagementService {
         isOwnership: Boolean(data.isOwnership),
         sensitiveFieldsVisible: Boolean(data.sensitiveFieldsVisible),
         permissions: {
-          create: data.permissions.map((p) => ({
+          create: sanitizedPermissions.map((p) => ({
             resource: p.resource,
             action: p.action,
             scope: p.scope,
@@ -268,18 +303,43 @@ export class RbacManagementService {
       );
     }
 
-    if (data.isActive === false && (role.isOwnership || role.isEmergencyRecovery)) {
-      throw new BadRequestException(
-        'System-critical Ownership and Emergency Recovery roles cannot be deactivated.',
+    const touchesPrivilegedTier =
+      role.code === 'SUPER_ADMIN' ||
+      PRIVILEGED_ADMIN_CATEGORIES.has(role.category) ||
+      (data.category !== undefined && PRIVILEGED_ADMIN_CATEGORIES.has(data.category)) ||
+      Boolean(data.permissions?.some((p) => p.resource === 'roles_permissions'));
+
+    if (touchesPrivilegedTier && !this.isSuperAdminOrOwner(actor)) {
+      throw new ForbiddenException(
+        'Privilege escalation blocked: only Ownership or Super Admin can modify Super Admin, Executive, System Administration, or RBAC-privileged roles.',
+      );
+    }
+    if (
+      !actor.isOwnership &&
+      !this.isSuperAdminOrOwner(actor) &&
+      actor.roleCodes?.includes(role.code)
+    ) {
+      throw new ForbiddenException(
+        'Privilege escalation blocked: you cannot modify permissions of your own assigned role.',
       );
     }
 
+    if (data.isActive === false && (role.isOwnership || role.isEmergencyRecovery || role.code === 'SUPER_ADMIN')) {
+      throw new BadRequestException(
+        'System-critical Ownership, Super Admin, and Emergency Recovery roles cannot be deactivated.',
+      );
+    }
+
+    const sanitizedPermissions = data.permissions
+      ? this.filterSupportedPermissions(data.permissions)
+      : undefined;
+
     const updated = await this.prisma.$transaction(async (tx) => {
-      if (data.permissions) {
+      if (sanitizedPermissions) {
         await tx.rolePermission.deleteMany({ where: { roleId: role.id } });
-        if (data.permissions.length > 0) {
+        if (sanitizedPermissions.length > 0) {
           await tx.rolePermission.createMany({
-            data: data.permissions.map((p) => ({
+            data: sanitizedPermissions.map((p) => ({
               roleId: role.id,
               resource: p.resource,
               action: p.action,
@@ -478,6 +538,19 @@ export class RbacManagementService {
         'Privilege escalation blocked: only Ownership-level users can assign Ownership or Emergency Recovery roles.',
       );
     }
+    if (targetUser.id === actor.userId && !actor.isOwnership) {
+      throw new ForbiddenException(
+        'Privilege escalation blocked: you cannot assign roles to your own account.',
+      );
+    }
+    if (
+      (role.code === 'SUPER_ADMIN' || PRIVILEGED_ADMIN_CATEGORIES.has(role.category)) &&
+      !this.isSuperAdminOrOwner(actor)
+    ) {
+      throw new ForbiddenException(
+        'Privilege escalation blocked: only Ownership or Super Admin can assign Executive or System Administration roles.',
+      );
+    }
     if (
       role.code === 'SUPER_ADMIN' &&
       !actor.isOwnership &&
@@ -486,6 +559,20 @@ export class RbacManagementService {
       throw new ForbiddenException(
         'Privilege escalation blocked: cannot self-assign or escalate to Super Admin.',
       );
+    }
+
+    // Bind default branch from target user's EmployeeProfile when omitted so branch-scoped roles stay strictly bounded
+    let resolvedBranchId = data.branchId ?? null;
+    let resolvedCompanyId = data.companyId ?? null;
+    if (!resolvedBranchId && this.prisma.employeeProfile?.findFirst) {
+      const targetEmp = await this.prisma.employeeProfile.findFirst({
+        where: { tenantId, userId: targetUser.id },
+        select: { branchId: true, companyId: true },
+      });
+      if (targetEmp) {
+        resolvedBranchId = targetEmp.branchId;
+        resolvedCompanyId = resolvedCompanyId ?? targetEmp.companyId;
+      }
     }
 
     const expiresAt = data.expiresAt ? new Date(data.expiresAt) : null;
@@ -497,8 +584,8 @@ export class RbacManagementService {
       where: {
         userId: targetUser.id,
         roleId: role.id,
-        companyId: data.companyId ?? null,
-        branchId: data.branchId ?? null,
+        companyId: resolvedCompanyId,
+        branchId: resolvedBranchId,
         isActive: true,
       },
     });
@@ -513,8 +600,8 @@ export class RbacManagementService {
         data: {
           userId: targetUser.id,
           roleId: role.id,
-          companyId: data.companyId ?? null,
-          branchId: data.branchId ?? null,
+          companyId: resolvedCompanyId,
+          branchId: resolvedBranchId,
           departmentId: data.departmentId ?? null,
           isActive: true,
           expiresAt,
@@ -529,8 +616,8 @@ export class RbacManagementService {
           userId: targetUser.id,
           roleId: role.id,
           action: 'ASSIGNED',
-          companyId: data.companyId ?? null,
-          branchId: data.branchId ?? null,
+          companyId: resolvedCompanyId,
+          branchId: resolvedBranchId,
           departmentId: data.departmentId ?? null,
           expiresAt,
           performedById: actor.userId,
@@ -573,6 +660,14 @@ export class RbacManagementService {
     if ((existing.role.isOwnership || existing.role.isEmergencyRecovery) && !actor.isOwnership) {
       throw new ForbiddenException(
         'Only Ownership-level users can revoke Ownership or Emergency Recovery roles.',
+      );
+    }
+    if (
+      (existing.role.code === 'SUPER_ADMIN' || PRIVILEGED_ADMIN_CATEGORIES.has(existing.role.category)) &&
+      !this.isSuperAdminOrOwner(actor)
+    ) {
+      throw new ForbiddenException(
+        'Only Ownership or Super Admin can revoke Super Admin, Executive, or System Administration roles.',
       );
     }
 
@@ -650,6 +745,17 @@ export class RbacManagementService {
     if (!target) throw new NotFoundException('User not found');
 
     const targetIsOwner = target.roleAssignments.some((a) => a.role.isOwnership);
+    const targetIsSuperAdmin =
+      target.category === 'SUPER_ADMIN' ||
+      target.roleAssignments.some((a) => a.role.code === 'SUPER_ADMIN');
+    if (!isActive && target.id === actor.userId) {
+      throw new ForbiddenException('You cannot suspend your own account.');
+    }
+    if (targetIsSuperAdmin && !this.isSuperAdminOrOwner(actor)) {
+      throw new ForbiddenException(
+        'Only Ownership or Super Admin can suspend or reactivate a Super Admin account.',
+      );
+    }
     if (!isActive && targetIsOwner) {
       if (!actor.isOwnership) {
         throw new ForbiddenException('Only Ownership-level users can suspend an Owner account.');
@@ -767,15 +873,23 @@ export class RbacManagementService {
       include: {
         roleAssignments: {
           where: { isActive: true },
-          include: { role: { select: { isOwnership: true } } },
+          include: { role: { select: { code: true, isOwnership: true } } },
         },
       },
     });
     if (!target) throw new NotFoundException('User not found');
     const targetIsOwner = (target.roleAssignments ?? []).some((a) => a.role.isOwnership);
+    const targetIsSuperAdmin =
+      target.category === 'SUPER_ADMIN' ||
+      (target.roleAssignments ?? []).some((a) => a.role.code === 'SUPER_ADMIN');
     if (targetIsOwner && !actor.isOwnership) {
       throw new ForbiddenException(
         'Only Ownership-level users can revoke sessions for an Owner account.',
+      );
+    }
+    if (targetIsSuperAdmin && !this.isSuperAdminOrOwner(actor)) {
+      throw new ForbiddenException(
+        'Only Ownership or Super Admin can revoke sessions for a Super Admin account.',
       );
     }
 

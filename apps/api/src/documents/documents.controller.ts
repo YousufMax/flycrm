@@ -94,7 +94,7 @@ export class DocumentsController {
       expiresAt?: string;
     },
   ) {
-    return this.documentsService.registerDocument(req.user.tenantId, req.user.userId, body);
+    return this.documentsService.registerDocument(req.user.tenantId, req.user.userId, body, req.user);
   }
 
   @Get('trash')

@@ -96,6 +96,7 @@ export function matchesJournalBranch(
 export function isNonCashCreditNoteJournal(entry: {
   description?: string | null;
   lines?: Array<{
+    debit?: unknown;
     credit?: unknown;
     account?: { code?: string | null } | null;
   }>;
@@ -105,7 +106,9 @@ export function isNonCashCreditNoteJournal(entry: {
     return true;
   }
   return (entry.lines ?? []).some(
-    (l) => l.account?.code === '1020-AR' && Number(l.credit || 0) > 0,
+    (l) =>
+      l.account?.code === '1020-AR' &&
+      (Number(l.credit || 0) > 0 || Number(l.debit || 0) > 0),
   );
 }
 

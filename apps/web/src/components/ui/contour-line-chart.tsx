@@ -205,6 +205,8 @@ export function ContourLineChart({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const drawOnceRef = { fn: null as (() => void) | null };
+
     const handleResize = () => {
       const rect = stage.getBoundingClientRect();
       const width = Math.max(280, rect.width || 720);
@@ -218,6 +220,7 @@ export function ContourLineChart({
       canvas.width = Math.round(width * dpr);
       canvas.height = Math.round(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawOnceRef.fn?.();
     };
 
     handleResize();
@@ -236,11 +239,28 @@ export function ContourLineChart({
 
   useEffect(() => {
     const canvas = canvasRef.current;
+    const stage = stageRef.current;
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     let animId = 0;
+
+    const ensureCanvasSized = () => {
+      if (!stage) return;
+      const rect = stage.getBoundingClientRect();
+      const width = Math.max(280, rect.width || 720);
+      const height = Math.max(290, rect.height || 330);
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const targetW = Math.round(width * dpr);
+      const targetH = Math.round(height * dpr);
+      if (canvas.width !== targetW || canvas.height !== targetH) {
+        dimsRef.current = { width, height, padLeft: width < 640 ? 52 : 68, padBottom: 42 };
+        canvas.width = targetW;
+        canvas.height = targetH;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
 
     const getBrandGradient = (alpha: number, width: number, padLeft: number) => {
       const grad = ctx.createLinearGradient(padLeft, 0, Math.max(width, padLeft + 10), 0);
@@ -252,6 +272,7 @@ export function ContourLineChart({
     };
 
     const drawFrame = () => {
+      ensureCanvasSized();
       const { width, height, padLeft, padBottom } = dimsRef.current;
       const padTop = 22;
       const bottom = height - padBottom;
@@ -435,7 +456,7 @@ export function ContourLineChart({
       animId = requestAnimationFrame(drawFrame);
     };
 
-    animId = requestAnimationFrame(drawFrame);
+    drawFrame();
     return () => cancelAnimationFrame(animId);
   }, [idxToX, valToY]);
 

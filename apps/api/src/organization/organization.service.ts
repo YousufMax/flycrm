@@ -6,7 +6,9 @@ import {
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { AuditService } from '../audit/audit.service';
+import { AuthenticatedUser } from '../auth/auth.types';
 import { PrismaService } from '../prisma/prisma.service';
+import { resolveResourceScope } from '../rbac/scope.util';
 
 export interface BranchCustomizationConfig {
   branchType: string;
@@ -303,31 +305,72 @@ export class OrganizationService {
   async listBranches(
     tenantId: string,
     companyId?: string,
-    user?: {
-      isOwnership?: boolean;
-      category?: string;
-      permissions?: Array<{ resource: string; action: string }>;
-    },
+    user?: AuthenticatedUser,
   ) {
+    const isPrivileged = !user || Boolean(user.isOwnership) || user.category === 'SUPER_ADMIN';
+    const canViewOrgDetails =
+      isPrivileged ||
+      (user.permissions ?? []).some(
+        (p) =>
+          ['organization', 'branches', '*'].includes(p.resource) &&
+          p.action === 'VIEW',
+      );
     const canViewFinancials =
-      !user ||
-      Boolean(user.isOwnership) ||
-      ['SUPER_ADMIN', 'CEO', 'MANAGEMENT', 'FINANCE_ADMIN'].includes(user.category || '') ||
+      isPrivileged ||
       (user.permissions ?? []).some(
         (p) =>
           ['reports', 'finance', 'accounting', 'accounts', '*'].includes(p.resource) &&
           p.action === 'VIEW',
       );
+
+    // Determine branch restriction for non-global users
+    let restrictedBranchId: string | undefined;
+    if (!isPrivileged && user) {
+      const orgScope = resolveResourceScope(user, 'organization');
+      const crmScope = resolveResourceScope(user, 'crm');
+      const finScope = resolveResourceScope(user, 'finance');
+      const hasAnyGlobal = orgScope.isGlobal || crmScope.isGlobal || finScope.isGlobal;
+      if (!hasAnyGlobal) {
+        restrictedBranchId =
+          orgScope.enforcedBranchId ?? crmScope.enforcedBranchId ?? finScope.enforcedBranchId;
+        if (!restrictedBranchId) {
+          const ownEmp = await this.prisma.employeeProfile.findFirst({
+            where: { tenantId, userId: user.userId },
+            select: { branchId: true },
+          });
+          restrictedBranchId = ownEmp?.branchId;
+        }
+      }
+    }
+
     const branches = await this.prisma.branch.findMany({
       where: {
         tenantId,
         deletedAt: null,
         ...(companyId ? { companyId } : {}),
+        ...(restrictedBranchId ? { id: restrictedBranchId } : {}),
       },
       orderBy: { createdAt: 'asc' },
     });
 
     if (branches.length === 0) return [];
+
+    // Users without organization/branches VIEW permission only get minimal dropdown fields
+    // (no staff counts, case counts, revenue targets, or internal branch management settings)
+    if (!canViewOrgDetails) {
+      return branches.map((b) => ({
+        id: b.id,
+        tenantId: b.tenantId,
+        companyId: b.companyId,
+        code: b.code,
+        name: b.name,
+        country: b.country,
+        city: b.city,
+        address: b.address,
+        timezone: b.timezone,
+        isActive: b.isActive,
+      }));
+    }
 
     const branchIds = branches.map((b) => b.id);
     const [empStats, caseStats, policies, customMap, employees] = await Promise.all([

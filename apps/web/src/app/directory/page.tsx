@@ -333,11 +333,17 @@ function getInitials(name: string): string {
 }
 
 export default function EmployeeDirectoryPage() {
-  const { ctx, loading: permsLoading, canAny } = usePermissions();
+  const { ctx, loading: permsLoading, can, canAny } = usePermissions();
   const canViewDirectory =
     !permsLoading &&
     Boolean(ctx) &&
     (ctx!.isOwnership || canAny(['employees', 'hr'], PermissionAction.VIEW));
+  const canManageEmployees =
+    Boolean(ctx?.isOwnership) || canAny(['employees', 'onboarding', 'hr'], PermissionAction.MANAGE);
+  const canDeleteEmployees =
+    Boolean(ctx?.isOwnership) || canAny(['employees', 'onboarding', 'hr'], PermissionAction.DELETE);
+  const canAssignUserRoles =
+    Boolean(ctx?.isOwnership) || can('roles_permissions', PermissionAction.ASSIGN);
   const [employees, setEmployees] = useState<EmployeeListItem[]>([]);
   const [onboardingApps, setOnboardingApps] = useState<OnboardingAppItem[]>([]);
   const [mainTab, setMainTab] = useState<'directory' | 'approvals'>('directory');
@@ -1485,14 +1491,16 @@ export default function EmployeeDirectoryPage() {
                     <div className="overflow-x-auto border-b border-slate-100 bg-white px-4 py-2.5 sm:px-6">
                       <div className="inline-flex gap-1 rounded-xl bg-slate-100 p-1">
                         {[
-                          { id: 'overview', label: 'Profile & Edit' },
-                          { id: 'contract', label: 'Branch & Contract' },
-                          { id: 'compensation', label: 'Salary & Claims' },
-                          { id: 'nominee', label: 'Nominee & Bank' },
-                          { id: 'documents', label: `Documents (${selectedProfile.documents?.length ?? 0})` },
-                          { id: 'roles', label: `Roles & Access (${selectedProfile.roleAssignments?.length ?? selectedProfile.roles?.length ?? 0})` },
-                          { id: 'manage', label: 'Status & Delete' },
-                        ].map((t) => (
+                          { id: 'overview', label: 'Profile & Edit', show: true },
+                          { id: 'contract', label: 'Branch & Contract', show: true },
+                          { id: 'compensation', label: 'Salary & Claims', show: canManageEmployees },
+                          { id: 'nominee', label: 'Nominee & Bank', show: true },
+                          { id: 'documents', label: `Documents (${selectedProfile.documents?.length ?? 0})`, show: true },
+                          { id: 'roles', label: `Roles & Access (${selectedProfile.roleAssignments?.length ?? selectedProfile.roles?.length ?? 0})`, show: canAssignUserRoles },
+                          { id: 'manage', label: 'Status & Delete', show: canManageEmployees || canDeleteEmployees },
+                        ]
+                          .filter((t) => t.show)
+                          .map((t) => (
                           <button
                             key={t.id}
                             type="button"
@@ -2377,6 +2385,7 @@ export default function EmployeeDirectoryPage() {
                             </div>
                           </div>
 
+                          {canDeleteEmployees && (
                           <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-4">
                             <h4 className="text-xs font-bold text-rose-900">Danger Zone — Delete Employee</h4>
                             <p className="mt-1 text-xs text-rose-700">
@@ -2412,6 +2421,7 @@ export default function EmployeeDirectoryPage() {
                               </div>
                             )}
                           </div>
+                          )}
                         </div>
                       )}
                     </div>

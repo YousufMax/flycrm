@@ -60,7 +60,7 @@ function AppShellInner({
 }) {
   const { locale, t, setLocale } = useI18n();
   const { settings: company } = useCompanySettings();
-  const { ctx, loading: permsLoading, canAny } = usePermissions();
+  const { ctx, loading: permsLoading, verified: permsVerified, canAny } = usePermissions();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
@@ -287,7 +287,7 @@ function AppShellInner({
     .filter((group) => group.items.length > 0);
 
   const canCreateClient =
-    permsLoading || !ctx ? true : canAny(['crm', 'customers'], PermissionAction.CREATE);
+    permsLoading || !ctx ? false : canAny(['crm', 'customers'], PermissionAction.CREATE);
 
   const currentNavItem = navGroups
     .flatMap((g) => g.items)
@@ -300,11 +300,10 @@ function AppShellInner({
   const isNewRegistrationRoute = pathname === '/crm/new';
 
   const isRouteRestricted =
-    !permsLoading &&
     Boolean(ctx) &&
     !ctx?.isOwnership &&
     (isNewRegistrationRoute
-      ? !canCreateClient
+      ? !canAny(['crm', 'customers'], PermissionAction.CREATE)
       : Boolean(currentNavItem?.resources?.length) &&
         !canAny(currentNavItem!.resources!, PermissionAction.VIEW));
 
@@ -617,10 +616,10 @@ function AppShellInner({
     </>
   );
 
-  if (!isPublicRoute && !ctx) {
+  if (!isPublicRoute && (!ctx || (!permsVerified && isRouteRestricted === false && Boolean(currentNavItem?.resources?.length)))) {
     return (
       <div className="flex min-h-[100dvh] items-center justify-center bg-[#f8fafc] text-xs font-semibold text-slate-500">
-        {permsLoading ? 'Loading workspace...' : 'Redirecting to login...'}
+        {permsLoading || !permsVerified ? 'Verifying workspace access...' : 'Redirecting to login...'}
       </div>
     );
   }
@@ -749,7 +748,13 @@ export function AppShell({
   children: React.ReactNode;
 }) {
   return (
-    <Suspense fallback={<div className="min-h-[100dvh] bg-[#fafafa]">{children}</div>}>
+    <Suspense
+      fallback={
+        <div className="flex min-h-[100dvh] items-center justify-center bg-[#f8fafc] text-xs font-semibold text-slate-500">
+          Loading workspace...
+        </div>
+      }
+    >
       <AppShellInner title={title}>{children}</AppShellInner>
     </Suspense>
   );

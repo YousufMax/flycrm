@@ -10,6 +10,7 @@ import {
   EmploymentLevel,
   EmploymentType,
   NomineeVerificationStatus,
+  PermissionAction,
   UserCategory,
 } from '@fly-foreign/shared';
 import { Prisma } from '@prisma/client';
@@ -18,6 +19,7 @@ import { AuthenticatedUser } from '../auth/auth.types';
 import { removeUnpaidPayrollItemsForEmployee } from '../finance/payroll.util';
 import { getBranchContactMap } from '../organization/branch-contact.util';
 import { PrismaService } from '../prisma/prisma.service';
+import { ResolvedDataScope, resolveResourceScope } from '../rbac/scope.util';
 import {
   addContractMonths,
   computeDaysUntilExpiry,
@@ -48,8 +50,42 @@ export class EmployeesService {
     private readonly auditService: AuditService,
   ) {}
 
-  private isAdmin(user: AuthenticatedUser): boolean {
-    return Boolean(user.isOwnership) || ADMIN_CATEGORIES.has(user.category);
+  private assertEmployeeScope(
+    user: AuthenticatedUser | undefined,
+    emp: { userId: string; branchId: string },
+    options?: { allowSelf?: boolean; blockSelf?: boolean; actionLabel?: string },
+  ) {
+    if (!user) return;
+    if (options?.blockSelf && !user.isOwnership && emp.userId === user.userId) {
+      throw new ForbiddenException(
+        options.actionLabel
+          ? `Segregation of duties violation: you cannot ${options.actionLabel} for your own account.`
+          : 'You cannot perform this administrative action on your own account.',
+      );
+    }
+    if (options?.allowSelf && emp.userId === user.userId) return;
+    const scope = resolveResourceScope(user, 'onboarding');
+    if (scope.isGlobal) return;
+    if (scope.enforcedBranchId) {
+      if (emp.branchId !== scope.enforcedBranchId) {
+        throw new ForbiddenException(
+          'Access denied: you are not authorized to access or modify employees in another branch.',
+        );
+      }
+      return;
+    }
+    if (scope.ownUserIdOnly && emp.userId !== scope.ownUserIdOnly) {
+      throw new ForbiddenException('Access denied: you can only access your own employee profile.');
+    }
+  }
+
+  private hasEmployeeReadPermission(user: AuthenticatedUser): boolean {
+    if (user.isOwnership || user.category === UserCategory.SUPER_ADMIN) return true;
+    return (user.permissions ?? []).some(
+      (p) =>
+        ['employees', 'onboarding', 'hr', '*'].includes(p.resource) &&
+        p.action === PermissionAction.VIEW,
+    );
   }
 
   async listEmployees(
@@ -182,9 +218,14 @@ export class EmployeesService {
     });
   }
 
-  async listManagers(tenantId: string) {
+  async listManagers(tenantId: string, scope?: ResolvedDataScope) {
+    const empWhere: Record<string, unknown> = { tenantId, isActive: true };
+    if (scope && !scope.isGlobal) {
+      if (scope.enforcedBranchId) empWhere.branchId = scope.enforcedBranchId;
+      else if (scope.ownUserIdOnly) empWhere.userId = scope.ownUserIdOnly;
+    }
     return this.prisma.employeeProfile.findMany({
-      where: { tenantId, isActive: true },
+      where: empWhere,
       select: {
         id: true,
         employeeCode: true,
@@ -211,8 +252,11 @@ export class EmployeesService {
     if (!emp) {
       throw new NotFoundException('Employee profile not found');
     }
-    if (!this.isAdmin(user) && emp.userId !== user.userId) {
-      throw new ForbiddenException('You can only view your own employee profile');
+    if (emp.userId !== user.userId) {
+      if (!this.hasEmployeeReadPermission(user)) {
+        throw new ForbiddenException('You can only view your own employee profile');
+      }
+      this.assertEmployeeScope(user, emp, { allowSelf: true });
     }
 
     const [branchRaw, contractType, onboarding, roleAssignments, roleHistory, documents, commissions, branchContacts] = await Promise.all([
@@ -414,11 +458,13 @@ export class EmployeesService {
       referenceRelationship?: string | null;
       referenceNotes?: string | null;
     },
+    actor?: AuthenticatedUser,
   ) {
     const emp = await this.prisma.employeeProfile.findFirst({
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
+    this.assertEmployeeScope(actor, emp);
 
     const safeData = {
       ...(data.fullName !== undefined ? { fullName: data.fullName } : {}),
@@ -506,6 +552,7 @@ export class EmployeesService {
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
+    this.assertEmployeeScope(actor, emp, { blockSelf: true, actionLabel: 'change employment status' });
 
     const linkedUser = await this.prisma.user.findUnique({
       where: { id: emp.userId },
@@ -730,6 +777,7 @@ export class EmployeesService {
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
+    this.assertEmployeeScope(actor, emp, { blockSelf: true, actionLabel: 'delete employee' });
     await this.assertCanDeactivateUser(tenantId, emp.userId, actor);
 
     const now = new Date();
@@ -786,6 +834,7 @@ export class EmployeesService {
     actorId: string,
     employeeId: string,
     branchId: string,
+    actor?: AuthenticatedUser,
   ) {
     const [emp, branch] = await Promise.all([
       this.prisma.employeeProfile.findFirst({ where: { id: employeeId, tenantId } }),
@@ -793,6 +842,13 @@ export class EmployeesService {
     ]);
     if (!emp) throw new NotFoundException('Employee not found');
     if (!branch) throw new NotFoundException('Branch not found');
+    this.assertEmployeeScope(actor, emp);
+    if (actor) {
+      const targetScope = resolveResourceScope(actor, 'onboarding', branch.id);
+      if (targetScope.ownUserIdOnly) {
+        throw new ForbiddenException('You cannot transfer employees across branches.');
+      }
+    }
 
     const updated = await this.prisma.employeeProfile.update({
       where: { id: emp.id },
@@ -816,11 +872,13 @@ export class EmployeesService {
     actorId: string,
     employeeId: string,
     managerId: string | null,
+    actor?: AuthenticatedUser,
   ) {
     const emp = await this.prisma.employeeProfile.findFirst({
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
+    this.assertEmployeeScope(actor, emp);
 
     let managerName: string | null = null;
     if (managerId) {
@@ -859,11 +917,13 @@ export class EmployeesService {
     actorId: string,
     employeeId: string,
     data: { basicSalary: string; currency: string; effectiveFrom: string; notes?: string },
+    actor?: AuthenticatedUser,
   ) {
     const emp = await this.prisma.employeeProfile.findFirst({
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
+    this.assertEmployeeScope(actor, emp, { blockSelf: true, actionLabel: 'modify salary' });
 
     const salaryDecimal = new Prisma.Decimal(data.basicSalary);
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -970,11 +1030,13 @@ export class EmployeesService {
     actorId: string,
     employeeId: string,
     data: { ratePercent: string; category: string; effectiveFrom: string; notes?: string },
+    actor?: AuthenticatedUser,
   ) {
     const emp = await this.prisma.employeeProfile.findFirst({
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
+    this.assertEmployeeScope(actor, emp, { blockSelf: true, actionLabel: 'modify commission rate' });
 
     const rateDecimal = new Prisma.Decimal(data.ratePercent);
     const updated = await this.prisma.$transaction(async (tx) => {
@@ -1028,11 +1090,13 @@ export class EmployeesService {
       frequency: string;
       notes?: string;
     },
+    actor?: AuthenticatedUser,
   ) {
     const emp = await this.prisma.employeeProfile.findFirst({
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
+    this.assertEmployeeScope(actor, emp, { blockSelf: true, actionLabel: 'add allowance' });
 
     const amtDecimal = new Prisma.Decimal(data.amount);
     const result = await this.prisma.$transaction(async (tx) => {
@@ -1091,7 +1155,14 @@ export class EmployeesService {
     actorId: string,
     employeeId: string,
     allowanceId: string,
+    actor?: AuthenticatedUser,
   ) {
+    const emp = await this.prisma.employeeProfile.findFirst({
+      where: { id: employeeId, tenantId },
+    });
+    if (!emp) throw new NotFoundException('Employee not found');
+    this.assertEmployeeScope(actor, emp, { blockSelf: true, actionLabel: 'remove allowance' });
+
     const existing = await this.prisma.employeeAllowance.findFirst({
       where: { id: allowanceId, employeeId, tenantId, isActive: true },
     });
@@ -1137,11 +1208,13 @@ export class EmployeesService {
       claimCycleDays?: number;
       notes?: string;
     },
+    actor?: AuthenticatedUser,
   ) {
     const emp = await this.prisma.employeeProfile.findFirst({
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
+    this.assertEmployeeScope(actor, emp, { blockSelf: true, actionLabel: 'assign contract' });
 
     const isLevel3AlreadyCompleted =
       emp.level3Completed || emp.employmentLevel === EmploymentLevel.LEVEL_3;
@@ -1256,7 +1329,7 @@ export class EmployeesService {
     return updated;
   }
 
-  async listExpiringContracts(tenantId: string, withinDays = 30) {
+  async listExpiringContracts(tenantId: string, withinDays = 30, scope?: ResolvedDataScope) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     const cutoff = new Date(today);
@@ -1266,6 +1339,12 @@ export class EmployeesService {
         tenantId,
         isActive: true,
         contractEndDate: { gte: today, lte: cutoff },
+        ...(scope && !scope.isGlobal && scope.enforcedBranchId
+          ? { branchId: scope.enforcedBranchId }
+          : {}),
+        ...(scope && !scope.isGlobal && !scope.enforcedBranchId && scope.ownUserIdOnly
+          ? { userId: scope.ownUserIdOnly }
+          : {}),
       },
       orderBy: { contractEndDate: 'asc' },
     });
@@ -1355,11 +1434,13 @@ export class EmployeesService {
     employeeId: string,
     status: NomineeVerificationStatus,
     notes?: string,
+    actor?: AuthenticatedUser,
   ) {
     const emp = await this.prisma.employeeProfile.findFirst({
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
+    this.assertEmployeeScope(actor, emp, { blockSelf: true, actionLabel: 'verify nominee' });
 
     const updated = await this.prisma.$transaction(async (tx) => {
       const next = await tx.employeeProfile.update({
@@ -1403,8 +1484,19 @@ export class EmployeesService {
       where: { id: employeeId, tenantId },
     });
     if (!emp) throw new NotFoundException('Employee not found');
-    if (!this.isAdmin(user) && emp.userId !== user.userId) {
-      throw new ForbiddenException('You can only submit benefit claims for your own profile');
+    if (emp.userId !== user.userId) {
+      const canManageOthers =
+        Boolean(user.isOwnership) ||
+        user.category === UserCategory.SUPER_ADMIN ||
+        (user.permissions ?? []).some(
+          (p) =>
+            ['employees', 'onboarding', 'hr', 'payroll', '*'].includes(p.resource) &&
+            (p.action === PermissionAction.MANAGE || p.action === PermissionAction.CREATE),
+        );
+      if (!canManageOthers) {
+        throw new ForbiddenException('You can only submit benefit claims for your own profile');
+      }
+      this.assertEmployeeScope(user, emp, { allowSelf: true });
     }
 
     const periodStart = new Date(data.periodStart);
@@ -1467,11 +1559,19 @@ export class EmployeesService {
     claimId: string,
     status: BenefitClaimStatus,
     notes?: string,
+    actor?: AuthenticatedUser,
   ) {
     const existing = await this.prisma.benefitClaim.findFirst({
       where: { id: claimId, tenantId },
+      include: { employee: { select: { userId: true, branchId: true } } },
     });
     if (!existing) throw new NotFoundException('Benefit claim not found');
+    if (existing.employee) {
+      this.assertEmployeeScope(actor, existing.employee, {
+        blockSelf: true,
+        actionLabel: 'approve or review benefit claim',
+      });
+    }
 
     const updated = await this.prisma.benefitClaim.update({
       where: { id: claimId },

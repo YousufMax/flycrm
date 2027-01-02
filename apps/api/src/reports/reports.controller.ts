@@ -54,10 +54,13 @@ export class ReportsController {
     const whereInvoice = {
       tenantId: req.user.tenantId,
       isCancelled: false,
-      status: { not: 'REFUNDED' },
+      status: { notIn: ['REFUNDED', 'CANCELLED'] },
       ...(companyId ? { companyId } : {}),
       ...(scope.enforcedBranchId ? { branchId: scope.enforcedBranchId } : {}),
-      ...(ownIds ? { serviceCase: { assignedStaffId: { in: ownIds } } } : {}),
+      serviceCase: {
+        status: { notIn: ['CANCELLED'] },
+        ...(ownIds ? { assignedStaffId: { in: ownIds } } : {}),
+      },
       ...(dateFilter ? { createdAt: dateFilter } : {}),
     };
 

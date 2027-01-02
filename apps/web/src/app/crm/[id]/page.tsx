@@ -256,6 +256,7 @@ interface CustomerProfile {
   financialSummary?: {
     totalInvoiced: number;
     totalPaid: number;
+    totalRefunded?: number;
     outstandingDue: number;
   };
 }
@@ -459,7 +460,8 @@ export default function CustomerProfilePage() {
       }),
     });
     if (!res.ok) {
-      setError('Failed to update payment.');
+      const errBody = await res.json().catch(() => null);
+      setError(errBody?.message || 'Failed to update payment.');
       return;
     }
     setNotice('Payment updated & invoice balance recalculated.');
@@ -474,7 +476,8 @@ export default function CustomerProfilePage() {
       credentials: 'include',
     });
     if (!res.ok) {
-      setError('Failed to delete payment.');
+      const errBody = await res.json().catch(() => null);
+      setError(errBody?.message || 'Failed to delete payment.');
       return;
     }
     setNotice('Payment deleted & invoice balance recalculated.');
@@ -530,7 +533,8 @@ export default function CustomerProfilePage() {
         }),
       });
       if (!res.ok) {
-        setError('Failed to update application case.');
+        const errBody = await res.json().catch(() => null);
+        setError(errBody?.message || 'Failed to update application case.');
         return;
       }
       setNotice(`Application ${editCase.caseCode} updated.`);
@@ -1324,6 +1328,11 @@ export default function CustomerProfilePage() {
                   <div className="mt-0.5 text-lg font-extrabold tabular-nums text-emerald-800">
                     {fin.totalPaid.toLocaleString()}
                   </div>
+                  {(fin.totalRefunded ?? 0) > 0 && (
+                    <div className="mt-0.5 text-[10px] font-semibold text-amber-700 tabular-nums">
+                      Refunded: {(fin.totalRefunded ?? 0).toLocaleString()}
+                    </div>
+                  )}
                 </div>
                 <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-3">
                   <div className="text-[10.5px] font-semibold text-rose-700">Due</div>
@@ -1343,6 +1352,7 @@ export default function CustomerProfilePage() {
 
               <div className="space-y-2">
                 {profile.serviceCases.slice(0, 5).map((sc) => {
+                  const isCaseCancelled = String(sc.status || '').toUpperCase() === 'CANCELLED';
                   const scInvs = sc.invoices ?? [];
                   const activeScInvs = scInvs.filter(
                     (i) =>
@@ -1350,13 +1360,16 @@ export default function CustomerProfilePage() {
                       i.status !== 'REFUNDED' &&
                       i.status !== 'CANCELLED',
                   );
-                  const allRefundedOrCancelled = scInvs.length > 0 && activeScInvs.length === 0;
-                  const scPrice =
-                    activeScInvs.length > 0
+                  const allRefundedOrCancelled =
+                    isCaseCancelled || (scInvs.length > 0 && activeScInvs.length === 0);
+                  const scPrice = isCaseCancelled
+                    ? 0
+                    : activeScInvs.length > 0
                       ? activeScInvs.reduce((s, i) => s + (Number(i.totalAmount) || 0), 0)
                       : Number(sc.sellingPrice || 0);
-                  const scPaid =
-                    activeScInvs.length > 0
+                  const scPaid = isCaseCancelled
+                    ? 0
+                    : activeScInvs.length > 0
                       ? activeScInvs.reduce((s, i) => s + (Number(i.paidAmount) || 0), 0)
                       : Number(sc.advancePayment || 0);
                   const scDue = allRefundedOrCancelled ? 0 : Math.max(0, scPrice - scPaid);

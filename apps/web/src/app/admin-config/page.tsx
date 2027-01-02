@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
+import { PermissionAction } from '@fly-foreign/shared';
 import { AppShell } from '@/components/AppShell';
 import { BackupRecoveryPanel } from '@/components/admin/AdminConfigExtrasTabs';
 import { AirTicketPricePanel } from '@/components/admin/AirTicketPricePanel';
 import { CompanySettingsPanel } from '@/components/admin/CompanySettingsPanel';
+import { usePermissions } from '@/lib/permissions';
 import {
   Building2,
   Check,
@@ -51,6 +53,11 @@ interface BusinessCategory {
 }
 
 export default function AdminConfigPage() {
+  const { ctx, can } = usePermissions();
+  const canManageSettings = Boolean(ctx?.isOwnership) || can('settings', PermissionAction.MANAGE);
+  const canManageDocs = Boolean(ctx?.isOwnership) || can('documents', PermissionAction.MANAGE);
+  const canManageBackup = Boolean(ctx?.isOwnership) || can('system_config', PermissionAction.MANAGE);
+
   const [categories, setCategories] = useState<BusinessCategory[]>([]);
   const [selectedCatId, setSelectedCatId] = useState<string>('');
   const [tab, setTab] = useState<'company' | 'categories' | 'templates' | 'backup'>('company');
@@ -381,56 +388,60 @@ export default function AdminConfigPage() {
           <FileText className="h-3.5 w-3.5" />
           Documents
         </button>
-        <button
-          type="button"
-          onClick={() => setTab('backup')}
-          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
-            tab === 'backup'
-              ? 'bg-[#E2136E] text-white shadow-sm'
-              : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
-          }`}
-        >
-          Backup &amp; Recovery
-        </button>
+        {canManageBackup && (
+          <button
+            type="button"
+            onClick={() => setTab('backup')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold transition ${
+              tab === 'backup'
+                ? 'bg-[#E2136E] text-white shadow-sm'
+                : 'border border-slate-200 bg-white text-slate-600 hover:border-[#E2136E]/40'
+            }`}
+          >
+            Backup &amp; Recovery
+          </button>
+        )}
       </div>
 
       {tab === 'company' && <CompanySettingsPanel />}
 
-      {tab === 'backup' && <BackupRecoveryPanel onNotice={setNotice} />}
+      {tab === 'backup' && canManageBackup && <BackupRecoveryPanel onNotice={setNotice} />}
 
       {tab === 'categories' && (
         <div className="space-y-6">
-          <form
-            onSubmit={createCategory}
-            className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-4"
-          >
-            <input
-              value={catName}
-              onChange={(e) => setCatName(e.target.value)}
-              placeholder="Service Name (e.g. Ads Service)"
-              className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none"
-            />
-            <input
-              value={catCode}
-              onChange={(e) => setCatCode(e.target.value)}
-              placeholder="Code (optional)"
-              className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none"
-            />
-            <input
-              value={catDesc}
-              onChange={(e) => setCatDesc(e.target.value)}
-              placeholder="Note (optional)"
-              className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none"
-            />
-            <button
-              type="submit"
-              disabled={saving}
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f] disabled:cursor-not-allowed disabled:opacity-60"
+          {canManageSettings && (
+            <form
+              onSubmit={createCategory}
+              className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:grid-cols-4"
             >
-              <Plus className="h-3.5 w-3.5" />
-              {saving ? 'Adding...' : 'Add Service'}
-            </button>
-          </form>
+              <input
+                value={catName}
+                onChange={(e) => setCatName(e.target.value)}
+                placeholder="Service Name (e.g. Ads Service)"
+                className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none"
+              />
+              <input
+                value={catCode}
+                onChange={(e) => setCatCode(e.target.value)}
+                placeholder="Code (optional)"
+                className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none"
+              />
+              <input
+                value={catDesc}
+                onChange={(e) => setCatDesc(e.target.value)}
+                placeholder="Note (optional)"
+                className="h-9 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs text-slate-900 focus:border-[#E2136E] focus:bg-white focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-xl bg-[#E2136E] px-4 text-xs font-semibold text-white hover:bg-[#c8105f] disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {saving ? 'Adding...' : 'Add Service'}
+              </button>
+            </form>
+          )}
 
           <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
             <table className="w-full text-left text-xs">
@@ -472,8 +483,9 @@ export default function AdminConfigPage() {
                       <td className="px-4 py-3">
                         <button
                           type="button"
+                          disabled={!canManageSettings}
                           onClick={() => togglePaymentUpload(cat)}
-                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                          className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold disabled:cursor-not-allowed disabled:opacity-60 ${
                             cat.allowCustomerPaymentUpload
                               ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
                               : 'bg-rose-50 text-rose-700 hover:bg-rose-100'
@@ -503,13 +515,15 @@ export default function AdminConfigPage() {
                               Ticket Prices
                             </a>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => toggleCategory(cat)}
-                            className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
-                          >
-                            {cat.isEnabled ? 'Disable' : 'Enable'}
-                          </button>
+                          {canManageSettings && (
+                            <button
+                              type="button"
+                              onClick={() => toggleCategory(cat)}
+                              className="rounded-lg border border-slate-200 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#E2136E] hover:text-[#E2136E]"
+                            >
+                              {cat.isEnabled ? 'Disable' : 'Enable'}
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -592,6 +606,7 @@ export default function AdminConfigPage() {
                   </div>
                 </div>
 
+                {canManageDocs && (
                 <form
                   onSubmit={addDocument}
                   className="flex flex-wrap items-center gap-2"
@@ -640,6 +655,7 @@ export default function AdminConfigPage() {
                     Add
                   </button>
                 </form>
+                )}
               </div>
 
               {selectedCategory.documentTemplates.length === 0 ? (
@@ -708,7 +724,7 @@ export default function AdminConfigPage() {
                         <div className="flex items-center gap-2">
                           <select
                             value={currentMb}
-                            disabled={isBusy}
+                            disabled={isBusy || !canManageDocs}
                             onChange={(e) => {
                               const nextMb = Number(e.target.value);
                               patchDocument(
@@ -729,7 +745,7 @@ export default function AdminConfigPage() {
 
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || !canManageDocs}
                             onClick={() =>
                               patchDocument(
                                 tpl,
@@ -746,7 +762,7 @@ export default function AdminConfigPage() {
                             {tpl.isRequired ? 'Required' : 'Optional'}
                           </button>
 
-                          {!isEditing && (
+                          {canManageDocs && !isEditing && (
                             <button
                               type="button"
                               onClick={() => {
@@ -760,15 +776,17 @@ export default function AdminConfigPage() {
                             </button>
                           )}
 
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => deleteDocument(tpl)}
-                            className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 text-[11px] font-semibold text-rose-600 transition hover:bg-rose-50 disabled:opacity-50"
-                          >
-                            <Trash2 className="h-3 w-3" />
-                            Delete
-                          </button>
+                          {canManageDocs && (
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() => deleteDocument(tpl)}
+                              className="inline-flex h-7 items-center gap-1 rounded-lg border border-rose-200 bg-white px-2.5 text-[11px] font-semibold text-rose-600 transition hover:bg-rose-50 disabled:opacity-50"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
